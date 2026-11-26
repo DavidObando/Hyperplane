@@ -18,7 +18,9 @@ Console.WriteLine(reader.Profile.Id)            // experimental:cider/qwen3-embe
 ```
 
 Any other backend works too: `CiderEmbedder(backend)` wraps an existing `IEmbeddingBackend` (for example a shared
-`LlamaCppBackend`) without taking ownership unless `ownsBackend: true`.
+`LlamaCppBackend`) without taking ownership unless `ownsBackend: true`. Ownership transfers on constructor
+entry: validation/probe failures dispose an owned backend exactly once, but never dispose a borrowed backend.
+`FromGguf` transfers ownership through the same path.
 
 ## Profiles: honest by default
 
@@ -34,17 +36,32 @@ Vectors are only comparable within one profile. By default the profile is derive
 | `Prompt` | `promptName:`, else the `promptPrefix:`, else `none` |
 
 Every batch is checked against the pinned provenance (model digest, pooling, dimensions) and every row against the
-profile's dimensions (`ContractError` codes `reader_provenance`, `reader_rows`, `reader_dimensions`); rows are returned
-L2-normalized.
+profile's dimensions (`ContractError` codes `reader_provenance`, `reader_rows`, `reader_dimensions`); rows must
+be finite and nonzero (`non_finite_vector`, `zero_vector`) and are returned L2-normalized. Explicit provenance
+must identify immutable model weights with a nonempty digest and a resolved pooling mode, not `Auto`;
+omit provenance to probe the backend. Derived profile dimensions are 1..16384.
+
+Both `Embed` and `EmbedAsync` forward cancellation tokens, check cancellation before/after backend work,
+and check disposal even for empty batches.
+
+### Context limits
+
+`FromGguf(..., truncateToContext: true)` defaults to context truncation, matching Venn's bounded-token reader.
+Set it to `false` for strict rejection; context overflow becomes `ContractError("reader_context")`, not an
+unhandled server error. The constructor otherwise preserves the supplied `EmbeddingOptions` truncation
+policy. Pin the context size, truncation policy and prompt consistently across producers of one profile:
+truncation does not establish exact parity with SentenceTransformers. `DecisionService` separately bounds
+each input text to 1..32768 UTF-16 code units.
 
 ### Asserting venn-1 (opt-in)
 
 `assertVenn1: true` reports the pinned `venn-1` profile (google/embeddinggemma-2, 768 dimensions, `Classification`
-prompt — prefix `task: classification | query: ` unless `promptPrefix:` is given) so the vectors can be scored by the
+prompt — exact prefix `task: classification | query: `) so the vectors can be scored by the
 published venn-1 head and mixed with venn-1 vectors from other readers. Only opt in deliberately: GGUF / llama.cpp
 embeddings (quantization, kernels, tokenizer and pooling differences) are **not bit-identical** to the PyTorch
 sentence-transformers reader that defines venn-1, so decisions can drift near thresholds. The backend must produce
-768-dimensional vectors.
+768-dimensional vectors with a nonempty model digest. A supplied prefix must equal `Venn1PromptPrefix` and
+a supplied prompt name must equal `Classification`; arbitrary prompt overrides cannot claim the pinned profile.
 
 ## Native runtime
 

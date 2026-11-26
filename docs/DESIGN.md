@@ -49,6 +49,8 @@ SHA-256 values, and pinned to the reader revision ([ADR-0002](adr/0002-venn1-hea
 
 `TemperatureCalibration.Fit` fits `τ` by L-BFGS on `log τ` (clamped to [−5, 5]) to minimize the cross-entropy
 of held-out logits. Calibrations are stored per `family/kind` and persisted under `home`.
+Replacement uses a same-directory pending file and atomic rename. Invalid startup calibrations are ignored
+and preserved as a unique `*.invalid` file (or left in place if quarantine is not permitted).
 
 ## 3. Space operations (`SpaceOps`)
 
@@ -66,12 +68,24 @@ No head and no training; all answers carry "not a posterior" notes.
 - **Index apply.** Run one prepared question over every row of a registered index. Inline responses are capped
   at 512 rows; larger runs stream NDJSON in batches.
 
+Population shift and set membership accept at most 512 state rows, whether inline or from an index
+(`413 / space_rows`); population shift permits 512 per population and checks kernel sizes in int64 before
+allocation. Bandwidth and alpha must be finite, with bandwidth positive and alpha in (0,1).
+Nearest reference scores each reference once and sorts evidence, so it is not subject to the quadratic-operation cap.
+Inline regression row limits are checked before scoring.
+
+Inline scorer preparation is bounded to 1024 cache entries with capacity eviction; explicitly registered
+questions retain their own scorer references. `PrewarmCount` counts constructions, not current occupancy.
+
 ## 4. Outcome learning
 
 `IOutcomeStore` is the adapter contract (Venn's `adapters.py`): a tag, a distance (squared L2 over unit
 vectors), `Search(vectors, options, k, filters, exactMatch)` returning `(id, outcome, distance)` per option,
 and `Export()` for compiling. `InMemoryOutcomeStore` is brute-force and exact; `FileOutcomeStore` persists JSON
 metadata plus binary vectors.
+Appends flush both files durably before updating memory. Recovery trims unmatched vector bytes/rows and
+incomplete case lines to the shorter consistent prefix, then repairs disk state before further writes.
+Directories are single-writer (one store instance/process), not a multi-process transaction protocol.
 
 `OutcomeService.DecideBatch` answers `nearest_outcome` questions for 1..128 states: for each option it reports
 `mean`, `count`, `spread`, `mean_distance` and `evidence_ids` over the `k` nearest cases. Options below
@@ -97,6 +111,9 @@ minimums (5 examples per label, 10 overall), a fitting report, and persistence w
    width chosen by repeated K-fold CV. An 80% prediction interval comes from residual quantiles. Trains from
    labeled examples, an index's outcomes, or an outcome-store partition. Optional text features
    (`log_words`, `log_chars`).
+   Kernel ridge is capped at 512 examples, versus 1,000,000 for ridge. CV requires integer folds 2..20 and
+   repeats 1..10; alpha/gamma/scale grids each contain 1..32 finite positive values, at most 256 settings
+   combined. Work is bounded to 1024 CV fits and 32,000,000 out-of-fold prediction cells per registration.
 3. **Compiled outcome head.** A rank-r (default 16) bilinear scorer `(s·Wᵤ) · (o·Wᵥ)` trained by AdamW on a
    store's export, either imitating the store's greedy policy (`bc`) or advantage-weighted (`awr`). It answers
    `nearest_outcome` questions with `family` set, without a nearest-neighbour lookup.
@@ -108,6 +125,22 @@ minimums (5 examples per label, 10 overall), a fitting report, and persistence w
 
 `DecisionService.RegisterFamily` validates a JSON body, fits, persists (when `home` is set) and atomically swaps
 the family in, rebinding prepared questions that name it.
+Embedding (including inline question text), fitting and scoring occur outside the registry lock. Each
+question/stream captures a consistent family/scorer snapshot; a concurrent commit/delete affects subsequent
+snapshots, not work already in flight. Reader calls use a separate lock for non-thread-safe embedders.
+Writers serialize with each other, but weight staging, question rebinding and calibration serialization are
+outside the registry lock. A question-version check retries rebinding after concurrent registration; only
+the manifest switch and registry publication hold the lock. Deletion uses the same publication discipline.
+Bad family manifests or failed weight validation quarantine only that family instead of blocking startup.
+
+Long-running entry points accept optional cancellation tokens. An execution-context scope carries the token
+through nested numerical helpers and parallel CV workers, which also use `ParallelOptions.CancellationToken`.
+Rows, folds, permutations, optimizer/line-search iterations, epochs and batches check cooperatively.
+Streaming restores the caller's context before yielding each chunk. Cancellation before publication cleans up
+staged weights; after the manifest switch, the matching registry publication completes without interruption.
+Custom regression/store adapters have backward-compatible cancellation hooks; noncooperative external calls
+cannot be forcibly interrupted. HTTP tokens cover shutdown and detected I/O failures, but HttpListener cannot
+signal a silent disconnect during CPU work. No arbitrary request deadline is imposed.
 
 ## 6. Wire compatibility
 
@@ -122,6 +155,18 @@ metadata block and the same block under `venn` for client compatibility
 
 Golden fixtures in `test/Hyperplane.Tests/Fixtures` were generated by running Venn's Python reference on
 synthetic data (`scripts/gen_fixtures.py`). They cover numerics, the head (with a tiny synthetic head),
+outcome-head logits/losses/digests, and real-head native/Decisions API cases gated by `HYPERPLANE_VENN1_DIR`.
+The outcome digest follows PyTorch state-dict order (bias before child-module weights); unmarked 0.1.3 assets
+also verify their legacy digest, while new saves use the canonical Venn algorithm marker.
+Ridge chooses primal or dual storage by the smaller dimension, including CV preprocessing; the dual path
+does not construct a discarded d×d Gram matrix.
+Training/report values remain float64; persisted outcome/residual weights are float32, so reload/report drift
+and universal training/inference drift at float32 tolerances are expected, not parity failures.
+
+The optional Venn off-policy estimator (`estimate_logged_policy`: IPS/SNIPS/ESS) is not implemented. Logged
+action propensities support external evaluators; they do not imply that Hyperplane provides one.
+
+Existing fixtures also cover
 decide responses, event history hashes, and each family's forward pass, gradients and fitted weights. Where
 Hyperplane uses its own seeded `Rng` (splits, folds, permutations, initial weights), results are deterministic
 but not bit-identical to numpy's streams.

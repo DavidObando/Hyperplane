@@ -44,6 +44,37 @@ The server has no semantic text reader of its own. Embed text with the pinned `v
 
 Errors are `{"error": {"code", "message"}}` with 4xx statuses. Bodies are capped at 8 MB.
 
+## Limits, concurrency and failures
+
+Population shift and set membership accept at most 512 state rows, including index-backed states
+(`413 / space_rows`); each shift population has that cap. Regression kernel ridge accepts at most
+512 examples (`413 / family_examples`). CV folds are integers 2..20, repeats 1..10, and alpha grids
+contain 1..32 finite positive values. Combined budgets and other limits are in the
+[library README](../Hyperplane/README.md#families). Inline prepared scorers are capped at 1024 entries;
+registered question handles are not evicted.
+
+The server does not hold a global work lock around requests: embedding, fitting and scoring run outside
+the service's registry lock. Family writes serialize with each other, but weight staging and question
+rebinding do not block registry readers; only their final manifest/registry publication is atomic under the lock.
+In-flight answers/streams retain their captured family generation. A slow reader serializes only reader calls.
+Corrupt calibration files and bad family manifests are skipped and preserved, so healthy state can start.
+
+Unexpected exceptions are logged to stderr with type, message and stack, without logging request bodies.
+Failures before the response starts return a typed `500 / internal_error`. Started streams emit a best-effort
+terminal `{"error":{"code":"internal_error","message":"Internal server error"}}` NDJSON record and call
+`HttpListenerResponse.Abort()`, never a normal close. Clients must reject error records **and** broken
+transports: managed HttpListener on Unix can send a final HTTP chunk even during `Abort`, so an aborted
+transport is not reliably distinguishable from a clean close on that platform. A failed stream is not a
+successful result set; do not silently accept the rows preceding an error.
+
+`Handle(request, cancellationToken)` forwards cancellation through embedding, decisions, fitting and streaming.
+HTTP request tokens are linked to server shutdown and canceled on detected body/output I/O failures.
+Canceled started streams attempt a terminal `request_canceled` record and abort; normal cancellation is not
+logged as an unexpected exception. There is no new implicit deadline.
+HttpListener exposes no client-disconnect token: an otherwise silent disconnect during synchronous CPU work
+cannot be detected until the next I/O. Hosts needing immediate disconnect cancellation should supply their
+transport's token through `Handle`; they can also use its token to impose an application-specific deadline.
+
 ## Security
 
 The server is for local use. It accepts only allowed `Host` headers and same-origin browser requests,

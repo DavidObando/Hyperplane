@@ -19,7 +19,19 @@ own routes. Responses carry a `venn` metadata block, and existing clients parse 
   omitted from metadata unless `X-Hyperplane-Return-Vector` (or `X-Venn-Return-Vector`) is set.
 - The response `model` is the canonical profile id.
 - The host is local-only by design: a `Host` allow-list (no wildcards), same-origin checks for browser requests,
-  an 8 MB body cap and serialized service calls. There is no authentication.
+  an 8 MB body cap. There is no authentication.
+- Service registries are locked only for snapshots/updates, bounded scorer preparation and the final durable
+  commit publication. Weight staging, calibration serialization and commit-time rebinding run outside the lock.
+  Embedding, training and scoring do not hold the registry lock; readers are serialized on a separate lock.
+  Streams and questions retain their captured family generation during concurrent replacements/deletions.
+- Unexpected exceptions are logged to stderr (type, message, stack; not request bodies). Before output starts
+  they return a typed 500. A started NDJSON stream emits a best-effort terminal `internal_error` record and
+  calls `HttpListenerResponse.Abort`, not `Close`. On managed Unix HttpListener, `Abort` can still emit the
+  final HTTP chunk; clients therefore must reject explicit error records as well as transport failures.
+- Optional cancellation tokens flow through public request handling and deferred stream enumeration.
+  Listener shutdown and detected I/O failures cancel HTTP work; started canceled streams emit a best-effort
+  `request_canceled` record and abort without unexpected-error logging. HttpListener has no public disconnect
+  token, so silent disconnects during CPU work cannot be detected until I/O. No default deadline is added.
 - The server does not load the Cider reader: .NET tools do not run the native build imports Cider needs.
   Hosts that want text embedding through Cider reference `Hyperplane.Cider` in their own application.
 

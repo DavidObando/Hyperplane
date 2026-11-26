@@ -15,12 +15,16 @@ bit-identical with, those of the PyTorch reader the venn-1 head was trained on.
 ## Decision
 
 - Every store, index and family carries a `VectorTag` (profile, revision, representation, dimensions, fields).
-  Checks are exact; mismatches raise `ContractError("embedder_revision")`. Vectors are never padded, truncated or
-  relabeled.
+  Checks are exact: `VectorTag.Check` raises `ContractError("vector_tag_mismatch")`, while DecisionService's
+  request/profile/revision validation raises `ContractError("embedder_revision")`. Vector coordinates are never
+  padded, truncated or relabeled. Reader token-context truncation is a separate, explicitly configured policy.
 - Non-Venn profiles use the `experimental:` prefix and must pin a 40-hex revision.
 - `Hyperplane.Cider` derives an `experimental:` profile from the backend's provenance by default. Claiming the
   `venn-1` profile needs an explicit opt-in, documented as an approximation whose agreement should be measured on
   the user's data.
+- The assertion requires the exact Classification prompt/prefix, 768 dimensions and nonempty model digest;
+  explicit provenance must resolve `Auto` pooling. Context/truncation configuration must be consistent across
+  producers. These checks do not claim GGUF kernels are bit-identical to the pinned PyTorch reader.
 
 ## Consequences
 

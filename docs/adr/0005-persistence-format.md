@@ -19,12 +19,29 @@ and never leave half-written state after a crash.
   verify it and raise `InvalidDataException` on mismatch.
 - Commits write the weights, then the manifest to a `.pending` file, atomically rename it, and finally delete the
   previous generation.
+- Large staging writes, calibration serialization and question rebinding do not hold the registry lock.
+  Only the manifest switch and registry publication are locked; a version check retries stale rebinding.
+  Cancellation before the switch removes staged files, while a switch that wins the race completes publication.
+- Calibrations also use same-directory pending files and atomic rename. Failed calibration saves roll back
+  the in-memory change; family deletion mutates memory only after disk deletion succeeds.
+- Startup quarantines invalid calibrations and individual bad manifests/weight generations by renaming the
+  JSON file to a unique `*.invalid` name and logging the failure; healthy families still load. If quarantine
+  is not permitted, the bad file is preserved in place and skipped.
+- File outcome stores validate and flush vector bytes and newline-terminated case records durably before
+  publishing an append in memory. Recovery keeps the shorter complete prefix, drops torn JSON/vector tails
+  (including vectors without any cases file), and repairs both files before accepting more appends.
 - JSON is written with `System.Text.Json.Nodes`; content hashes use canonical JSON.
+- Compiled outcome-head SHA-256 follows Venn/PyTorch float32 state-dict order: bias, left.weight, right.weight.
+  New manifests identify `venn-state-dict-f32-v1`. Unmarked Hyperplane 0.1.3 assets may also verify their original
+  left/right/bias digest; they load unchanged, and resaving migrates to the canonical digest. An explicit
+  algorithm marker never falls back to legacy verification.
 
 ## Consequences
 
 - Crash-safe replacement without a database, with readable manifests.
 - Not designed for concurrent writers across processes.
+- Outcome directories also require a single live writer instance. Recovery can discard an unacknowledged
+  trailing append; successfully flushed, matching rows remain readable.
 
 ## Alternatives considered
 
