@@ -131,7 +131,9 @@ snapshots, not work already in flight. Reader calls use a separate lock for non-
 Writers serialize with each other, but weight staging, question rebinding and calibration serialization are
 outside the registry lock. A question-version check retries rebinding after concurrent registration; only
 the manifest switch and registry publication hold the lock. Deletion uses the same publication discipline.
-Bad family manifests or failed weight validation quarantine only that family instead of blocking startup.
+Confirmed invalid family manifests or failed weight validation quarantine only that family instead of
+blocking startup. Transient I/O/permission failures skip the family without renaming its manifest, so the
+next startup can retry after access is restored.
 
 Long-running entry points accept optional cancellation tokens. An execution-context scope carries the token
 through nested numerical helpers and parallel CV workers, which also use `ParallelOptions.CancellationToken`.
@@ -161,7 +163,12 @@ outcome-head logits/losses/digests, and real-head native/Decisions API cases gat
 The outcome digest follows PyTorch state-dict order (bias before child-module weights); unmarked 0.1.3 assets
 also verify their legacy digest, while new saves use the canonical Venn algorithm marker.
 Ridge chooses primal or dual storage by the smaller dimension, including CV preprocessing; the dual path
-does not construct a discarded d×d Gram matrix.
+does not construct a discarded d×d Gram matrix. When the penalty is small relative to the centered data's
+squared Frobenius norm (at most `sqrt(machine epsilon)` times that norm), wide ridge fitting and CV use
+a one-sided Jacobi SVD of the centered rows instead of inverting a nearly singular dual Gram matrix.
+The requested alpha is unchanged: resolved singular directions use `sigma/(sigma² + alpha)`.
+Only numerically unresolved directions below `machine epsilon * max(rows, columns) * FrobeniusNorm`
+are discarded, rather than flooring alpha or adding diagonal jitter.
 Training/report values remain float64; persisted outcome/residual weights are float32, so reload/report drift
 and universal training/inference drift at float32 tolerances are expected, not parity failures.
 
