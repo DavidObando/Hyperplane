@@ -246,34 +246,34 @@ public class DecisionService {
         let bytes = List[byte](Hashing.Float32Bytes(rows))
         bytes.AddRange(Encoding.UTF8.GetBytes(CanonicalJson.Serialize(key)))
         let handle = Hashing.Sha256Hex(bytes.ToArray())
-        Monitor.Enter(gate)
-        defer Monitor.Exit(gate)
-        indexes[handle] = IndexEntry(handle, rows, names, outcomeList)
-        return handle
+        lock gate {
+            indexes[handle] = IndexEntry(handle, rows, names, outcomeList)
+            return handle
+        }
     }
 
     public func Index(handle string?) IndexEntry {
-        Monitor.Enter(gate)
-        defer Monitor.Exit(gate)
-        if let h = handle {
-            if indexes.TryGetValue(h, out let entry) {
-                return entry!!
+        lock gate {
+            if let h = handle {
+                if indexes.TryGetValue(h, out let entry) {
+                    return entry!!
+                }
             }
+            throw ContractError("index_handle", "Missing or stale index handle", 404)
         }
-        throw ContractError("index_handle", "Missing or stale index handle", 404)
     }
 
     public func DeleteIndex(handle string) bool {
-        Monitor.Enter(gate)
-        defer Monitor.Exit(gate)
-        return indexes.Remove(handle)
+        lock gate {
+            return indexes.Remove(handle)
+        }
     }
 
     public prop IndexCount int32 {
         get {
-            Monitor.Enter(gate)
-            defer Monitor.Exit(gate)
-            return indexes.Count
+            lock gate {
+                return indexes.Count
+            }
         }
     }
 
@@ -303,11 +303,11 @@ public class DecisionService {
             y[i] = int32(label)
         }
         let temperature = TemperatureCalibration.Fit(values, y)
-        Monitor.Enter(gate)
-        defer Monitor.Exit(gate)
-        calibrations[family + "/" + kind] = temperature
-        SaveCalibrations()
-        return temperature
+        lock gate {
+            calibrations[family + "/" + kind] = temperature
+            SaveCalibrations()
+            return temperature
+        }
     }
 
     // Stores a known temperature for `family`/`kind` (for example one fitted elsewhere).
@@ -315,26 +315,26 @@ public class DecisionService {
         if !Double.IsFinite(temperature) || temperature <= 0 {
             throw ContractError("calibration_labels", "Calibration temperature must be positive and finite")
         }
-        Monitor.Enter(gate)
-        defer Monitor.Exit(gate)
-        calibrations[family + "/" + kind] = temperature
-        SaveCalibrations()
+        lock gate {
+            calibrations[family + "/" + kind] = temperature
+            SaveCalibrations()
+        }
     }
 
     public func DeleteCalibration(family string, kind string = "Choice") {
-        Monitor.Enter(gate)
-        defer Monitor.Exit(gate)
-        calibrations.Remove(family + "/" + kind)
-        SaveCalibrations()
+        lock gate {
+            calibrations.Remove(family + "/" + kind)
+            SaveCalibrations()
+        }
     }
 
     public func Calibration(family string, kind string = "Choice") float64? {
-        Monitor.Enter(gate)
-        defer Monitor.Exit(gate)
-        if calibrations.TryGetValue(family + "/" + kind, out let t) {
-            return t
+        lock gate {
+            if calibrations.TryGetValue(family + "/" + kind, out let t) {
+                return t
+            }
+            return nil
         }
-        return nil
     }
 
     private func SaveCalibrations() {
@@ -357,21 +357,21 @@ public class DecisionService {
     // ---- Families ------------------------------------------------------------------------------------------
 
     public func Family(name string) IFamily? {
-        Monitor.Enter(gate)
-        defer Monitor.Exit(gate)
-        if families.TryGetValue(name, out let f) {
-            return f
+        lock gate {
+            if families.TryGetValue(name, out let f) {
+                return f
+            }
+            return nil
         }
-        return nil
     }
 
     public prop FamilyNames []string {
         get {
-            Monitor.Enter(gate)
-            defer Monitor.Exit(gate)
-            let names = families.Keys.ToArray()
-            Array.Sort(names, StringComparer.Ordinal)
-            return names
+            lock gate {
+                let names = families.Keys.ToArray()
+                Array.Sort(names, StringComparer.Ordinal)
+                return names
+            }
         }
     }
 
@@ -381,47 +381,47 @@ public class DecisionService {
         if family.Tag.Profile != Profile.Id || family.Tag.Revision != Profile.Revision || family.Tag.Dimensions != Dimensions {
             throw ContractError("embedder_revision", "The family's vectors are not from this service's profile")
         }
-        Monitor.Enter(gate)
-        defer Monitor.Exit(gate)
-        let cache = Dictionary[string, IChoiceScorer]()
-        let rebound = Dictionary[string, RegisteredQuestion]()
-        for kv in questions {
-            let definition = kv.Value.Definition
-            if Js.Str(Js.Get(definition, "family")) == family.Name {
-                if family is IRegressionFamily {
-                    throw ContractError("family_questions", "Prepared option questions cannot use a regression family; use a new family name")
+        lock gate {
+            let cache = Dictionary[string, IChoiceScorer]()
+            let rebound = Dictionary[string, RegisteredQuestion]()
+            for kv in questions {
+                let definition = kv.Value.Definition
+                if Js.Str(Js.Get(definition, "family")) == family.Name {
+                    if family is IRegressionFamily {
+                        throw ContractError("family_questions", "Prepared option questions cannot use a regression family; use a new family name")
+                    }
+                    let r = Prepare(definition, Js.Str(Js.Get(definition, "type")) ?? "Choice", family, cache)
+                    rebound[kv.Key] = RegisteredQuestion(definition, r.Scorer, r.Labels, r.Question)
                 }
-                let r = Prepare(definition, Js.Str(Js.Get(definition, "type")) ?? "Choice", family, cache)
-                rebound[kv.Key] = RegisteredQuestion(definition, r.Scorer, r.Labels, r.Question)
             }
+            if let store = familyStore {
+                store.Commit(family)
+            }
+            families[family.Name] = family
+            prepared = cache
+            for kv in rebound {
+                questions[kv.Key] = kv.Value
+            }
+            PrewarmCount += int64(cache.Count)
         }
-        if let store = familyStore {
-            store.Commit(family)
-        }
-        families[family.Name] = family
-        prepared = cache
-        for kv in rebound {
-            questions[kv.Key] = kv.Value
-        }
-        PrewarmCount += int64(cache.Count)
     }
 
     public func DeleteFamily(name string) {
-        Monitor.Enter(gate)
-        defer Monitor.Exit(gate)
-        if !families.ContainsKey(name) {
-            throw ContractError("family_name", "Family is not registered", 404)
-        }
-        families.Remove(name)
-        if let store = familyStore {
-            store.Delete(name)
-        }
-        prepared.Clear()
-        for handle in questions.Keys.ToArray() {
-            let definition = questions[handle].Definition
-            if Js.Str(Js.Get(definition, "family")) == name {
-                let r = Prepare(definition, Js.Str(Js.Get(definition, "type")) ?? "Choice", nil, nil)
-                questions[handle] = RegisteredQuestion(definition, r.Scorer, r.Labels, r.Question)
+        lock gate {
+            if !families.ContainsKey(name) {
+                throw ContractError("family_name", "Family is not registered", 404)
+            }
+            families.Remove(name)
+            if let store = familyStore {
+                store.Delete(name)
+            }
+            prepared.Clear()
+            for handle in questions.Keys.ToArray() {
+                let definition = questions[handle].Definition
+                if Js.Str(Js.Get(definition, "family")) == name {
+                    let r = Prepare(definition, Js.Str(Js.Get(definition, "type")) ?? "Choice", nil, nil)
+                    questions[handle] = RegisteredQuestion(definition, r.Scorer, r.Labels, r.Question)
+                }
             }
         }
     }
@@ -847,25 +847,25 @@ public class DecisionService {
         if kind != "Choice" && kind != "Score" && kind != "Noul" && kind != "IndexApply" {
             throw ContractError("prewarm_type", "This type has no option prewarm handle")
         }
-        Monitor.Enter(gate)
-        defer Monitor.Exit(gate)
-        let r = Resolve(question, kind)
-        guard let definition = Js.Clone(question) as JsonObject else {
-            throw ContractError("question_shape", "Each question must be an object")
+        lock gate {
+            let r = Resolve(question, kind)
+            guard let definition = Js.Clone(question) as JsonObject else {
+                throw ContractError("question_shape", "Each question must be an object")
+            }
+            definition.Remove("threshold")
+            let handle = CanonicalJson.Sha256(definition)
+            questions[handle] = RegisteredQuestion(definition, r.Scorer, r.Labels, r.Question)
+            return handle
         }
-        definition.Remove("threshold")
-        let handle = CanonicalJson.Sha256(definition)
-        questions[handle] = RegisteredQuestion(definition, r.Scorer, r.Labels, r.Question)
-        return handle
     }
 
     public func Question(handle string) RegisteredQuestion? {
-        Monitor.Enter(gate)
-        defer Monitor.Exit(gate)
-        if questions.TryGetValue(handle, out let q) {
-            return q
+        lock gate {
+            if questions.TryGetValue(handle, out let q) {
+                return q
+            }
+            return nil
         }
-        return nil
     }
 
     // Resolves a question (inline or `question_ref`) to a scorer, using the named family when registered.
@@ -990,31 +990,31 @@ public class DecisionService {
     public func StreamIndex(handle string, question JsonObject) IEnumerable[string] {
         let index = Index(handle)
         var q = question
-        Monitor.Enter(gate)
-        defer Monitor.Exit(gate)
-        if let reference = Js.Str(Js.Get(question, "question_ref")) {
-            if !questions.ContainsKey(reference) {
-                throw ContractError("question_handle", "Missing question handle", 404)
+        lock gate {
+            if let reference = Js.Str(Js.Get(question, "question_ref")) {
+                if !questions.ContainsKey(reference) {
+                    throw ContractError("question_handle", "Missing question handle", 404)
+                }
+                q = Merge(questions[reference].Definition, question)
             }
-            q = Merge(questions[reference].Definition, question)
-        }
-        let cap = StreamInt(q, "row_cap", index.Vectors.Length, 0, 1000000)
-        let batch = StreamInt(q, "batch_size", 65536, 1, 65536)
-        let threshold = Threshold(q)
-        let rows = index.Vectors.Take(Math.Min(cap, index.Vectors.Length)).ToArray()
-        if let family = families.GetValueOrDefault(Js.Str(Js.Get(q, "family")) ?? "") as IRegressionFamily {
-            if family.TextOnly {
-                throw ContractError("family_state", "This family answers from text; index rows carry vectors only")
+            let cap = StreamInt(q, "row_cap", index.Vectors.Length, 0, 1000000)
+            let batch = StreamInt(q, "batch_size", 65536, 1, 65536)
+            let threshold = Threshold(q)
+            let rows = index.Vectors.Take(Math.Min(cap, index.Vectors.Length)).ToArray()
+            if let family = families.GetValueOrDefault(Js.Str(Js.Get(q, "family")) ?? "") as IRegressionFamily {
+                if family.TextOnly {
+                    throw ContractError("family_state", "This family answers from text; index rows carry vectors only")
+                }
+                return RegressionLines(family, rows, index.Ids, batch)
             }
-            return RegressionLines(family, rows, index.Ids, batch)
-        }
-        let r = Resolve(q, "IndexApply")
-        if let cf = families.GetValueOrDefault(Js.Str(Js.Get(q, "family")) ?? "") as IChoiceFamily {
-            if cf.Fields {
-                throw ContractError("family_state", "Multi-vector families cannot consume single-vector index rows")
+            let r = Resolve(q, "IndexApply")
+            if let cf = families.GetValueOrDefault(Js.Str(Js.Get(q, "family")) ?? "") as IChoiceFamily {
+                if cf.Fields {
+                    throw ContractError("family_state", "Multi-vector families cannot consume single-vector index rows")
+                }
             }
+            return ChoiceLines(r, rows, index.Ids, batch, threshold)
         }
-        return ChoiceLines(r, rows, index.Ids, batch, threshold)
     }
 
     private func RegressionLines(family IRegressionFamily, rows [][]float32, ids []string, batch int32) sequence[string] {
@@ -1144,36 +1144,36 @@ public class DecisionService {
         }
         let family = Js.Str(Js.Get(body, "family"))
         let answers = JsonObject()
-        Monitor.Enter(gate)
-        defer Monitor.Exit(gate)
-        for kv in named {
-            answers[kv.Key] = AnswerQuestion(kv.Value, family, values, index, texts, revision)
-        }
-        let onDemand = Js.Str(state) != nil || (stateObject != nil && (stateObject!!.ContainsKey("text") || stateObject!!.ContainsKey("texts")))
-        let tag = if onDemand {
-            TextTag
-        } else {
-            VectorTag(Profile.Id, Profile.Revision, "untagged", Dimensions)
-        }
-        let response = JsonObject()
-        response["answers"] = answers
-        response["vector"] = if onDemand {
-            if values.Plural {
-                Js.FromMatrix(values.Rows) as JsonNode
-            } else {
-                Js.FromVector(values.Rows[0]) as JsonNode
+        lock gate {
+            for kv in named {
+                answers[kv.Key] = AnswerQuestion(kv.Value, family, values, index, texts, revision)
             }
-        } else {
-            nil
+            let onDemand = Js.Str(state) != nil || (stateObject != nil && (stateObject!!.ContainsKey("text") || stateObject!!.ContainsKey("texts")))
+            let tag = if onDemand {
+                TextTag
+            } else {
+                VectorTag(Profile.Id, Profile.Revision, "untagged", Dimensions)
+            }
+            let response = JsonObject()
+            response["answers"] = answers
+            response["vector"] = if onDemand {
+                if values.Plural {
+                    Js.FromMatrix(values.Rows) as JsonNode
+                } else {
+                    Js.FromVector(values.Rows[0]) as JsonNode
+                }
+            } else {
+                nil
+            }
+            response["vector_tag"] = tag.ToJson()
+            response["model"] = Model()
+            response["index_ref"] = if let ix = index {
+                JsonValue.Create(ix.Handle) as JsonNode
+            } else {
+                nil
+            }
+            return response
         }
-        response["vector_tag"] = tag.ToJson()
-        response["model"] = Model()
-        response["index_ref"] = if let ix = index {
-            JsonValue.Create(ix.Handle) as JsonNode
-        } else {
-            nil
-        }
-        return response
     }
 
     private func AnswerQuestion(node JsonNode?, requestFamily string?, values StateValue, index IndexEntry?, texts []?string, revision string) JsonObject {
