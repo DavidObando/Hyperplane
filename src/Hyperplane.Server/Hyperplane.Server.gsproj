@@ -1,0 +1,23 @@
+<Project Sdk="Gsharp.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>Hyperplane.Server</AssemblyName>
+    <RootNamespace>Hyperplane.Server</RootNamespace>
+    <PackageId>Hyperplane.Server</PackageId>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>hyperplane-server</ToolCommandName>
+    <Title>Hyperplane.Server — Local Vector Decision Model HTTP Server Tool</Title>
+    <Description>Local HTTP server for Hyperplane vector decision models: the Decisions API (/api/alpha/decisions) plus Venn-compatible routes for outcome decisions, families, indexes, prepared questions, streaming index application and calibrations.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Hyperplane\Hyperplane.gsproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,145 @@
+# Hyperplane design
+
+Hyperplane is a .NET port of the Vector Decision Model (VDM) ideas in
+[Venn](https://github.com/markrussinovich/venn-vdm). This document describes the concepts, the math of each
+primitive, and the boundaries of the library. Decisions and trade-offs are recorded in [`adr/`](adr).
+
+## 1. Concepts
+
+- **Reader.** A frozen embedding model that maps content (text, for the published profile) to a vector.
+  Hyperplane does not ship a reader; it defines the `IEmbedder` seam and accepts vectors directly
+  ([ADR-0001](adr/0001-vector-native-core-and-reader-seam.md)).
+- **Profile.** The identity of a reader configuration: `EmbedderProfile(Id, Reader, Revision, Dimensions, Prompt)`.
+  The built-in `venn-1` profile is EmbeddingGemma 2 at revision `f9972ac2…`, 768 dimensions, `Classification` prompt.
+- **Vector tag.** `VectorTag(Profile, Revision, Representation, Dimensions, Fields)` travels with every store,
+  index and family. Tags must match exactly; Hyperplane never pads, truncates or relabels vectors.
+  Profiles named `experimental:*` must pin a 40-hex revision ([ADR-0003](adr/0003-profiles-tags-and-reader-honesty.md)).
+- **Decision layer.** Small models over vectors: the generic head, outcome stores and fitted families.
+- **Answers.** Typed (`answer`, `probabilities`, `confidence`, `calibrated`) with an explicit `none` outcome.
+  Geometric tests say what they are ("not a posterior").
+
+There are three ways to decide:
+
+| Source of knowledge | Mechanism | Needs |
+| --- | --- | --- |
+| A description of the options | Generic head over option and question vectors | Nothing but vectors |
+| What happened before | Outcome store: nearest historical cases per option | Logged outcomes |
+| Labels for this task | A fitted family | 10+ labeled examples |
+
+## 2. Generic head (`CosineAbstentionHead`)
+
+Inputs: a state `s`, a question vector `q` and option vectors `o₁…o_K`, all of dimension `d`.
+
+1. **Prewarm.** Center on the option centroid `c = mean(oᵢ)`: `ôᵢ = unit(oᵢ − c)`, `q̂ = unit(q − c)`.
+   The state is unit-normalized. Prewarmed questions are cached (`PreparedQuestion`).
+2. **Option logits.** `ℓᵢ = cos(s, ôᵢ) / T`, with the head temperature `T`.
+3. **None logit.** `ℓ_none = W₂ · GELU(W₁ [s; q̂] + b₁) + b₂ + none_intercept`, a 2d→512→1 MLP with the exact
+   (erf) GELU. The question half of the first layer is precomputed per question.
+4. **Probabilities** (as Venn's `server.py::decide`), with the calibration temperature `τ`
+   (per family and kind, default `choice_temperature`):
+   - `Choice` / `Score`: `p = softmax([ℓ₁…ℓ_K, ℓ_none] / τ)`. A `threshold` turns low-confidence answers into `none`.
+   - `Noul`: `p_none = σ((ℓ_none − LSE(ℓ)) / τ)`, options `softmax(ℓ / τ) · (1 − p_none)`.
+   - `Score` also reports `expected_score`, conditioned on not-none.
+
+`HeadBundle.Heuristic` uses the same formulas with venn-1's published baseline temperature and a constant
+none logit (a zero MLP). Its answers are always `calibrated: false`.
+
+The published head is loaded from `universal.safetensors` + `config.json`, verified against `manifest.json`
+SHA-256 values, and pinned to the reader revision ([ADR-0002](adr/0002-venn1-head-parity-download-and-integrity.md)).
+
+`TemperatureCalibration.Fit` fits `τ` by L-BFGS on `log τ` (clamped to [−5, 5]) to minimize the cross-entropy
+of held-out logits. Calibrations are stored per `family/kind` and persisted under `home`.
+
+## 3. Space operations (`SpaceOps`)
+
+No head and no training; all answers carry "not a posterior" notes.
+
+- **Nearest reference.** Per label, the best cosine score among its references; the margin between the top two
+  labels; `σ(margin / T)` as a confidence and the top-k evidence IDs.
+- **Set membership.** `centroid`: each row's squared distance to the centroid of the other rows (leave-one-out),
+  turned into an outlier ranking. `knn5`: mean distance to the 5 nearest neighbours. Candidate vs members: a
+  candidate is a member when its k-NN distance is at most the 95th percentile of the members' own distances.
+- **Population shift.** RBF-kernel MMD between two batches with bandwidth `h`
+  (`k(x, y) = exp(−‖x − y‖² / 2h²)`), a seeded permutation test (≥ 19, default 199 permutations),
+  `p = (1 + #{MMD_perm ≥ MMD_obs}) / (permutations + 1)`, and effect size `√MMD`. The p-value is not P(shifted).
+- **Counterfactual choice.** Compare choice logits for two option sets by option identity (added, removed, kept).
+- **Index apply.** Run one prepared question over every row of a registered index. Inline responses are capped
+  at 512 rows; larger runs stream NDJSON in batches.
+
+## 4. Outcome learning
+
+`IOutcomeStore` is the adapter contract (Venn's `adapters.py`): a tag, a distance (squared L2 over unit
+vectors), `Search(vectors, options, k, filters, exactMatch)` returning `(id, outcome, distance)` per option,
+and `Export()` for compiling. `InMemoryOutcomeStore` is brute-force and exact; `FileOutcomeStore` persists JSON
+metadata plus binary vectors.
+
+`OutcomeService.DecideBatch` answers `nearest_outcome` questions for 1..128 states: for each option it reports
+`mean`, `count`, `spread`, `mean_distance` and `evidence_ids` over the `k` nearest cases. Options below
+`min_support` are unsupported (optionally valued by `unsupported_value`). The `goal` (`max` or `min`) picks the
+answer; ties keep option order. With `epsilon`, the service samples an `action` epsilon-greedily and reports the
+full `action_probability` propensity so that logged outcomes support off-policy evaluation.
+
+`EventHistory` is an append-only, content-addressed event log: each event is canonical JSON hashed with SHA-256
+and linked to its parents, so outcome lineage can be audited.
+
+## 5. Families
+
+Families are task-specific models fitted on vectors from one profile. All share split handling
+(`train`/`selection`/`report` index lists, or seeded random splits), grouped cross-validation by `group_id`,
+minimums (5 examples per label, 10 overall), a fitting report, and persistence with SHA-256 checks
+([ADR-0005](adr/0005-persistence-format.md)). Training uses hand-written gradients in float64
+([ADR-0004](adr/0004-training-without-torch.md)).
+
+1. **Linear Choice** (`form: linear`). Multinomial logistic regression on unit states. Objective
+   `½‖W‖² + C · Σᵢ wᵢ · CEᵢ` with an unpenalized intercept, solved by L-BFGS. `C ∈ {0.01, 0.1, 1, 10, 100}`
+   is chosen by 5-fold CV log loss; the temperature is fitted on out-of-fold logits. It never abstains (p_none = 0).
+2. **Regression** (`objective: regress`). Ridge or RBF kernel ridge (Cholesky solves), with the penalty and kernel
+   width chosen by repeated K-fold CV. An 80% prediction interval comes from residual quantiles. Trains from
+   labeled examples, an index's outcomes, or an outcome-store partition. Optional text features
+   (`log_words`, `log_chars`).
+3. **Compiled outcome head.** A rank-r (default 16) bilinear scorer `(s·Wᵤ) · (o·Wᵥ)` trained by AdamW on a
+   store's export, either imitating the store's greedy policy (`bc`) or advantage-weighted (`awr`). It answers
+   `nearest_outcome` questions with `family` set, without a nearest-neighbour lookup.
+4. **Residual Choice** (`form: residual`, default). The frozen venn-1 head plus a learned residual: a rank-16
+   bilinear scorer below 1000 examples, else a hidden-64 MLP, plus a hidden-64 abstention residual. Training
+   samples episodes with variable K and about 30% none targets; AdamW with weight decay chosen from
+   {0.001, 0.01, 0.1}, batch 128, up to 24 epochs with patience 4, by 5-fold CV. It is marked `calibrated` only
+   with at least 500 report examples and a bootstrap ECE upper bound ≤ 0.05.
+
+`DecisionService.RegisterFamily` validates a JSON body, fits, persists (when `home` is set) and atomically swaps
+the family in, rebinding prepared questions that name it.
+
+## 6. Wire compatibility
+
+`DecisionsApi` implements the Decisions API (`model`, `state`, up to 32 named `questions` of
+`choice`/`score`/`noul` with 1..256 `criteria`; one `null` criterion on Choice means none). Criteria are mapped to
+internal `option-i` labels and probabilities are renormalized over client labels. Responses carry a `hyperplane`
+metadata block and the same block under `venn` for client compatibility
+([ADR-0006](adr/0006-server-wire-compatibility.md)). Venn extensions (`nearest_outcome`, `nearest_reference`,
+`set_membership`, `population_shift`, `index_apply`) pass through.
+
+## 7. Parity
+
+Golden fixtures in `test/Hyperplane.Tests/Fixtures` were generated by running Venn's Python reference on
+synthetic data (`scripts/gen_fixtures.py`). They cover numerics, the head (with a tiny synthetic head),
+decide responses, event history hashes, and each family's forward pass, gradients and fitted weights. Where
+Hyperplane uses its own seeded `Rng` (splits, folds, permutations, initial weights), results are deterministic
+but not bit-identical to numpy's streams.
+
+## 8. Limitations
+
+- Not calibrated across tasks: the generic head's probabilities are a starting point. Calibrate per task, or
+  fit a family, before acting on confidence.
+- Not a guardrail or a safety classifier.
+- The venn-1 head is only meaningful with vectors from the pinned PyTorch reader. GGUF / llama.cpp vectors are
+  close but not identical, so `Hyperplane.Cider` defaults to an `experimental:` profile.
+- Indexes and stores are brute-force and in-memory or file-backed. Large-scale stores belong behind
+  `IOutcomeStore` adapters.
+- Multi-vector "field" families are not implemented.
+- Training is single-machine CPU; residual fits on thousands of 768-d examples take minutes.
+
+## 9. Packages and AOT
+
+`Hyperplane.NET` has no reflection-based serialization (`System.Text.Json.Nodes` only) and no native code, and
+is marked `IsAotCompatible` ([ADR-0007](adr/0007-native-aot-compatibility.md)). `test/Hyperplane.AotSmoke`
+checks JIT vs NativeAOT output parity in CI.

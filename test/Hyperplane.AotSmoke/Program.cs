@@ -1,0 +1,280 @@
+// NativeAOT parity smoke for Hyperplane. Exercises the core library without downloads and prints a
+// deterministic summary; CI diffs the `dotnet run` (JIT) output against the NativeAOT binary's output.
+using System.Globalization;
+using System.Text.Json.Nodes;
+using Hyperplane;
+
+if (args.Length > 0)
+{
+    if (args[0] is "--help" or "-h")
+    {
+        Console.WriteLine("Usage: Hyperplane.AotSmoke");
+        return 0;
+    }
+    Console.Error.WriteLine($"Unknown argument: {args[0]}");
+    return 2;
+}
+
+const int Dims = 64;
+var failures = 0;
+
+void Line(string name, string value) => Console.WriteLine($"{name}: {value}");
+
+void Check(string name, bool ok)
+{
+    Console.WriteLine($"check {name}: {(ok ? "ok" : "FAIL")}");
+    if (!ok)
+    {
+        failures++;
+    }
+}
+
+string F(double v) => v.ToString("0.000000", CultureInfo.InvariantCulture);
+
+string Canon(JsonNode? node) => CanonicalJson.Serialize(node);
+
+// Removes wall-clock fields so reports can be compared between runs.
+JsonNode? Stable(JsonNode? node)
+{
+    var copy = Js.Clone(node);
+    void Strip(JsonNode? n)
+    {
+        if (n is JsonObject o)
+        {
+            foreach (var key in o.Select(kv => kv.Key).ToArray())
+            {
+                if (key is "seconds" or "elapsed" or "elapsed_seconds" or "fit_seconds")
+                {
+                    o.Remove(key);
+                }
+                else
+                {
+                    Strip(o[key]);
+                }
+            }
+        }
+        else if (n is JsonArray a)
+        {
+            foreach (var item in a)
+            {
+                Strip(item);
+            }
+        }
+    }
+    Strip(copy);
+    return copy;
+}
+
+float[] Cluster(Rng rng, int center, double noise)
+{
+    var v = new float[Dims];
+    for (var j = 0; j < Dims; j++)
+    {
+        v[j] = (float)(rng.NextNormal() * noise);
+    }
+    v[center] += 1f;
+    v[(center + 7) % Dims] += 0.5f;
+    return VectorMath.Normalize(v);
+}
+
+Console.WriteLine("hyperplane aot smoke");
+
+// 1. Canonical JSON (sorted keys, Python float repr, unicode) and its SHA-256.
+var canonical = Js.Parse("{\"b\": [1, 2.5, 1e-7, 1e21], \"a\": {\"z\": null, \"y\": true, \"x\": \"caf\\u00e9 \\u2603\"}, \"c\": -0.0}");
+Line("canonical", Canon(canonical));
+Line("canonical.sha256", CanonicalJson.Sha256(canonical));
+Line("canonical.spaced", CanonicalJson.Serialize(Js.Parse("{\"k\": [1, {\"j\": 2}]}"), true));
+
+// 2. Deterministic embedder.
+var embedder = new DeterministicEmbedder(Dims);
+var embedded = embedder.Embed(new[] { "alpha", "beta", "The invoice is overdue" });
+Line("embed.profile", embedder.Profile.Id);
+Line("embed.sha256", Hashing.Sha256Hex(Hashing.Float32Bytes(embedded)));
+Line("embed.norms", string.Join(",", embedded.Select(r => F(VectorMath.Norm(r)))));
+Line("embed.cos(alpha,beta)", F(VectorMath.Dot(embedded[0], embedded[1])));
+
+// 3. Synthetic CosineAbstentionHead and a safetensors round trip.
+var head = new CosineAbstentionHead(0.0625, 0.125, Dims, 8);
+var headRng = new Rng(11);
+for (var i = 0; i < head.W1.Length; i++)
+{
+    head.W1[i] = (float)(headRng.NextNormal() * 0.05);
+}
+for (var i = 0; i < head.Hidden; i++)
+{
+    head.B1[i] = (float)(headRng.NextNormal() * 0.05);
+    head.W2[i] = (float)(headRng.NextNormal() * 0.05);
+}
+head.B2 = 0.01f;
+var encoded = SafeTensors.Encode(head.ToTensors());
+var decoded = CosineAbstentionHead.FromTensors(SafeTensors.Parse(encoded));
+Line("safetensors.bytes", encoded.Length.ToString(CultureInfo.InvariantCulture));
+Line("safetensors.sha256", Hashing.Sha256Hex(encoded));
+var question = embedder.Embed(new[] { "Which team?" })[0];
+var options = embedder.Embed(new[] { "billing", "support", "sales" });
+var direct = head.Logits(embedded[2], question, options);
+var reloaded = decoded.Logits(embedded[2], question, options);
+Line("head.logits", string.Join(",", direct.Select(F)));
+Check("safetensors round trip preserves logits", direct.SequenceEqual(reloaded) && decoded.HasNoneMlp);
+var prepared = head.Prepare(question, options);
+Line("head.probabilities", string.Join(",", prepared.Probabilities(new[] { embedded[0], embedded[2] })[1].Select(F)));
+var heuristic = HeadBundle.Heuristic(Dims);
+Check("heuristic head has no MLP", heuristic.IsHeuristic && !heuristic.Head.HasNoneMlp);
+
+// 4. Decisions API (`/api/alpha/decisions` shape) through DecisionService.
+var bundle = new HeadBundle(null, head, HeadBundle.ChoiceTemperatureDefault, head.Temperature, head.NoneIntercept, false);
+var service = new DecisionService(bundle, embedder);
+var request = Js.Parse(
+    "{\"model\": \"" + service.Profile.Id + "\", \"state\": \"The invoice is overdue\", \"questions\": {"
+    + "\"kind\": {\"type\": \"choice\", \"instructions\": \"Topic?\", \"criteria\": {\"billing\": \"Money\", \"support\": \"Help\", \"other\": null}},"
+    + "\"urgency\": {\"type\": \"score\", \"instructions\": \"How urgent?\", \"criteria\": [\"low\", \"high\"]},"
+    + "\"late\": {\"type\": \"noul\", \"instructions\": \"Is it late?\"}}}");
+var api = DecisionsApi.Decide(service, request);
+Line("decisions.answers", Canon(api["answers"]));
+
+// 5. Native decide: Choice over vector options plus an IndexApply stream over a registered index.
+var stateRng = new Rng(5);
+var choice = new JsonObject
+{
+    ["type"] = "Choice",
+    ["instructions_vec"] = Js.FromVector(question),
+    ["options"] = new JsonArray(
+        new JsonObject { ["label"] = "billing", ["vector"] = Js.FromVector(options[0]) },
+        new JsonObject { ["label"] = "support", ["vector"] = Js.FromVector(options[1]) },
+        new JsonObject { ["label"] = "sales", ["vector"] = Js.FromVector(options[2]) }),
+};
+var native = service.Decide(new JsonObject
+{
+    ["state"] = new JsonObject { ["vector"] = Js.FromVector(options[0]) },
+    ["questions"] = new JsonObject { ["q"] = Js.Clone(choice) },
+});
+Line("decide.choice", Canon(native["answers"]));
+
+var rows = new float[40][];
+var ids = new string[rows.Length];
+var labels = new JsonArray();
+for (var i = 0; i < rows.Length; i++)
+{
+    rows[i] = Cluster(stateRng, i % 2 == 0 ? 3 : 20, 0.05);
+    ids[i] = $"row-{i:D2}";
+    labels.Add((JsonNode?)JsonValue.Create(i % 2 == 0 ? "east" : "west"));
+}
+var handle = service.RegisterIndex(Js.FromMatrix(rows), Js.FromStrings(ids), labels);
+Line("index.handle", handle);
+var questionRef = service.RegisterQuestion(new JsonObject
+{
+    ["type"] = "IndexApply",
+    ["instructions_vec"] = Js.FromVector(question),
+    ["options"] = Js.Clone(choice["options"]),
+});
+Line("question.handle", questionRef);
+var streamed = service.StreamIndex(handle, new JsonObject { ["question_ref"] = questionRef, ["batch_size"] = 16 }).ToArray();
+var streamedRows = streamed.Sum(l => Js.Arr(Js.Parse(l)!["rows"])!.Count);
+Line("index_apply.lines", streamed.Length.ToString(CultureInfo.InvariantCulture));
+Line("index_apply.sha256", Hashing.Sha256Hex(string.Concat(streamed)));
+Check("index_apply streams every row", streamedRows == rows.Length);
+
+// 6. Geometric questions: NearestReference, SetMembership, PopulationShift.
+JsonObject Geometric(JsonNode state, JsonObject q) =>
+    (JsonObject)service.Decide(new JsonObject { ["state"] = state, ["questions"] = new JsonObject { ["g"] = q } })["answers"]!["g"]!;
+
+var probe = Cluster(new Rng(99), 3, 0.05);
+var nearest = Geometric(new JsonObject { ["vector"] = Js.FromVector(probe) },
+    new JsonObject { ["type"] = "NearestReference", ["index_ref"] = handle, ["k"] = 3 });
+Line("nearest", Canon(nearest));
+Check("nearest reference picks east", Js.Str(nearest["answer"]) == "east");
+
+var members = Js.FromMatrix(rows.Where((_, i) => i % 2 == 0).ToArray());
+var inside = Geometric(new JsonObject { ["vector"] = Js.FromVector(probe) },
+    new JsonObject { ["type"] = "SetMembership", ["members"] = new JsonObject { ["vectors"] = members } });
+var outside = Geometric(new JsonObject { ["vector"] = Js.FromVector(Cluster(new Rng(98), 40, 0.05)) },
+    new JsonObject { ["type"] = "SetMembership", ["members"] = new JsonObject { ["vectors"] = Js.Clone(members) } });
+Line("set_membership.inside", Canon(inside));
+Line("set_membership.outside", Canon(outside));
+Check("set membership separates clusters", Js.Bool(inside["answer"]) == true && Js.Bool(outside["answer"]) == false);
+
+var popA = Enumerable.Range(0, 24).Select(_ => Cluster(stateRng, 3, 0.1)).ToArray();
+var popB = Enumerable.Range(0, 24).Select(_ => Cluster(stateRng, 30, 0.1)).ToArray();
+var shift = Geometric(new JsonObject { ["vectors"] = Js.FromMatrix(popA) },
+    new JsonObject { ["type"] = "PopulationShift", ["batch_b"] = new JsonObject { ["vectors"] = Js.FromMatrix(popB) } });
+Line("population_shift", Canon(shift));
+Check("population shift detected", Js.Bool(shift["shifted"]) == true);
+var membership = SpaceOps.Membership(probe, rows);
+Line("space.membership", $"{membership.IsMember},{F(membership.Distance)},{F(membership.ReferenceCutoff)}");
+
+// 7. Outcome store + OutcomeService decide batch.
+var tag = new VectorTag("experimental:smoke", "0123456789abcdef0123456789abcdef01234567", "unit", 4);
+var store = new InMemoryOutcomeStore(tag);
+store.Add("a1", "a", new float[] { 1, 0, 0, 0 }, 1.0);
+store.Add("a2", "a", new float[] { 0.9f, 0.1f, 0, 0 }, 3.0);
+store.Add("b1", "b", new float[] { 1, 0.05f, 0, 0 }, 0.5);
+store.Add("b2", "b", new float[] { 0, 1, 0, 0 }, 9.0);
+var outcomes = new OutcomeService(1);
+var storeHandle = outcomes.RegisterStore(store);
+var batch = outcomes.DecideBatch(
+    new JsonArray(new JsonObject { ["vector"] = Js.FromVector(new float[] { 1, 0, 0, 0 }), ["tag"] = tag.ToJson() }),
+    new JsonObject
+    {
+        ["pick"] = new JsonObject
+        {
+            ["type"] = "nearest_outcome",
+            ["store"] = storeHandle,
+            ["options"] = Js.FromStrings(new[] { "a", "b" }),
+            ["k"] = 2,
+            ["min_support"] = 1,
+        },
+    },
+    null,
+    new Rng(3));
+var pick = batch["results"]![0]!["answers"]!["pick"]!;
+Line("outcomes.store.handle_length", storeHandle.Length.ToString(CultureInfo.InvariantCulture));
+Line("outcomes.pick", Canon(Stable(pick)));
+Check("outcome decide batch answers b", Js.Str(pick["answer"]) == "b");
+
+// 8. Family fits: linear choice and ridge regression on small synthetic data.
+var familyTag = new VectorTag("experimental:smoke", "0123456789abcdef0123456789abcdef01234567", "unit", Dims);
+var fitRng = new Rng(17);
+var centers = new[] { 2, 18, 33 };
+var familyLabels = new[] { "red", "green", "blue" };
+var familyOptions = centers.Select(c => Cluster(new Rng(c), c, 0.0)).ToArray();
+var x = new double[60][];
+var y = new int[x.Length];
+var targets = new double[x.Length];
+for (var i = 0; i < x.Length; i++)
+{
+    y[i] = i % 3;
+    x[i] = Cluster(fitRng, centers[y[i]], 0.08).Select(v => (double)v).ToArray();
+    targets[i] = 10.0 * y[i] + fitRng.NextNormal() * 0.1;
+}
+var linear = LinearChoiceFamily.Fit("colors", familyTag, x, y, familyLabels, familyOptions, 0, null, null, 3, null, null, new[] { 1.0 });
+var scorer = linear.Bind(question, familyLabels, familyOptions);
+var predicted = x.Select(r => r.Select(v => (float)v).ToArray())
+    .Select(r => scorer.Logits(r))
+    .Select(l => Array.IndexOf(l, l.Take(3).Max()))
+    .ToArray();
+var accuracy = predicted.Zip(y).Count(p => p.First == p.Second) / (double)y.Length;
+Line("linear.labels", string.Join(",", linear.Labels));
+Line("linear.train_accuracy", F(accuracy));
+Line("linear.weights.sha256", Hashing.Sha256Hex(Hashing.Float64Bytes(linear.W.SelectMany(r => r).Concat(linear.B).ToArray())));
+Check("linear family separates clusters", accuracy == 1.0);
+
+var regression = RegressionFamily.Fit("price", familyTag, x, targets, "ridge", 0, null, 3);
+var prices = regression.Head.Predict(new[] { x[0], x[1], x[2] });
+Line("regression.form", regression.Form);
+Line("regression.checksum", regression.Head.Checksum());
+Line("regression.predict", string.Join(",", prices.Select(F)));
+Check("regression recovers targets", Math.Abs(prices[2] - 20.0) < 2.0);
+
+// 9. Event history/temperature calibration on synthetic logits.
+var calRng = new Rng(5);
+var calLogits = new double[200][];
+var calTargets = new int[calLogits.Length];
+for (var i = 0; i < calLogits.Length; i++)
+{
+    calTargets[i] = calRng.NextInt(2);
+    calLogits[i] = new[] { calRng.NextNormal() + (calTargets[i] == 0 ? 1.5 : 0.0), calRng.NextNormal() };
+}
+Line("calibration.temperature", F(TemperatureCalibration.Fit(calLogits, calTargets)));
+
+Console.WriteLine(failures == 0 ? "aot smoke passed" : $"aot smoke failed: {failures} check(s)");
+return failures == 0 ? 0 : 1;

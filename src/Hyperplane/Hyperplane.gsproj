@@ -1,0 +1,18 @@
+<Project Sdk="Gsharp.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>Hyperplane</AssemblyName>
+    <RootNamespace>Hyperplane</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+    <PackageId>Hyperplane.NET</PackageId>
+    <Title>Hyperplane.NET — Vector Decision Model Library for .NET</Title>
+    <Description>Vector Decision Model (VDM) library for .NET written in G#: typed Choice, Score and Noul decisions, collection operations, outcome stores and trainable heads over the embeddings you already have. Based on the principles of Venn (markrussinovich/venn-vdm).</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+</Project>

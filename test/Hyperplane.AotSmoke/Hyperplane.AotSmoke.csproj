@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    NativeAOT parity sample for Hyperplane. CI runs it twice — `dotnet run` (JIT) and
+    `dotnet publish -r <rid> -p:PublishAot=true` (native) — and requires byte-identical stdout.
+    Every Hyperplane type is rooted so the trim/AOT analyzers inspect the whole library;
+    any IL2xxx/IL3xxx warning fails the publish.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <EnableAotAnalyzer>true</EnableAotAnalyzer>
+    <EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
+    <TrimmerSingleWarn>false</TrimmerSingleWarn>
+    <IlcSingleWarn>false</IlcSingleWarn>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IlcTreatWarningsAsErrors>true</IlcTreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <!-- CI passes -p:HyperplanePackageVersion=<v> to test the packed Hyperplane.NET package instead of the source tree. -->
+  <ItemGroup Condition="'$(HyperplanePackageVersion)' == ''">
+    <ProjectReference Include="..\..\src\Hyperplane\Hyperplane.gsproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(HyperplanePackageVersion)' != ''">
+    <PackageReference Include="Hyperplane.NET" Version="$(HyperplanePackageVersion)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <TrimmerRootAssembly Include="Hyperplane" RootMode="All" />
+  </ItemGroup>
+
+</Project>

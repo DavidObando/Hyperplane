@@ -1,0 +1,18 @@
+<Project Sdk="Gsharp.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>Hyperplane.Bench</AssemblyName>
+    <RootNamespace>Hyperplane.Bench</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <TieredPGO>true</TieredPGO>
+    <Description>Headless benchmarks for Hyperplane: geometric questions, head throughput and family fits on synthetic data.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Hyperplane\Hyperplane.gsproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,314 @@
+package Hyperplane
+
+import System
+import System.Collections.Generic
+
+public data class NearestResult(Label string, Margin float64, LabelIndex int32)
+
+public data class ShiftResult(Shifted bool, PValue float64, EffectSize float64, Test string)
+
+public data class MembershipResult(IsMember bool, Distance float64, ReferenceCutoff float64)
+
+public data class CounterfactualRow(
+    BaseChoice string,
+    VariantChoice string,
+    ChoiceChanged bool,
+    AbstentionChanged bool,
+    BaseTies []string,
+    VariantTies []string,
+    MaxSharedLogitDelta float64,
+    SharedScoresUnchanged bool
+)
+
+public data class CounterfactualResult(SameOptionSet bool, Added []string, Removed []string, ComparedOptions []string, Rows []CounterfactualRow)
+
+// Geometric operations over a vector space (Venn `venn/index`). None of these return posteriors.
+public shared class SpaceOps {
+    // Label of the best-scoring reference, and the margin between the best and second-best per-label maxima.
+    // `labels` are the distinct reference labels in sorted order; `referenceLabel[i]` indexes into them.
+    public func Nearest(scores []float64, referenceLabel []int32, labels []string) NearestResult {
+        if labels.Length < 2 {
+            throw ContractError("nearest_labels", "Need at least two reference outcomes")
+        }
+        let best = [labels.Length]float64
+        for i in 0 ... best.Length {
+            best[i] = Double.NegativeInfinity
+        }
+        for r in 0 ... scores.Length {
+            let l = referenceLabel[r]
+            if scores[r] > best[l] {
+                best[l] = scores[r]
+            }
+        }
+        // Stable ascending argsort: the last of tied maxima wins, as with numpy on ties.
+        let order = [labels.Length]int32
+        for i in 0 ... order.Length {
+            order[i] = i
+        }
+        let sorted = List[int32](order)
+        sorted.Sort((a, b) -> {
+            let c = best[a].CompareTo(best[b])
+            return if c != 0 {
+                c
+            } else {
+                a.CompareTo(b)
+            }
+        })
+        let top = sorted[sorted.Count - 1]
+        let second = sorted[sorted.Count - 2]
+        return NearestResult(labels[top], best[top] - best[second], top)
+    }
+
+    // Each row's squared distance to the centroid of the other rows.
+    public func LeaveOneOutDistances(values [][]float32) []float64 {
+        let n = values.Length
+        let d = values[0].Length
+        let sum = [d]float64
+        for row in values {
+            for j in 0 ... d {
+                sum[j] += float64(row[j])
+            }
+        }
+        let out = [n]float64
+        for i in 0 ... n {
+            var acc = 0.0
+            for j in 0 ... d {
+                let c = (sum[j] - float64(values[i][j])) / float64(n - 1)
+                let diff = float64(values[i][j]) - c
+                acc += diff * diff
+            }
+            out[i] = acc
+        }
+        return out
+    }
+
+    // Each row's squared distance to its k-th nearest other row; larger means more isolated.
+    public func KnnOutlierScores(values [][]float32, k int32 = 5) []float64 {
+        let n = values.Length
+        if k < 1 || k >= n {
+            throw ContractError("set_input", "Provide finite vectors and 1 <= k < row count")
+        }
+        for row in values {
+            if !VectorMath.IsFinite(row) {
+                throw ContractError("set_input", "Provide finite vectors and 1 <= k < row count")
+            }
+        }
+        let out = [n]float64
+        let distances = [n - 1]float64
+        for i in 0 ... n {
+            var c = 0
+            for j in 0 ... n {
+                if i != j {
+                    distances[c] = SquaredDistanceGram(values[i], values[j])
+                    c += 1
+                }
+            }
+            Array.Sort(distances)
+            out[i] = distances[k - 1]
+        }
+        return out
+    }
+
+    // ‖a‖² + ‖b‖² − 2a·b clamped at zero, the Gram form used by the reference implementation.
+    private func SquaredDistanceGram(a []float32, b []float32) float64 {
+        return Math.Max(0.0, VectorMath.Dot(a, a) + VectorMath.Dot(b, b) - 2.0 * VectorMath.Dot(a, b))
+    }
+
+    // Candidate-vs-members k-NN density test (k = min(10, members − 1)); member iff the candidate's k-th cosine
+    // distance is within the 95th percentile of the members' own k-th distances.
+    public func Membership(candidate []float32, members [][]float32) MembershipResult {
+        let k = Math.Min(10, members.Length - 1)
+        if k < 1 {
+            throw ContractError("set_input", "Membership needs at least two members")
+        }
+        let c = VectorMath.Normalize(candidate)
+        let m = VectorMath.NormalizeRows(members)
+        let n = m.Length
+        let reference = [n]float64
+        let row = [n - 1]float64
+        for i in 0 ... n {
+            var idx = 0
+            for j in 0 ... n {
+                if i != j {
+                    row[idx] = Math.Max(0.0, 1.0 - VectorMath.Dot(m[i], m[j]))
+                    idx += 1
+                }
+            }
+            Array.Sort(row)
+            reference[i] = row[k - 1]
+        }
+        let toCandidate = [n]float64
+        for j in 0 ... n {
+            toCandidate[j] = 1.0 - VectorMath.Dot(m[j], c)
+        }
+        Array.Sort(toCandidate)
+        let distance = toCandidate[k - 1]
+        let cutoff = Prob.Quantile(reference, 0.95)
+        return MembershipResult(distance <= cutoff, distance, cutoff)
+    }
+
+    // Permutation-calibrated RBF MMD test between two populations. The p-value is not P(shifted).
+    public func PopulationShift(a [][]float32, b [][]float32, bandwidth float64 = 1.0, permutations int32 = 199, seed int64 = 42, alpha float64 = 0.05) ShiftResult {
+        if a.Length < 2 || b.Length < 2 || permutations < 19 {
+            throw ArgumentException("Need two nonempty populations and at least 19 permutations")
+        }
+        if !(bandwidth > 0) {
+            throw ArgumentException("Bandwidth must be positive")
+        }
+        let n = a.Length + b.Length
+        let all = [n][]float32
+        Array.Copy(a, 0, all, 0, a.Length)
+        Array.Copy(b, 0, all, a.Length, b.Length)
+        let norms = [n]float64
+        for i in 0 ... n {
+            norms[i] = VectorMath.Dot(all[i], all[i])
+        }
+        let kernel = [n * n]float64
+        let scale = 2.0 * bandwidth * bandwidth
+        for i in 0 ... n {
+            kernel[i * n + i] = 1.0
+            for j in i + 1 ... n {
+                let dist = Math.Max(norms[i] + norms[j] - 2.0 * VectorMath.Dot(all[i], all[j]), 0.0)
+                let v = Math.Exp(-dist / scale)
+                kernel[i * n + j] = v
+                kernel[j * n + i] = v
+            }
+        }
+        let weights = [n]float64
+        for i in 0 ... n {
+            weights[i] = if i < a.Length {
+                1.0 / float64(a.Length)
+            } else {
+                -1.0 / float64(b.Length)
+            }
+        }
+        let observed = Quadratic(kernel, weights, n)
+        let rng = Rng(seed)
+        var exceed = 0
+        let shuffled = [n]float64
+        for _ in 0 ... permutations {
+            Array.Copy(weights, shuffled, n)
+            rng.Shuffle[float64](shuffled)
+            if Quadratic(kernel, shuffled, n) >= observed {
+                exceed += 1
+            }
+        }
+        let p = float64(1 + exceed) / float64(permutations + 1)
+        return ShiftResult(p <= alpha, p, Math.Sqrt(Math.Max(observed, 0.0)), "permutation-calibrated RBF MMD; p-value is not P(shifted)")
+    }
+
+    private func Quadratic(kernel []float64, w []float64, n int32) float64 {
+        var total = 0.0
+        for i in 0 ... n {
+            var acc = 0.0
+            let row = i * n
+            for j in 0 ... n {
+                acc += kernel[row + j] * w[j]
+            }
+            total += w[i] * acc
+        }
+        return total
+    }
+
+    // Compares Choice logits (options then a final "none" column) across two candidate frames by option identity.
+    public func CompareChoiceLogits(baseOptions []string, baseLogits [][]float64, variantOptions []string, variantLogits [][]float64, atol float64 = 1e-6) CounterfactualResult {
+        if !(atol >= 0) || !Double.IsFinite(atol) {
+            throw ArgumentException("atol must be finite and nonnegative")
+        }
+        ValidateFrame(baseOptions, baseLogits)
+        ValidateFrame(variantOptions, variantLogits)
+        if baseLogits.Length != variantLogits.Length {
+            throw ArgumentException("Both frames must have corresponding state rows")
+        }
+        let original = List[string](baseOptions)
+        original.Add("none")
+        let changed = List[string](variantOptions)
+        changed.Add("none")
+        let afterPosition = Dictionary[string, int32]()
+        for i in 0 ... changed.Count {
+            afterPosition[changed[i]] = i
+        }
+        let common = List[string]()
+        for name in original {
+            if afterPosition.ContainsKey(name) {
+                common.Add(name)
+            }
+        }
+        let rows = List[CounterfactualRow]()
+        for r in 0 ... baseLogits.Length {
+            let left = baseLogits[r]
+            let right = variantLogits[r]
+            let leftBest = Prob.ArgMax(left)
+            let rightBest = Prob.ArgMax(right)
+            var maxDelta = 0.0
+            var unchanged = true
+            for name in common {
+                let delta = Math.Abs(left[original.IndexOf(name)] - right[afterPosition[name]])
+                if !Double.IsFinite(delta) {
+                    throw ArgumentException("Shared logit deltas cannot be represented as finite float64 values")
+                }
+                maxDelta = Math.Max(maxDelta, delta)
+                if delta > atol {
+                    unchanged = false
+                }
+            }
+            let leftChoice = original[leftBest]
+            let rightChoice = changed[rightBest]
+            rows.Add(CounterfactualRow(leftChoice, rightChoice, leftChoice != rightChoice,
+                (leftChoice == "none") != (rightChoice == "none"), Ties(left, original, atol), Ties(right, changed, atol), maxDelta, unchanged))
+        }
+        let added = List[string]()
+        for name in variantOptions {
+            if !original.Contains(name) {
+                added.Add(name)
+            }
+        }
+        let removed = List[string]()
+        for name in baseOptions {
+            if !afterPosition.ContainsKey(name) {
+                removed.Add(name)
+            }
+        }
+        let same = HashSet[string](baseOptions).SetEquals(variantOptions)
+        return CounterfactualResult(same, added.ToArray(), removed.ToArray(), common.ToArray(), rows.ToArray())
+    }
+
+    private func Ties(row []float64, names List[string], atol float64) []string {
+        var maximum = Double.NegativeInfinity
+        for v in row {
+            maximum = Math.Max(maximum, v)
+        }
+        let ties = List[string]()
+        for i in 0 ... row.Length {
+            if maximum - row[i] <= atol {
+                ties.Add(names[i])
+            }
+        }
+        return ties.ToArray()
+    }
+
+    private func ValidateFrame(options []string, logits [][]float64) {
+        let seen = HashSet[string]()
+        if options.Length == 0 {
+            throw ArgumentException("Options must be unique nonempty identities other than 'none'")
+        }
+        for o in options {
+            if o.Length == 0 || o == "none" || !seen.Add(o) {
+                throw ArgumentException("Options must be unique nonempty identities other than 'none'")
+            }
+        }
+        if logits.Length < 1 {
+            throw ArgumentException("Logits must be (states, options + one none column)")
+        }
+        for row in logits {
+            if row.Length != options.Length + 1 {
+                throw ArgumentException("Logits must be (states, options + one none column)")
+            }
+            for v in row {
+                if !Double.IsFinite(v) {
+                    throw ArgumentException("Logits must be finite; compare only unmasked Choice columns")
+                }
+            }
+        }
+    }
+}

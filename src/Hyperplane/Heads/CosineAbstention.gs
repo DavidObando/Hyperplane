@@ -1,0 +1,245 @@
+package Hyperplane
+
+import System
+import System.Collections.Generic
+import System.IO
+
+// Option centroid centering (Venn `prewarm`): subtract the option centroid from the question and every option,
+// then unit-normalize both.
+public data class Prewarmed(Question []float32, Options [][]float32, Centroid []float64)
+
+public shared class Prewarm {
+    public func Apply(question []float32, options [][]float32) Prewarmed {
+        let centroid = VectorMath.Centroid(options)
+        let centered = [options.Length][]float32
+        for i in 0 ... options.Length {
+            centered[i] = Center(options[i], centroid)
+        }
+        return Prewarmed(Center(question, centroid), centered, centroid)
+    }
+
+    private func Center(v []float32, centroid []float64) []float32 {
+        let r = [v.Length]float64
+        for j in 0 ... v.Length {
+            r[j] = float64(v[j]) - centroid[j]
+        }
+        return VectorMath.ToFloat32(VectorMath.Normalize64(r))
+    }
+}
+
+// The venn-1 generic decision head (Venn `CosineAbstention`). Option logits are centered cosines divided by
+// `Temperature`. The "none" logit is MLP([state; q]) + NoneIntercept, with MLP = Linear(2d→h), GELU, Linear(h→1).
+// `NoneIntercept` is stored already divided by the temperature.
+public class CosineAbstentionHead {
+    public let Dimensions int32
+    public let Hidden int32
+    public var Temperature float64
+    public var NoneIntercept float64
+    // First layer weight, row-major [Hidden, 2·Dimensions] (torch `none.0.weight`).
+    public let W1 []float32
+    public let B1 []float32
+    // Second layer weight [Hidden] (torch `none.2.weight`).
+    public let W2 []float32
+    public var B2 float32
+
+    public init(temperature float64, noneLogit float64, dimensions int32 = 768, hidden int32 = 512) {
+        if !(temperature > 0) || !Double.IsFinite(temperature) || !Double.IsFinite(noneLogit) {
+            throw ArgumentException("Head temperature must be finite and positive")
+        }
+        Dimensions = dimensions
+        Hidden = hidden
+        Temperature = temperature
+        NoneIntercept = noneLogit / temperature
+        W1 = [hidden * 2 * dimensions]float32
+        B1 = [hidden]float32
+        W2 = [hidden]float32
+        B2 = 0
+    }
+
+    // True when the abstention MLP has nonzero output weights (a zero MLP gives a constant none logit).
+    public prop HasNoneMlp bool {
+        get {
+            if B2 != 0 {
+                return true
+            }
+            for w in W2 {
+                if w != 0 {
+                    return true
+                }
+            }
+            return false
+        }
+    }
+
+    shared {
+        // Loads `none.0.*`, `none.2.*`, `temperature` and `none_intercept` from safetensors weights.
+        public func FromTensors(tensors Dictionary[string, SafeTensor]) CosineAbstentionHead {
+            let w1 = Require(tensors, "none.0.weight")
+            if w1.Shape.Length != 2 || w1.Shape[1] % 2 != 0 {
+                throw InvalidDataException("none.0.weight must be [hidden, 2·dimensions]")
+            }
+            let hidden = int32(w1.Shape[0])
+            let dims = int32(w1.Shape[1] / 2)
+            let temperature = float64(Require(tensors, "temperature").Data[0])
+            let intercept = float64(Require(tensors, "none_intercept").Data[0])
+            let head = CosineAbstentionHead(temperature, intercept * temperature, dims, hidden)
+            head.NoneIntercept = intercept
+            Fill(head.W1, w1.Data, "none.0.weight")
+            Fill(head.B1, Require(tensors, "none.0.bias").Data, "none.0.bias")
+            Fill(head.W2, Require(tensors, "none.2.weight").Data, "none.2.weight")
+            let b2 = Require(tensors, "none.2.bias").Data
+            if b2.Length != 1 {
+                throw InvalidDataException("none.2.bias must have one value")
+            }
+            head.B2 = b2[0]
+            return head
+        }
+
+        private func Require(tensors Dictionary[string, SafeTensor], name string) SafeTensor {
+            if tensors.TryGetValue(name, out let t) {
+                return t
+            }
+            throw InvalidDataException("Missing head tensor '$name'")
+        }
+
+        private func Fill(target []float32, source []float32, name string) {
+            if target.Length != source.Length {
+                throw InvalidDataException("Head tensor '$name' has the wrong size")
+            }
+            Array.Copy(source, target, source.Length)
+        }
+    }
+
+    public func ToTensors() List[SafeTensor] {
+        let list = List[SafeTensor]()
+        list.Add(SafeTensor("none.0.weight", []int64{int64(Hidden), int64(2 * Dimensions)}, Copy(W1)))
+        list.Add(SafeTensor("none.0.bias", []int64{int64(Hidden)}, Copy(B1)))
+        list.Add(SafeTensor("none.2.weight", []int64{1, int64(Hidden)}, Copy(W2)))
+        list.Add(SafeTensor("none.2.bias", []int64{1}, []float32{B2}))
+        list.Add(SafeTensor("temperature", []int64{}, []float32{float32(Temperature)}))
+        list.Add(SafeTensor("none_intercept", []int64{}, []float32{float32(NoneIntercept)}))
+        return list
+    }
+
+    public func Clone() CosineAbstentionHead {
+        let c = CosineAbstentionHead(Temperature, NoneIntercept * Temperature, Dimensions, Hidden)
+        c.NoneIntercept = NoneIntercept
+        Array.Copy(W1, c.W1, W1.Length)
+        Array.Copy(B1, c.B1, B1.Length)
+        Array.Copy(W2, c.W2, W2.Length)
+        c.B2 = B2
+        return c
+    }
+
+    private func Copy(a []float32) []float32 {
+        let r = [a.Length]float32
+        Array.Copy(a, r, a.Length)
+        return r
+    }
+
+    // Prewarms options once and precomputes the question part of the abstention MLP.
+    public func Prepare(question []float32, options [][]float32, calibrationTemperature float64 = 1.0) PreparedQuestion {
+        return PreparedQuestion(this, question, options, calibrationTemperature)
+    }
+
+    // Logits for one unit-norm state: one per option, then "none".
+    public func Logits(state []float32, question []float32, options [][]float32) []float64 {
+        return Prepare(question, options).Logits(state)
+    }
+}
+
+// A question whose centered options and abstention terms are precomputed, for scoring many states
+// (Venn `PreparedQuestion`).
+public class PreparedQuestion : IChoiceScorer {
+    public let Head CosineAbstentionHead
+    public let Options [][]float32
+    public let Question []float32
+    public let CalibrationTemperature float64
+    // W1[:, d:2d]·q + b1, one value per hidden unit.
+    public let QuestionBias []float64
+    private let mlp bool
+
+    public init(head CosineAbstentionHead, question []float32, options [][]float32, calibrationTemperature float64 = 1.0) {
+        if !(calibrationTemperature > 0) || !Double.IsFinite(calibrationTemperature) {
+            throw ArgumentException("Calibration temperature must be finite and positive")
+        }
+        if options.Length == 0 {
+            throw ArgumentException("A prepared question needs at least one option")
+        }
+        let d = head.Dimensions
+        if question.Length != d || !VectorMath.CheckRows(options, d) {
+            throw ArgumentException("Question and options must have $d dimensions")
+        }
+        Head = head
+        CalibrationTemperature = calibrationTemperature
+        let p = Prewarm.Apply(question, options)
+        Options = p.Options
+        Question = p.Question
+        mlp = head.HasNoneMlp
+        QuestionBias = [head.Hidden]float64
+        if mlp {
+            let width = 2 * d
+            for j in 0 ... head.Hidden {
+                var acc = float64(head.B1[j])
+                let row = j * width + d
+                for i in 0 ... d {
+                    acc += float64(head.W1[row + i]) * float64(p.Question[i])
+                }
+                QuestionBias[j] = acc
+            }
+        }
+    }
+
+    public prop OptionCount int32 -> Options.Length
+
+    // Returns option logits followed by the "none" logit for a unit-norm state.
+    public func Logits(state []float32) []float64 {
+        let k = Options.Length
+        let out = [k + 1]float64
+        for i in 0 ... k {
+            out[i] = VectorMath.Dot(state, Options[i]) / Head.Temperature
+        }
+        out[k] = NoneLogit(state)
+        return out
+    }
+
+    public func NoneLogit(state []float32) float64 {
+        var none = Head.NoneIntercept
+        if mlp {
+            let d = Head.Dimensions
+            let width = 2 * d
+            var acc = float64(Head.B2)
+            for j in 0 ... Head.Hidden {
+                let row = j * width
+                var h = QuestionBias[j]
+                for i in 0 ... d {
+                    h += float64(Head.W1[row + i]) * float64(state[i])
+                }
+                acc += float64(Head.W2[j]) * Prob.Gelu(h)
+            }
+            none += acc
+        }
+        return none
+    }
+
+    public func LogitsBatch(states [][]float32) [][]float64 {
+        let rows = [states.Length][]float64
+        for r in 0 ... states.Length {
+            rows[r] = Logits(states[r])
+        }
+        return rows
+    }
+
+    // Unit-normalizes each row and returns softmax(logits / temperature); default temperature is the calibration one.
+    public func Probabilities(states [][]float32, temperature float64? = nil) [][]float64 {
+        let t = temperature ?? CalibrationTemperature
+        if !(t > 0) || !Double.IsFinite(t) {
+            throw ArgumentException("Calibration temperature must be finite and positive")
+        }
+        let rows = [states.Length][]float64
+        for r in 0 ... states.Length {
+            rows[r] = Prob.Softmax(Logits(VectorMath.Normalize(states[r])), t)
+        }
+        return rows
+    }
+}

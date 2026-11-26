@@ -1,0 +1,201 @@
+package Hyperplane.Tests
+
+import Hyperplane
+import System
+import System.Collections.Generic
+import System.IO
+import System.Text.Json.Nodes
+import Xunit
+
+public class OutcomeTests {
+    private func Tag(dims int32) VectorTag -> VectorTag("experimental:test", "0123456789abcdef0123456789abcdef01234567", "unit", dims)
+
+    private func State(tag VectorTag, v []float32) JsonArray {
+        let s = JsonObject()
+        s["vector"] = Js.FromVector(v)
+        s["tag"] = tag.ToJson()
+        let a = JsonArray()
+        a.Add(s)
+        return a
+    }
+
+    private func Question(store string, k int32, minSupport int32 = 1) JsonObject {
+        let q = JsonObject()
+        q["type"] = "nearest_outcome"
+        q["store"] = store
+        q["options"] = Js.FromStrings([]string{"a", "b"})
+        q["k"] = k
+        q["min_support"] = minSupport
+        let qs = JsonObject()
+        qs["pick"] = q
+        return qs
+    }
+
+    private func Seeded() (InMemoryOutcomeStore, VectorTag) {
+        let tag = Tag(2)
+        let store = InMemoryOutcomeStore(tag)
+        store.Add("a1", "a", []float32{1, 0}, 1.0)
+        store.Add("a2", "a", []float32{0.9f, 0.1f}, 3.0)
+        store.Add("b1", "b", []float32{1, 0.05f}, 0.5)
+        store.Add("b2", "b", []float32{0, 1}, 9.0)
+        return (store, tag)
+    }
+
+    @Fact
+    public func DecideBatchReportsEvidenceStatsAndGreedyAnswer() {
+        let (store, tag) = Seeded()
+        let service = OutcomeService(1)
+        let handle = service.RegisterStore(store)
+        let out = service.DecideBatch(State(tag, []float32{1, 0}), Question(handle, 2), nil, Rng(3))
+        let answer = out["results"]!![0]!!["answers"]!!["pick"]!!.AsObject()
+        Assert.Equal("b", Js.Str(answer["answer"]))
+        Assert.Equal("b", Js.Str(answer["action"]))
+        Assert.Equal(1.0, Js.Num(answer["action_probability"])!!, 12)
+        let a = answer["options"]!!["a"]!!
+        Assert.Equal(2.0, Js.Num(a["mean"])!!, 12)
+        Assert.Equal(1.0, Js.Num(a["spread"])!!, 12)
+        Assert.Equal(2, Js.Int(a["count"])!!)
+        Assert.Equal("a1", Js.Str(a["evidence_ids"]!![0]))
+        let b = answer["options"]!!["b"]!!
+        Assert.Equal(4.75, Js.Num(b["mean"])!!, 12)
+        Assert.False(Js.Bool(answer["exploratory"])!!)
+    }
+
+    @Fact
+    public func MinimizeAndMinSupportChangeTheAnswer() {
+        let (store, tag) = Seeded()
+        let service = OutcomeService(1)
+        let handle = service.RegisterStore(store)
+        let near = service.DecideBatch(State(tag, []float32{1, 0}), Question(handle, 1, 1), nil, Rng(3))
+        Assert.Equal("a", Js.Str(near["results"]!![0]!!["answers"]!!["pick"]!!["answer"]))
+        let qs = Question(handle, 2, 1)
+        qs["pick"]!!["goal"] = "minimize"
+        let out = service.DecideBatch(State(tag, []float32{1, 0}), qs, nil, Rng(3))
+        Assert.Equal("a", Js.Str(out["results"]!![0]!!["answers"]!!["pick"]!!["answer"]))
+        let strict = service.DecideBatch(State(tag, []float32{1, 0}), Question(handle, 3, 3), nil, Rng(3))
+        let answer = strict["results"]!![0]!!["answers"]!!["pick"]!!
+        Assert.Equal("none", Js.Str(answer["answer"]))
+        Assert.True(Js.Bool(answer["exploratory"])!!)
+        Assert.Equal(0.5, Js.Num(answer["action_probability"])!!, 12)
+    }
+
+    @Fact
+    public func ExplorationPropensityMixesUniformAndGreedy() {
+        let (store, tag) = Seeded()
+        let service = OutcomeService(1)
+        let handle = service.RegisterStore(store)
+        let out = service.DecideBatch(State(tag, []float32{1, 0}), Question(handle, 2), []float64{0.2}, Rng(5))
+        let answer = out["results"]!![0]!!["answers"]!!["pick"]!!
+        let expected = if Js.Str(answer["action"]) == "b" {
+            0.1 + 0.8
+        } else {
+            0.1
+        }
+        Assert.Equal(expected, Js.Num(answer["action_probability"])!!, 12)
+    }
+
+    @Fact
+    public func TagMismatchAndBadInputAreContractErrors() {
+        let (store, _) = Seeded()
+        let service = OutcomeService(1)
+        let handle = service.RegisterStore(store)
+        let other = VectorTag("experimental:other", "0123456789abcdef0123456789abcdef01234567", "unit", 2)
+        let e = Assert.Throws[ContractError](() -> service.DecideBatch(State(other, []float32{1, 0}), Question(handle, 2)))
+        Assert.Equal("outcome_request", e.Code)
+        Assert.Throws[ContractError](() -> service.DecideBatch(State(Tag(2), []float32{0, 0}), Question(handle, 2)))
+        Assert.Throws[ContractError](() -> service.DecideBatch(State(Tag(2), []float32{1, 0}), Question(handle, 0)))
+    }
+
+    @Fact
+    public func FiltersAndExactMatchRestrictEvidence() {
+        let tag = Tag(2)
+        let store = InMemoryOutcomeStore(tag)
+        let red = JsonObject()
+        red["color"] = "red"
+        store.Add("x", "a", []float32{1, 0}, 1.0, red)
+        store.Add("y", "a", []float32{1, 0.01f}, 5.0)
+        let filters = JsonObject()
+        filters["color"] = "red"
+        let found = store.Search([][]float32{[]float32{1, 0}}, []string{"a"}, 5, filters, false)
+        Assert.Single(found["a"][0])
+        Assert.Equal("x", found["a"][0][0].Id)
+        let exact = store.Search([][]float32{[]float32{1, 0.01f}}, []string{"a"}, 5, nil, true)
+        Assert.Single(exact["a"][0])
+        Assert.Equal("y", exact["a"][0][0].Id)
+    }
+
+    @Fact
+    public func FileStoreRoundTrips() {
+        let dir = Fixture.TempDir()
+        let tag = Tag(2)
+        let store = FileOutcomeStore.Open(dir, tag)
+        store.Add("c1", "a", []float32{1, 0}, 2.0)
+        store.Add("c2", "b", []float32{0, 1}, 4.0)
+        let reopened = FileOutcomeStore.Open(dir)
+        Assert.Equal(2, reopened.Count)
+        Assert.True(reopened.Tag.Equals(tag))
+        let found = reopened.Search([][]float32{[]float32{0, 1}}, []string{"b"}, 1, nil, false)
+        Assert.Equal("c2", found["b"][0][0].Id)
+        Assert.Equal(4.0, found["b"][0][0].Outcome)
+    }
+
+    @Fact
+    public func ChunkSplitUsesAllSlices() {
+        let split = OutcomeHeads.ChunkSplit(640, 3)
+        let counts = [3]int32
+        for s in split {
+            counts[s] += 1
+        }
+        Assert.Equal(384, counts[0])
+        Assert.Equal(128, counts[1])
+        Assert.Equal(128, counts[2])
+    }
+
+    @Fact
+    public func CompiledHeadLearnsStorePolicyAndRoundTrips() {
+        let tag = Tag(4)
+        let store = InMemoryOutcomeStore(tag)
+        let rng = Rng(11)
+        for i in 0 ... 480 {
+            let v = [4]float32
+            for j in 0 ... 4 {
+                v[j] = float32(rng.NextNormal())
+            }
+            let option = if i % 2 == 0 {
+                "left"
+            } else {
+                "right"
+            }
+            // "left" pays when v[0] > 0, "right" pays otherwise.
+            let good = (v[0] > 0) == (option == "left")
+            store.Add("c$i", option, v, if good {
+                1.0
+            } else {
+                0.0
+            })
+        }
+        let service = OutcomeService(1)
+        let handle = service.RegisterStore(store)
+        let summary = service.RegisterFamily("policy", handle, []string{"left", "right"}, nil, "bc", 7, false, nil, "maximize", 0, nil, 4, 60, 10, 32, 0.02, 0.0)
+        Assert.Equal(480, Js.Int(summary["cases"])!!)
+        let agreement = Js.Num(summary["report"]!!["losses"]!!["report_agreement_with_labels"])!!
+        Assert.True(agreement > 0.8, "agreement $agreement")
+        let qs = JsonObject()
+        let q = JsonObject()
+        q["type"] = "nearest_outcome"
+        q["family"] = "policy"
+        qs["p"] = q
+        let pos = service.DecideBatch(State(tag, []float32{2, 0, 0, 0}), qs, nil, Rng(1))
+        Assert.Equal("left", Js.Str(pos["results"]!![0]!!["answers"]!!["p"]!!["answer"]))
+        let neg = service.DecideBatch(State(tag, []float32{-2, 0, 0, 0}), qs, nil, Rng(1))
+        Assert.Equal("right", Js.Str(neg["results"]!![0]!!["answers"]!!["p"]!!["answer"]))
+
+        let dir = Fixture.TempDir()
+        let sha = service.SaveFamily("policy", dir)
+        let other = OutcomeService(2)
+        Assert.Equal(sha, other.LoadFamily("copy", dir))
+        Fixture.Close(service.HeadValues("policy", [][]float32{[]float32{1, 2, 3, 4}})[0], other.HeadValues("copy", [][]float32{[]float32{1, 2, 3, 4}})[0], 1e-6)
+
+        Assert.Throws[ContractError](() -> service.RegisterFamily("tiny", service.RegisterStore(InMemoryOutcomeStore(tag)), []string{"left", "right"}))
+    }
+}

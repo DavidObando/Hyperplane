@@ -1,0 +1,28 @@
+<Project Sdk="Gsharp.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>Hyperplane.Cider</AssemblyName>
+    <RootNamespace>Hyperplane.Cider</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+    <PackageId>Hyperplane.Cider</PackageId>
+    <Title>Hyperplane.Cider — Cider (llama.cpp / GGUF) Reader Adapter for Hyperplane.NET</Title>
+    <Description>Optional reader adapter for Hyperplane.NET: CiderEmbedder turns any Cider.NET IEmbeddingBackend (including Cider.Native's in-process llama.cpp LlamaEmbedder over GGUF models) into a Hyperplane IEmbedder with an honest, provenance-derived experimental profile.</Description>
+    <PackageTags>$(PackageTags);cider;gguf;llama.cpp;reader</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Cider.NET" Version="0.1.33" />
+    <PackageReference Include="Cider.Native" Version="0.1.33" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Hyperplane\Hyperplane.gsproj" />
+  </ItemGroup>
+
+</Project>

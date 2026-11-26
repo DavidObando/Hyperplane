@@ -1,0 +1,580 @@
+package Hyperplane.Server
+
+import Hyperplane
+import System
+import System.Collections.Generic
+import System.IO
+import System.Net
+import System.Text
+import System.Text.Json.Nodes
+import System.Threading
+import System.Threading.Tasks
+
+// An HTTP response from `HyperplaneServer.Handle`: a JSON or text body, or an NDJSON line stream.
+public class ServerResponse {
+    public let Status int32
+    public let ContentType string
+    public let Body string
+    public let Lines IEnumerable[string]?
+
+    public init(status int32, contentType string, body string, lines IEnumerable[string]? = nil) {
+        Status = status
+        ContentType = contentType
+        Body = body
+        Lines = lines
+    }
+
+    shared {
+        public func Json(node JsonNode?, status int32 = 200) ServerResponse -> ServerResponse(status, "application/json", Js.Write(node))
+
+        public func Error(code string, message string, status int32) ServerResponse {
+            let detail = JsonObject()
+            detail["code"] = code
+            detail["message"] = message
+            let o = JsonObject()
+            o["error"] = detail
+            return Json(o, status)
+        }
+
+        public func Text(message string, status int32) ServerResponse -> ServerResponse(status, "text/plain; charset=utf-8", message)
+    }
+}
+
+// Request headers the routes read. Names are matched case-insensitively.
+public class ServerRequest {
+    public let Method string
+    public let Path string
+    public let Body string
+    public let Headers Dictionary[string, List[string]] = Dictionary[string, List[string]](StringComparer.OrdinalIgnoreCase)
+    public var Scheme string = "http"
+
+    public init(method string, path string, body string = "") {
+        Method = method.ToUpperInvariant()
+        Path = path
+        Body = body
+    }
+
+    public func With(name string, value string) ServerRequest {
+        if !Headers.ContainsKey(name) {
+            Headers[name] = List[string]()
+        }
+        Headers[name].Add(value)
+        return this
+    }
+
+    public func Header(name string) string? {
+        if Headers.TryGetValue(name, out let values) {
+            if values.Count > 0 {
+                return values[0]
+            }
+        }
+        return nil
+    }
+
+    public func HeaderCount(name string) int32 {
+        if Headers.TryGetValue(name, out let values) {
+            return values.Count
+        }
+        return 0
+    }
+}
+
+// Venn-compatible local HTTP host for a `DecisionService`.
+//
+// Routes: POST /api/alpha/decisions, POST /decide-batch, PUT|DELETE /families/{name}, POST /indexes,
+// DELETE /indexes/{handle}, POST /questions/{name}, POST /index-apply/{handle} (NDJSON), PUT|DELETE
+// /calibrations/{family}, GET /health. Hosts default to loopback names and browser requests must be
+// same-origin; this is not authentication for network deployments. Service calls are serialized.
+public class HyperplaneServer : IDisposable {
+    public const MaxBodyBytes int64 = 8000000
+
+    public let Service DecisionService
+    private let allowedHosts HashSet[string]
+    private let work Object = Object()
+    private var listener HttpListener? = nil
+    private var cancellation CancellationTokenSource? = nil
+    private var loop Task? = nil
+
+    public init(service DecisionService, allowedHosts []?string = nil) {
+        Service = service
+        let hosts = allowedHosts ?? []string{"127.0.0.1", "localhost", "::1"}
+        this.allowedHosts = HashSet[string](StringComparer.OrdinalIgnoreCase)
+        for h in hosts {
+            if h.Length == 0 || h.Contains('*') {
+                throw ArgumentException("Provide explicit allowed hostnames, without wildcards")
+            }
+            this.allowedHosts.Add(h.Trim('[', ']').ToLowerInvariant())
+        }
+        if this.allowedHosts.Count == 0 {
+            throw ArgumentException("Provide explicit allowed hostnames, without wildcards")
+        }
+    }
+
+    // ---- Routing -------------------------------------------------------------------------------------------
+
+    public func Handle(request ServerRequest) ServerResponse {
+        if let rejected = Guard(request) {
+            return rejected
+        }
+        try {
+            return Route(request)
+        } catch (e ContractError) {
+            return ServerResponse.Error(e.Code, e.Message, e.Status)
+        }
+    }
+
+    private func Route(request ServerRequest) ServerResponse {
+        let path = request.Path.Split('?')[0].TrimEnd('/')
+        let parts = path.Split('/', StringSplitOptions.RemoveEmptyEntries)
+        let method = request.Method
+        if parts.Length == 1 && parts[0] == "health" {
+            return Only(method, "GET") ?? Health()
+        }
+        if parts.Length == 3 && parts[0] == "api" && parts[1] == "alpha" && parts[2] == "decisions" {
+            return Only(method, "POST") ?? Decisions(request)
+        }
+        if parts.Length == 1 && parts[0] == "decide-batch" {
+            return Only(method, "POST") ?? DecideBatch(request)
+        }
+        if parts.Length == 1 && parts[0] == "indexes" {
+            return Only(method, "POST") ?? RegisterIndex(request)
+        }
+        if parts.Length == 2 {
+            let name = Uri.UnescapeDataString(parts[1])
+            switch parts[0] {
+                case "families" {
+                    if method == "PUT" {
+                        let body = Body(request)
+                        return ServerResponse.Json(Serial(() -> Service.RegisterFamily(name, body)))
+                    }
+                    return Only(method, "DELETE") ?? Deleted(() -> Service.DeleteFamily(name))
+                }
+                case "indexes" {
+                    return Only(method, "DELETE") ?? Deleted(() -> {
+                        Service.Index(name)
+                        Service.DeleteIndex(name)
+                    })
+                }
+                case "questions" {
+                    if let m = Only(method, "POST") {
+                        return m
+                    }
+                    let question = StreamingQuestion(Body(request))
+                    let o = JsonObject()
+                    o["question_ref"] = Serial(() -> Service.RegisterQuestion(question))
+                    return ServerResponse.Json(o)
+                }
+                case "index-apply" {
+                    if let m = Only(method, "POST") {
+                        return m
+                    }
+                    let question = StreamingQuestion(Body(request))
+                    let lines = Serial(() -> Service.StreamIndex(name, question))
+                    return ServerResponse(200, "application/x-ndjson", "", SerializedLines(lines))
+                }
+                case "calibrations" {
+                    if method == "PUT" {
+                        return Calibrate(name, Body(request))
+                    }
+                    if let m = Only(method, "DELETE") {
+                        return m
+                    }
+                    let kind = Query(request.Path, "type") ?? "Choice"
+                    return Deleted(() -> Service.DeleteCalibration(name, kind))
+                }
+                default {
+                }
+            }
+        }
+        return ServerResponse.Error("not_found", "No route for ${request.Path}", 404)
+    }
+
+    private func Only(method string, allowed string) ServerResponse? {
+        if method == allowed {
+            return nil
+        }
+        return ServerResponse.Error("method_not_allowed", "Use $allowed", 405)
+    }
+
+    private func Serial[T](action Func[T]) T {
+        lock work {
+            return action()
+        }
+    }
+
+    private func Deleted(action Action) ServerResponse {
+        lock work {
+            action()
+        }
+        let o = JsonObject()
+        o["deleted"] = true
+        return ServerResponse.Json(o)
+    }
+
+    // Pulls each stream chunk under the work lock, like Venn's serialized stream.
+    private func SerializedLines(lines IEnumerable[string]) sequence[string] {
+        let e = lines.GetEnumerator()
+        defer e.Dispose()
+        while true {
+            var line string? = nil
+            lock work {
+                if e.MoveNext() {
+                    line = e.Current
+                }
+            }
+            guard let l = line else {
+                return
+            }
+            yield l
+        }
+    }
+
+    // ---- Route bodies --------------------------------------------------------------------------------------
+
+    private func Health() ServerResponse {
+        let o = JsonObject()
+        o["status"] = "ok"
+        o["profile"] = Service.Profile.Id
+        o["revision"] = Service.Revision
+        o["reader_loaded"] = Service.Embedder != nil
+        o["reader"] = if Service.Embedder != nil {
+            "ready"
+        } else {
+            "none"
+        }
+        o["head"] = if Service.Bundle.IsHeuristic {
+            "heuristic"
+        } else {
+            "venn-1"
+        }
+        o["note"] = "Without a reader, send vectors; text states need a configured reader."
+        return ServerResponse.Json(o)
+    }
+
+    private func Decisions(request ServerRequest) ServerResponse {
+        let body = Parse(request)
+        let result = Serial(() -> DecisionsApi.Decide(Service, body))
+        let returnVector = (request.Header("X-Hyperplane-Return-Vector") ?? request.Header("X-Venn-Return-Vector") ?? "").ToLowerInvariant()
+        if returnVector != "1" && returnVector != "true" {
+            for key in []string{"hyperplane", "venn"} {
+                if let meta = Js.Obj(Js.Get(result, key)) {
+                    meta.Remove("vector")
+                }
+            }
+        }
+        return ServerResponse.Json(result)
+    }
+
+    private func DecideBatch(request ServerRequest) ServerResponse {
+        let contentType = (request.Header("Content-Type") ?? "").Split(';')[0].Trim()
+        if contentType == "application/octet-stream" {
+            throw ContractError("media_unsupported", "Hyperplane decides over tagged vector states; send JSON", 415)
+        }
+        guard let body = Js.Obj(Parse(request)) else {
+            throw ContractError("outcome_request", "Provide states and questions")
+        }
+        let model = Js.Str(Js.Get(body, "model")) ?? Service.Profile.Id
+        if model != Service.Profile.Id {
+            throw ContractError("decision_model", "Use ${Service.Profile.Id}", 400)
+        }
+        var epsilon []?float64 = nil
+        if let e = Js.Get(body, "epsilon") {
+            if let one = Js.Num(e) {
+                epsilon = []float64{one}
+            } else {
+                epsilon = Js.Vector64(e)
+                if epsilon == nil {
+                    throw ContractError("outcome_request", "epsilon must be a number or a list of numbers")
+                }
+            }
+        }
+        let eps = epsilon
+        return ServerResponse.Json(Serial(() -> Service.DecideBatch(Js.Get(body, "states"), Js.Get(body, "questions"), eps)))
+    }
+
+    private func RegisterIndex(request ServerRequest) ServerResponse {
+        let body = Body(request)
+        if !body.ContainsKey("vectors") || !body.ContainsKey("ids") {
+            throw ContractError("index_fields", "Provide vectors and IDs")
+        }
+        let o = JsonObject()
+        o["index_ref"] = Serial(() -> Service.RegisterIndex(body["vectors"], body["ids"], Js.Get(body, "outcomes")))
+        return ServerResponse.Json(o)
+    }
+
+    private func Calibrate(family string, body JsonObject) ServerResponse {
+        if !body.ContainsKey("logits") || !body.ContainsKey("targets") {
+            throw ContractError("calibration_fields", "Provide logits and targets")
+        }
+        let kind = Js.Str(Js.Get(body, "type")) ?? "Choice"
+        let o = JsonObject()
+        o["temperature"] = Serial(() -> Service.RegisterCalibration(family, body["logits"], body["targets"], kind))
+        return ServerResponse.Json(o)
+    }
+
+    private func StreamingQuestion(value JsonObject) JsonObject {
+        let fallback = if value.ContainsKey("question_ref") {
+            "index_apply"
+        } else {
+            ""
+        }
+        if (Js.Str(Js.Get(value, "type")) ?? fallback) != "index_apply" {
+            throw ContractError("question_type", "Streaming routes take index_apply questions")
+        }
+        let q = Js.Clone(value)!!.AsObject()
+        q["type"] = "IndexApply"
+        return q
+    }
+
+    // ---- Parsing and guards --------------------------------------------------------------------------------
+
+    private func Parse(request ServerRequest) JsonNode? {
+        if int64(Encoding.UTF8.GetByteCount(request.Body)) > MaxBodyBytes {
+            throw ContractError("request_size", "Request exceeds 8MB", 413)
+        }
+        try {
+            return Js.Parse(request.Body)
+        } catch (e System.Text.Json.JsonException) {
+            throw ContractError("request_json", "Invalid JSON")
+        }
+    }
+
+    private func Body(request ServerRequest) JsonObject {
+        guard let o = Js.Obj(Parse(request)) else {
+            throw ContractError("request_shape", "Body must be a JSON object")
+        }
+        return o
+    }
+
+    private func Query(path string, key string) string? {
+        let q = path.IndexOf('?')
+        if q < 0 {
+            return nil
+        }
+        for pair in path.Substring(q + 1).Split('&') {
+            let eq = pair.IndexOf('=')
+            if eq > 0 && Uri.UnescapeDataString(pair.Substring(0, eq)) == key {
+                return Uri.UnescapeDataString(pair.Substring(eq + 1))
+            }
+        }
+        return nil
+    }
+
+    // Rejects unapproved Host headers (400) and foreign browser origins (403).
+    private func Guard(request ServerRequest) ServerResponse? {
+        if request.HeaderCount("Host") != 1 {
+            return ServerResponse.Text("Invalid Host header", 400)
+        }
+        guard let own = Origin(request.Scheme + "://" + request.Header("Host")!!) else {
+            return ServerResponse.Text("Invalid Host header", 400)
+        }
+        if !allowedHosts.Contains(own.Host) {
+            return ServerResponse.Text("Invalid Host header", 400)
+        }
+        let origins = request.HeaderCount("Origin")
+        if origins > 0 {
+            let theirs = Origin(request.Header("Origin")!!)
+            if origins != 1 || theirs == nil || theirs != own {
+                return ServerResponse.Text("Invalid Origin header", 403)
+            }
+        }
+        return nil
+    }
+
+    // Parses a bare `scheme://host[:port]` origin; nil when it has a path, credentials or control characters.
+    private func Origin(value string) OriginParts? {
+        for c in value {
+            if Char.IsWhiteSpace(c) || int32(c) < 32 || int32(c) == 127 {
+                return nil
+            }
+        }
+        if value.EndsWith(":") {
+            return nil
+        }
+        var parsed Uri? = nil
+        try {
+            parsed = Uri(value, UriKind.Absolute)
+        } catch (e UriFormatException) {
+            return nil
+        }
+        let uri = parsed
+        if (uri.Scheme != "http" && uri.Scheme != "https") || uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0 {
+            return nil
+        }
+        let authority = value.Substring(value.IndexOf("//") + 2)
+        if authority.Contains('/') || authority.Length == 0 {
+            return nil
+        }
+        return OriginParts(uri.Scheme, uri.Host.Trim('[', ']').ToLowerInvariant(), uri.Port)
+    }
+
+    // ---- HTTP listener -------------------------------------------------------------------------------------
+
+    // Listens on http://host:port/ (port 0 picks a free loopback port); returns the bound port.
+    public func Start(host string = "127.0.0.1", port int32 = 0) int32 {
+        let bound = if host.Contains(':') {
+            "[" + host + "]"
+        } else {
+            host
+        }
+        // A probed free port can be taken before we bind it; retry with a fresh one when the caller asked for any port.
+        var attempt = 0
+        while true {
+            let chosen = if port == 0 {
+                FreePort()
+            } else {
+                port
+            }
+            let l = HttpListener()
+            l.Prefixes.Add("http://$bound:$chosen/")
+            // HttpListener answers 404 itself for Host headers that match no prefix; the guard then checks the rest.
+            if (host == "127.0.0.1" || host == "::1") && allowedHosts.Contains("localhost") {
+                l.Prefixes.Add("http://localhost:$chosen/")
+            }
+            try {
+                l.Start()
+            } catch (e HttpListenerException) {
+                l.Close()
+                attempt += 1
+                if port != 0 || attempt >= 10 {
+                    rethrow
+                }
+                continue
+            }
+            listener = l
+            let cts = CancellationTokenSource()
+            cancellation = cts
+            loop = Task.Run(() -> AcceptLoop(l, cts.Token))
+            return chosen
+        }
+    }
+
+    public func Stop() {
+        if let cts = cancellation {
+            cts.Cancel()
+        }
+        if let l = listener {
+            try {
+                l.Stop()
+                l.Close()
+            } catch (e Exception) {
+            }
+        }
+        listener = nil
+    }
+
+    public func Dispose() {
+        Stop()
+    }
+
+    // Blocks until the listener stops.
+    public func Wait() {
+        if let t = loop {
+            t.Wait()
+        }
+    }
+
+    private func AcceptLoop(l HttpListener, token CancellationToken) {
+        while !token.IsCancellationRequested && l.IsListening {
+            try {
+                let ctx = l.GetContext()
+                Task.Run(() -> Serve(ctx))
+            } catch (e HttpListenerException) {
+                return
+            } catch (e ObjectDisposedException) {
+                return
+            } catch (e InvalidOperationException) {
+                return
+            }
+        }
+    }
+
+    private func Serve(ctx HttpListenerContext) {
+        let response = ctx.Response
+        try {
+            let req = ctx.Request
+            var result ServerResponse
+            if req.ContentLength64 > MaxBodyBytes {
+                result = ServerResponse.Error("request_size", "Request exceeds 8MB", 413)
+            } else {
+                let body = ReadBody(req.InputStream)
+                if let b = body {
+                    let request = ServerRequest(req.HttpMethod, req.RawUrl ?? "/", b)
+                    request.Scheme = req.Url!!.Scheme
+                    for name in req.Headers.AllKeys {
+                        if let n = name {
+                            if let values = req.Headers.GetValues(n) {
+                                for v in values {
+                                    request.With(n, v)
+                                }
+                            }
+                        }
+                    }
+                    if request.HeaderCount("Host") == 0 {
+                        // HttpListener surfaces Host through the URL when the header collection omits it.
+                        request.With("Host", req.Url!!.Authority)
+                    }
+                    result = Handle(request)
+                } else {
+                    result = ServerResponse.Error("request_size", "Request exceeds 8MB", 413)
+                }
+            }
+            Write(response, result)
+        } catch (e Exception) {
+            try {
+                Write(response, ServerResponse.Error("internal_error", "Internal server error", 500))
+            } catch (inner Exception) {
+            }
+        } finally {
+            try {
+                response.Close()
+            } catch (e Exception) {
+            }
+        }
+    }
+
+    private func ReadBody(stream Stream) string? {
+        let buffer = MemoryStream()
+        let chunk = [81920]byte
+        while true {
+            let n = stream.Read(chunk, 0, chunk.Length)
+            if n <= 0 {
+                break
+            }
+            if buffer.Length + int64(n) > MaxBodyBytes {
+                return nil
+            }
+            buffer.Write(chunk, 0, n)
+        }
+        return Encoding.UTF8.GetString(buffer.ToArray())
+    }
+
+    private func Write(response HttpListenerResponse, result ServerResponse) {
+        response.StatusCode = result.Status
+        response.ContentType = result.ContentType
+        response.Headers["X-Content-Type-Options"] = "nosniff"
+        if let lines = result.Lines {
+            response.SendChunked = true
+            let output = response.OutputStream
+            for line in lines {
+                let bytes = Encoding.UTF8.GetBytes(line)
+                output.Write(bytes, 0, bytes.Length)
+                output.Flush()
+            }
+            return
+        }
+        let payload = Encoding.UTF8.GetBytes(result.Body)
+        response.ContentLength64 = int64(payload.Length)
+        response.OutputStream.Write(payload, 0, payload.Length)
+    }
+
+    private func FreePort() int32 {
+        let probe = System.Net.Sockets.TcpListener(IPAddress.Loopback, 0)
+        probe.Start()
+        let port = (probe.LocalEndpoint as IPEndPoint)!!.Port
+        probe.Stop()
+        return port
+    }
+}
+
+public data class OriginParts(Scheme string, Host string, Port int32)

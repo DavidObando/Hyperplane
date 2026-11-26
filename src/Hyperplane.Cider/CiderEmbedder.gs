@@ -1,0 +1,251 @@
+package Hyperplane.Cider
+
+import Cider
+import Cider.Native
+import Hyperplane
+import System
+import System.IO
+import System.Text
+import System.Text.RegularExpressions
+import System.Threading
+import System.Threading.Tasks
+
+// A Hyperplane reader over a Cider embedding backend (for example Cider.Native's in-process llama.cpp
+// `LlamaEmbedder` over a GGUF model). Every batch is checked against the backend's provenance (model digest,
+// pooling, dimensions), every row against the profile's dimensions, and rows are returned L2-normalized.
+//
+// By default the profile is honest: `experimental:cider/<model>/<pooling>` with a 40-hex revision taken from the
+// model's SHA-256 digest, so vectors are only comparable with vectors from the exact same weights and pooling.
+// Thread-safe when the backend is.
+public class CiderEmbedder : IEmbedder, IDisposable {
+    private let backend IEmbeddingBackend
+    private let options EmbeddingOptions
+    private let profile EmbedderProfile
+    private let provenance EmbeddingProvenance
+    private let prefix string
+    private let venn1 bool
+    private let ownsBackend bool
+    private var disposed int32 = 0
+
+    shared {
+        // Every derived profile id starts with this prefix.
+        public const ProfilePrefix string = "experimental:cider/"
+
+        // The EmbeddingGemma "Classification" prompt template used by the venn-1 reader.
+        public const Venn1PromptPrefix string = "task: classification | query: "
+
+        // The text embedded once to discover provenance when none is supplied.
+        public const ProbeText string = "hyperplane"
+
+        // Loads a GGUF model (path or Ollama model name) in-process with Cider.Native's llama.cpp `LlamaEmbedder`
+        // and wraps it; the returned embedder owns and disposes the native model. Requires the libllama runtime
+        // (the Cider.Native.Runtime.<rid> package, restored automatically for supported RIDs).
+        public func FromGguf(modelOrPath string, assertVenn1 bool = false, promptPrefix string? = nil,
+                             promptName string? = nil, profileId string? = nil,
+                             pooling EmbeddingPooling = EmbeddingPooling.Auto, nGpuLayers int32 = -1,
+                             nCtx uint32 = 2048U, modelsRoot string? = nil) CiderEmbedder {
+            let llama = LlamaEmbedder(modelOrPath, nGpuLayers: nGpuLayers, nCtx: nCtx, nBatch: nCtx, modelsRoot: modelsRoot)
+            try {
+                let opts = EmbeddingOptions()
+                opts.Pooling = pooling
+                return CiderEmbedder(llama, nil, assertVenn1, promptPrefix, promptName, profileId, opts, true)
+            } catch (Exception) {
+                llama.Dispose()
+                rethrow
+            }
+        }
+
+        // Derives the honest experimental profile for vectors with this provenance: id
+        // `experimental:cider/<model-slug>/<pooling>` (or `profileId`, which must start with `experimental:`),
+        // reader = the Cider model id, revision = the first 40 hex digits of the model's SHA-256 digest (or of the
+        // SHA-256 of a non-hex digest), and the given prompt name.
+        public func DeriveProfile(provenance EmbeddingProvenance, prompt string = "none", profileId string? = nil) EmbedderProfile {
+            if provenance.Dimensions < 1 {
+                throw ArgumentException("The backend reported invalid embedding dimensions (${provenance.Dimensions})", "provenance")
+            }
+            let digest = provenance.ModelHash.Trim().ToLowerInvariant()
+            if digest.Length == 0 {
+                throw ArgumentException("The backend reported no model digest; an experimental profile needs an immutable revision", "provenance")
+            }
+            let revision = if Regex.IsMatch(digest, "^[0-9a-f]{40,}$") {
+                digest.Substring(0, 40)
+            } else {
+                Hashing.Sha256Hex(digest).Substring(0, 40)
+            }
+            let id = profileId ?? DefaultProfileId(provenance)
+            if !id.StartsWith("experimental:") || id.Length < 14 || id.Length > 128 {
+                throw ArgumentException("Profile id '$id' must start with 'experimental:' and be 14-128 characters", "profileId")
+            }
+            let reader = if provenance.ModelId.Length > 0 {
+                provenance.ModelId
+            } else {
+                "cider/unknown"
+            }
+            return EmbedderProfile(id, reader, revision, provenance.Dimensions, prompt)
+        }
+
+        // `experimental:cider/<model-slug>/<pooling>`, truncated to the 128-character profile limit.
+        public func DefaultProfileId(provenance EmbeddingProvenance) string {
+            let pooling = "/" + EmbeddingMath.FormatPoolingWireName(provenance.Pooling)
+            var slug = Slug(provenance.ModelId)
+            let room = 128 - ProfilePrefix.Length - pooling.Length
+            if slug.Length > room {
+                slug = slug.Substring(0, room).TrimEnd('-', '.')
+            }
+            return ProfilePrefix + slug + pooling
+        }
+
+        private func Probe(backend IEmbeddingBackend, options EmbeddingOptions, prefix string) EmbeddingProvenance {
+            return backend.Embed([]string{prefix + ProbeText}, options.Clone()).Provenance
+        }
+
+        private func Slug(modelId string) string {
+            var name = modelId.Trim()
+            if name.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) || name.Contains('/') || name.Contains('\\') {
+                let file = Path.GetFileName(name.Replace('\\', '/'))
+                name = if file.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) {
+                    file.Substring(0, file.Length - 5)
+                } else {
+                    file
+                }
+            }
+            let sb = StringBuilder()
+            var dash = false
+            for c in name.ToLowerInvariant() {
+                if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' {
+                    sb.Append(c)
+                    dash = false
+                } else if !dash && sb.Length > 0 {
+                    sb.Append('-')
+                    dash = true
+                }
+            }
+            let slug = sb.ToString().Trim('-')
+            return if slug.Length > 0 {
+                slug
+            } else {
+                "model"
+            }
+        }
+    }
+
+    // Wraps `backend`. When `provenance` is nil the backend embeds `ProbeText` once to discover it.
+    //
+    // `assertVenn1` (default false) declares that these vectors ARE venn-1 vectors (profile `venn-1`,
+    // google/embeddinggemma-2 at the pinned revision, 768 dimensions, Classification prompt), so they can be scored
+    // by the published venn-1 head and mixed with venn-1 vectors from other readers. Only opt in deliberately:
+    // GGUF / llama.cpp embeddings (quantization, kernels, tokenizer and pooling differences) are NOT bit-identical
+    // to the PyTorch sentence-transformers reader that defines venn-1, so decisions can drift near thresholds.
+    // With `assertVenn1` the prompt prefix defaults to `Venn1PromptPrefix`.
+    //
+    // `promptPrefix` is prepended to every text (default empty); `promptName` names it in the profile (default
+    // "none" when there is no prefix, otherwise the prefix itself). `profileId` overrides the derived experimental
+    // id. `options` are cloned; normalization is always requested. `ownsBackend` disposes the backend with this.
+    public init(backend IEmbeddingBackend, provenance EmbeddingProvenance? = nil, assertVenn1 bool = false,
+                promptPrefix string? = nil, promptName string? = nil, profileId string? = nil,
+                options EmbeddingOptions? = nil, ownsBackend bool = false) {
+        this.backend = backend
+        this.ownsBackend = ownsBackend
+        venn1 = assertVenn1
+        let opts = options?.Clone() ?? EmbeddingOptions()
+        opts.Normalize = true
+        this.options = opts
+        let p = promptPrefix ?? (if assertVenn1 {
+            Venn1PromptPrefix
+        } else {
+            ""
+        })
+        prefix = p
+        let prov = provenance ?? Probe(backend, opts, p)
+        this.provenance = prov
+        if assertVenn1 {
+            if profileId != nil {
+                throw ArgumentException("profileId cannot be combined with assertVenn1", "profileId")
+            }
+            if prov.Dimensions != Venn1.Dimensions {
+                throw ArgumentException("venn-1 vectors have ${Venn1.Dimensions} dimensions but the backend produces ${prov.Dimensions}", "assertVenn1")
+            }
+            profile = Venn1.Profile
+        } else {
+            let name = promptName ?? (if p.Length == 0 {
+                "none"
+            } else {
+                p
+            })
+            profile = DeriveProfile(prov, name, profileId)
+        }
+    }
+
+    public prop Profile EmbedderProfile -> profile
+
+    // The Cider provenance every batch must match.
+    public prop Provenance EmbeddingProvenance -> provenance
+
+    public prop Backend IEmbeddingBackend -> backend
+
+    public prop PromptPrefix string -> prefix
+
+    // True when the venn-1 profile was asserted with `assertVenn1`.
+    public prop AssertsVenn1 bool -> venn1
+
+    public func Embed(texts []string, cancellationToken CancellationToken = default(CancellationToken)) [][]float32 {
+        if texts.Length == 0 {
+            return [0][]float32
+        }
+        EnsureNotDisposed()
+        return Finish(texts.Length, backend.Embed(Inputs(texts), options.Clone(), cancellationToken))
+    }
+
+    public async func EmbedAsync(texts []string, cancellationToken CancellationToken = default(CancellationToken)) [][]float32 {
+        if texts.Length == 0 {
+            return [0][]float32
+        }
+        EnsureNotDisposed()
+        let result = await backend.EmbedAsync(Inputs(texts), options.Clone(), cancellationToken).ConfigureAwait(false)
+        return Finish(texts.Length, result)
+    }
+
+    public func Dispose() {
+        if Interlocked.Exchange(ref disposed, 1) == 0 && ownsBackend {
+            if let d = backend as IDisposable {
+                d.Dispose()
+            }
+        }
+    }
+
+    private func Inputs(texts []string) []string {
+        if prefix.Length == 0 {
+            return texts
+        }
+        let inputs = [texts.Length]string
+        for i in 0 ... texts.Length {
+            inputs[i] = prefix + texts[i]
+        }
+        return inputs
+    }
+
+    private func Finish(count int32, result EmbeddingBatchResult) [][]float32 {
+        let got = result.Provenance
+        if got.ModelHash != provenance.ModelHash || got.Pooling != provenance.Pooling || got.Dimensions != provenance.Dimensions {
+            throw ContractError("reader_provenance", "The Cider backend's provenance changed (model, pooling or dimensions); the reader is not pinned", 500)
+        }
+        if result.Embeddings.Length != count {
+            throw ContractError("reader_rows", "The Cider backend returned ${result.Embeddings.Length} vectors for $count texts", 500)
+        }
+        let rows = [count][]float32
+        for i in 0 ... count {
+            let row = result.Embeddings[i]
+            if row.Length != profile.Dimensions {
+                throw ContractError("reader_dimensions", "The Cider backend returned a ${row.Length}-dimensional vector; the profile expects ${profile.Dimensions}", 500)
+            }
+            rows[i] = VectorMath.Normalize(row)
+        }
+        return rows
+    }
+
+    private func EnsureNotDisposed() {
+        if Volatile.Read(in disposed) != 0 {
+            throw ObjectDisposedException("CiderEmbedder")
+        }
+    }
+}

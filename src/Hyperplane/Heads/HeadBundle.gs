@@ -1,0 +1,206 @@
+package Hyperplane
+
+import System
+import System.Collections.Generic
+import System.IO
+import System.Net.Http
+import System.Text.Json.Nodes
+import System.Threading
+import System.Threading.Tasks
+
+// A verified head directory (`config.json`, `manifest.json`, `universal.safetensors`) plus its parsed config.
+public class HeadBundle {
+    public let Directory string?
+    public let Head CosineAbstentionHead
+    // Temperature applied to generic Choice/Score logits (venn-1 `choice_temperature`).
+    public let ChoiceTemperature float64
+    public let BaselineTemperature float64
+    public let BaselineNoneLogit float64
+    // True for the no-weights fallback (centered cosine plus a constant none logit).
+    public let IsHeuristic bool
+
+    public init(directory string?, head CosineAbstentionHead, choiceTemperature float64, baselineTemperature float64, baselineNoneLogit float64, isHeuristic bool) {
+        Directory = directory
+        Head = head
+        ChoiceTemperature = choiceTemperature
+        BaselineTemperature = baselineTemperature
+        BaselineNoneLogit = baselineNoneLogit
+        IsHeuristic = isHeuristic
+    }
+
+    shared {
+        public const BaselineTemperatureDefault float64 = 0.06702037537345655
+        public const BaselineNoneLogitDefault float64 = 0.0754033085746606
+        public const ChoiceTemperatureDefault float64 = 1.048267123796744
+
+        // The no-weights fallback using venn-1's published baseline constants. Answers are not calibrated.
+        public func Heuristic(dimensions int32 = 768) HeadBundle {
+            let head = CosineAbstentionHead(BaselineTemperatureDefault, BaselineNoneLogitDefault, dimensions, 1)
+            return HeadBundle(nil, head, ChoiceTemperatureDefault, BaselineTemperatureDefault, BaselineNoneLogitDefault, true)
+        }
+
+        // Checks every file named in `manifest.json` against its SHA-256. Throws when a file is missing,
+        // outside the directory, or differs.
+        public func Verify(directory string) {
+            let manifestPath = Path.Combine(directory, "manifest.json")
+            if !File.Exists(manifestPath) {
+                throw FileNotFoundException("No head found at $directory. Download it with `hyperplane-server --download-head` or HeadDownloader.")
+            }
+            guard let manifest = Js.Obj(JsonNode.Parse(File.ReadAllText(manifestPath))),
+                let digests = Js.Obj(Js.Get(manifest, "sha256")) else {
+                throw InvalidDataException("Invalid head manifest")
+            }
+            let root = Path.GetFullPath(directory)
+            for kv in digests {
+                let candidate = Path.GetFullPath(Path.Combine(directory, kv.Key))
+                if Path.GetDirectoryName(candidate) != root.TrimEnd(Path.DirectorySeparatorChar) || !File.Exists(candidate) {
+                    throw InvalidDataException("Invalid head artifact: ${kv.Key}")
+                }
+                if Hashing.Sha256File(candidate) != (Js.Str(kv.Value) ?? "") {
+                    throw InvalidDataException("Invalid head artifact: ${kv.Key}")
+                }
+            }
+        }
+
+        // Loads a verified venn-1 head directory. The config must pin the venn-1 reader.
+        public func Load(directory string) HeadBundle {
+            Verify(directory)
+            guard let config = Js.Obj(JsonNode.Parse(File.ReadAllText(Path.Combine(directory, "config.json")))) else {
+                throw InvalidDataException("Invalid head config")
+            }
+            let reader = Js.Obj(Js.Get(config, "reader"))
+            if reader == nil || Js.Str(Js.Get(reader!!, "id")) != Venn1.ReaderId || Js.Str(Js.Get(reader!!, "revision")) != Venn1.ReaderRevision
+                || Js.Int(Js.Get(reader!!, "dimensions")) != Venn1.Dimensions {
+                throw InvalidDataException("Venn heads require the pinned 768-dimensional reader")
+            }
+            guard let baseline = Js.Obj(Js.Get(config, "baseline")),
+                let temperature = Js.Num(Js.Get(baseline, "temperature")),
+                let noneLogit = Js.Num(Js.Get(baseline, "none_logit")),
+                let choice = Js.Num(Js.Get(config, "choice_temperature")) else {
+                throw InvalidDataException("Head config is missing baseline or choice_temperature")
+            }
+            let tensors = SafeTensors.Read(Path.Combine(directory, "universal.safetensors"))
+            let head = CosineAbstentionHead.FromTensors(tensors)
+            if head.Dimensions != Venn1.Dimensions {
+                throw InvalidDataException("Head dimension does not match the venn-1 reader")
+            }
+            return HeadBundle(directory, head, choice, temperature, noneLogit, false)
+        }
+
+        // Loads from `directory`, else `HYPERPLANE_HEAD_DIR`, else returns the heuristic head when allowed.
+        public func Resolve(directory string? = nil, allowHeuristic bool = true) HeadBundle {
+            let located = directory ?? Environment.GetEnvironmentVariable("HYPERPLANE_HEAD_DIR")
+            if let d = located {
+                if d.Length > 0 {
+                    return Load(d)
+                }
+            }
+            if allowHeuristic {
+                return Heuristic()
+            }
+            throw FileNotFoundException("No head directory given. Set HYPERPLANE_HEAD_DIR or download the venn-1 head.")
+        }
+    }
+}
+
+// Downloads the published venn-1 head from Hugging Face into a directory and verifies it. Never runs implicitly.
+public shared class HeadDownloader {
+    public const Files string = "config.json,manifest.json,universal.safetensors"
+
+    public func Url(file string, revision string = Venn1.HeadRevision, repository string = Venn1.HeadRepository) string {
+        return "https://huggingface.co/$repository/resolve/$revision/assets/$file"
+    }
+
+    public func DefaultDirectory() string {
+        let home = Environment.GetEnvironmentVariable("HYPERPLANE_HOME")
+        let root = if let h = home {
+            h
+        } else {
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache", "hyperplane")
+        }
+        return Path.Combine(root, "heads", "venn-1", Venn1.HeadRevision)
+    }
+
+    // Downloads (if needed) and verifies the pinned venn-1 head, returning its directory.
+    public func DownloadAsync(directory string? = nil, client HttpClient? = nil, cancellationToken CancellationToken = default(CancellationToken)) Task[string] {
+        return DownloadCore(directory ?? DefaultDirectory(), client, cancellationToken)
+    }
+
+    private async func DownloadCore(target string, client HttpClient?, cancellationToken CancellationToken) Task[string] {
+        System.IO.Directory.CreateDirectory(target)
+        let http = client ?? HttpClient()
+        for file in Files.Split(',') {
+            let path = Path.Combine(target, file)
+            if File.Exists(path) && PinnedDigest(file) != nil && Hashing.Sha256File(path) == PinnedDigest(file) {
+                continue
+            }
+            let bytes = await http.GetByteArrayAsync(Url(file), cancellationToken)
+            let tmp = path + ".part"
+            await File.WriteAllBytesAsync(tmp, bytes, cancellationToken)
+            File.Move(tmp, path, true)
+        }
+        for file in []string{"config.json", "universal.safetensors"} {
+            if Hashing.Sha256File(Path.Combine(target, file)) != PinnedDigest(file) {
+                throw InvalidDataException("Downloaded head file $file does not match the pinned SHA-256")
+            }
+        }
+        HeadBundle.Verify(target)
+        return target
+    }
+
+    private func PinnedDigest(file string) string? {
+        if file == "config.json" {
+            return Venn1.HeadConfigSha256
+        }
+        if file == "universal.safetensors" {
+            return Venn1.HeadSha256
+        }
+        return nil
+    }
+}
+
+// Post-hoc temperature scaling (Venn `fit_temperature`): minimize cross-entropy of logits / exp(clamp(log_t, -5, 5))
+// by L-BFGS from log_t = 0.
+public shared class TemperatureCalibration {
+    public func Fit(logits [][]float64, targets []int32) float64 {
+        if logits.Length != targets.Length || logits.Length == 0 {
+            throw ArgumentException("Temperature fitting needs one target per logit row")
+        }
+        let x = [1]float64
+        let opt = Lbfgs()
+        opt.MaxIterations = 100
+        opt.History = 100
+        opt.ToleranceGrad = 1e-7
+        opt.ToleranceChange = 1e-9
+        opt.Minimize(x, (p, g) -> {
+            let raw = p[0]
+            let logT = Math.Clamp(raw, -5.0, 5.0)
+            let t = Math.Exp(logT)
+            var loss = 0.0
+            var dLossDInvT = 0.0
+            for r in 0 ... logits.Length {
+                let row = logits[r]
+                let scaled = [row.Length]float64
+                for i in 0 ... row.Length {
+                    scaled[i] = row[i] / t
+                }
+                let lse = Prob.LogSumExp(scaled)
+                loss += lse - scaled[targets[r]]
+                var expected = 0.0
+                for i in 0 ... row.Length {
+                    expected += Math.Exp(scaled[i] - lse) * row[i]
+                }
+                dLossDInvT += expected - row[targets[r]]
+            }
+            let n = float64(logits.Length)
+            // d(1/t)/d(logT) = -1/t; the clamp has zero gradient outside [-5, 5].
+            g[0] = if raw < -5.0 || raw > 5.0 {
+                0.0
+            } else {
+                -dLossDInvT / t / n
+            }
+            return loss / n
+        })
+        return Math.Exp(Math.Clamp(x[0], -5.0, 5.0))
+    }
+}
