@@ -142,6 +142,38 @@ public class OutcomeTests {
     }
 
     @Fact
+    public func FileStoreRollsBackPartialWritesAndFlushFailuresInAppendMode() {
+        for file in []string{"vectors.f32", "cases.jsonl"} {
+            for flush in []bool{false, true} {
+                let dir = Fixture.TempDir()
+                let store = FileOutcomeStore.Open(dir, Tag(2))
+                store.Add("first", "a", []float32{1, 0}, 2.0)
+                let vectorsPath = Path.Combine(dir, "vectors.f32")
+                let casesPath = Path.Combine(dir, "cases.jsonl")
+                let beforeVectors = File.ReadAllBytes(vectorsPath)
+                let beforeCases = File.ReadAllBytes(casesPath)
+                let failure = IOException("injected append failure")
+                let error = Assert.Throws[IOException](() -> store.AddWithStreams(
+                    "failed", "b", []float32{0, 1}, 4.0, nil,
+                    path -> {
+                        if Path.GetFileName(path) == file {
+                            return FaultingAppendStream(path, failure, flush)
+                        }
+                        return FileStream(path, FileMode.Append, FileAccess.Write)
+                    }))
+                Assert.Same(failure, error)
+                Assert.Equal(1, store.Count)
+                Assert.Equal(beforeVectors, File.ReadAllBytes(vectorsPath))
+                Assert.Equal(beforeCases, File.ReadAllBytes(casesPath))
+                let reopened = FileOutcomeStore.Open(dir)
+                Assert.Equal(1, reopened.Count)
+                reopened.Add("next", "b", []float32{0, 1}, 6.0)
+                Assert.Equal(2, FileOutcomeStore.Open(dir).Count)
+            }
+        }
+    }
+
+    @Fact
     public func FileStoreDoesNotPublishFailedDiskAppendToMemory() {
         let dir = Fixture.TempDir()
         let store = FileOutcomeStore.Open(dir, Tag(2))

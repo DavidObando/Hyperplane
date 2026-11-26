@@ -18,6 +18,7 @@ hyperplane-server --self-test                               # start on a free po
 | --- | --- |
 | `--host <addr>` | Listen address (default `127.0.0.1`). |
 | `--port <n>` | Port (default `8000`; `0` picks a free port). |
+| `--request-timeout-ms <n>` | Per-request timeout, integer `0..2147483647` milliseconds (default `0`: disabled). |
 | `--allowed-host <name>` | Accept this `Host` header (repeatable; default loopback names). Wildcards are rejected. |
 | `--home <dir>` | Persist families and calibrations under `<dir>/registry`. |
 | `--head-dir <dir>` | Load the `venn-1` head from `<dir>` (else `HYPERPLANE_HEAD_DIR`, else the default cache when present). |
@@ -42,7 +43,8 @@ The server has no semantic text reader of its own. Embed text with the pinned `v
 | `PUT` / `DELETE /calibrations/{family}` | Fit or remove a temperature calibration. |
 | `GET /health` | Profile, head and reader status. |
 
-Errors are `{"error": {"code", "message"}}` with 4xx statuses. Bodies are capped at 8 MB.
+Errors are `{"error": {"code", "message"}}` with 4xx/5xx statuses. Bodies are capped at 8 MB.
+Deleting a missing/stale index returns `404 / index_handle`, including the losing request of concurrent deletes.
 
 ## Limits, concurrency and failures
 
@@ -70,10 +72,26 @@ successful result set; do not silently accept the rows preceding an error.
 `Handle(request, cancellationToken)` forwards cancellation through embedding, decisions, fitting and streaming.
 HTTP request tokens are linked to server shutdown and canceled on detected body/output I/O failures.
 Canceled started streams attempt a terminal `request_canceled` record and abort; normal cancellation is not
-logged as an unexpected exception. There is no new implicit deadline.
+logged as an unexpected exception.
+
+Set `--request-timeout-ms 30000` to bound HTTP requests to 30 seconds; the default `0` preserves unlimited
+request duration. Embedded HTTP hosts can pass `defaultRequestTimeout: TimeSpan.FromSeconds(30)` to the
+constructor and inspect `DefaultRequestTimeout` (zero or `Timeout.InfiniteTimeSpan` disables it).
+The timeout starts in the HTTP handler and covers body reads, cooperative embedding/training, writer-lock
+waits, and stream enumeration/output. Before output starts it returns `504 / deadline_exceeded`; started
+streams attempt a terminal `deadline_exceeded` error record and abort. Error-record writes are best effort
+and bounded so an unresponsive client cannot delay abort indefinitely.
+Cancellation before family publication leaves the previous family/manifest unchanged; a manifest switch
+that already won the race completes its matching registry publication. Custom blocking adapters still
+need to honor the token. Direct `Handle` callers supply their own cancellation/deadline token.
+
 HttpListener exposes no client-disconnect token: an otherwise silent disconnect during synchronous CPU work
 cannot be detected until the next I/O. Hosts needing immediate disconnect cancellation should supply their
-transport's token through `Handle`; they can also use its token to impose an application-specific deadline.
+transport's token through `Handle`. Detected body/output I/O failures cancel HTTP work.
+
+Use only one live `DecisionService` per persistence `home`. Its writer lock serializes family commits,
+deletion and generation cleanup. Independent services/stores sharing the directory do not share that lock
+or refresh each other's registries; concurrent access through them is unsupported.
 
 ## Security
 

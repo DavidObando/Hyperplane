@@ -331,8 +331,10 @@ public class DecisionService {
         }
     }
 
-    public func DeleteIndex(handle string) bool {
+    public func DeleteIndex(handle string, cancellationToken CancellationToken = default(CancellationToken)) bool {
+        using let operation = OperationScope.Enter(cancellationToken)
         lock gate {
+            OperationScope.Check()
             return indexes.Remove(handle)
         }
     }

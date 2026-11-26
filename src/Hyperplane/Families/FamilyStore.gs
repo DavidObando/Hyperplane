@@ -9,6 +9,7 @@ import System.Threading
 // Durable family registry: one manifest `<sha256(name)>.json` per family pointing at an immutable weights
 // generation `<sha256(name)>-<uuid>.*`. Commits write the weights first and then switch the manifest atomically,
 // so a crash leaves the previous generation usable.
+// Callers serialize access to each directory; instances do not coordinate with each other.
 public class FamilyStore {
     public let Directory string
 

@@ -9,6 +9,7 @@ public class ProbeRegressionFamily : IRegressionFamily {
     private let tag VectorTag
     public var Calls int32 = 0
     public var FailAfter int32 = Int32.MaxValue
+    public var BlockAfter int32 = 0
     public let Started ManualResetEventSlim = ManualResetEventSlim(false)
     public let Resume ManualResetEventSlim = ManualResetEventSlim(true)
 
@@ -29,7 +30,7 @@ public class ProbeRegressionFamily : IRegressionFamily {
 
     public func Answers(values[][]float32, texts[]?string)[]JsonObject {
         Started.Set()
-        if !Resume.Wait(TimeSpan.FromSeconds(10)) {
+        if Calls >= BlockAfter && !Resume.Wait(TimeSpan.FromSeconds(10)) {
             throw TimeoutException("Timed out waiting to resume probe scoring")
         }
         Calls += 1
@@ -46,7 +47,7 @@ public class ProbeRegressionFamily : IRegressionFamily {
 
     public func AnswersWithCancellation(values[][]float32, texts[]?string, cancellationToken CancellationToken)[]JsonObject {
         Started.Set()
-        if !Resume.Wait(TimeSpan.FromSeconds(10), cancellationToken) {
+        if Calls >= BlockAfter && !Resume.Wait(TimeSpan.FromSeconds(10), cancellationToken) {
             throw TimeoutException("Timed out waiting to resume probe scoring")
         }
         cancellationToken.ThrowIfCancellationRequested()

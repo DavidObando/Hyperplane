@@ -364,6 +364,12 @@ public class FileOutcomeStore : IWritableOutcomeStore {
     }
 
     public func Add(id string, option string, vector []float32, outcome float64, metadata JsonObject? = nil) {
+        AddWithStreams(id, option, vector, outcome, metadata,
+            path -> FileStream(path, FileMode.Append, FileAccess.Write))
+    }
+
+    internal func AddWithStreams(id string, option string, vector []float32, outcome float64, metadata JsonObject?,
+        openAppend Func[string, FileStream]) {
         lock gate {
             let snapshot = [vector.Length]float32
             Array.Copy(vector, snapshot, vector.Length)
@@ -379,8 +385,8 @@ public class FileOutcomeStore : IWritableOutcomeStore {
             let bytes = [snapshot.Length * 4]byte
             Buffer.BlockCopy(snapshot, 0, bytes, 0, bytes.Length)
             let record = Encoding.UTF8.GetBytes(Js.Write(o, true) + "\n")
-            using let vectors = FileStream(Path.Combine(directory, "vectors.f32"), FileMode.Append, FileAccess.Write)
-            using let cases = FileStream(Path.Combine(directory, "cases.jsonl"), FileMode.Append, FileAccess.Write)
+            using let vectors = openAppend(Path.Combine(directory, "vectors.f32"))
+            using let cases = openAppend(Path.Combine(directory, "cases.jsonl"))
             let vectorLength = vectors.Length
             let caseLength = cases.Length
             try {

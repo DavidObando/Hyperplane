@@ -140,7 +140,9 @@ Streaming restores the caller's context before yielding each chunk. Cancellation
 staged weights; after the manifest switch, the matching registry publication completes without interruption.
 Custom regression/store adapters have backward-compatible cancellation hooks; noncooperative external calls
 cannot be forcibly interrupted. HTTP tokens cover shutdown and detected I/O failures, but HttpListener cannot
-signal a silent disconnect during CPU work. No arbitrary request deadline is imposed.
+signal a silent disconnect during CPU work. An optional HTTP `--request-timeout-ms` deadline covers body reads,
+cooperative operations, writer waits and streams; default zero preserves unlimited duration. Expiry returns
+`504 / deadline_exceeded` before output, or a best-effort terminal error and abort after stream output begins.
 
 ## 6. Wire compatibility
 

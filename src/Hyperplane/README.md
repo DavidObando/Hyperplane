@@ -124,6 +124,9 @@ preserved in place). Healthy families still load. Family deletion removes disk s
 Weight staging, question rebinding and calibration serialization occur outside the registry lock; only the
 atomic file switch and corresponding registry publication hold it. Concurrent question registration causes
 rebinding to retry before publication, never a partially switched generation.
+Use one live `DecisionService` per `home`: writer locks and in-memory registries are instance-local.
+Standalone `FamilyStore` callers must externally serialize access to a directory, including across instances;
+it provides atomic file replacement, not shared-directory transactions or registry synchronization.
 
 Outcome-head digests now use Venn/PyTorch order: float32 `bias`, `left.weight`, `right.weight`. New assets mark
 `digest_algorithm: "venn-state-dict-f32-v1"` and verify that digest. Unmarked Hyperplane 0.1.3 assets still

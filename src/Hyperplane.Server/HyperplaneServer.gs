@@ -89,13 +89,19 @@ public class HyperplaneServer : IDisposable {
     public const MaxBodyBytes int64 = 8000000
 
     public let Service DecisionService
+    public let DefaultRequestTimeout TimeSpan
     private let allowedHosts HashSet[string]
     private var listener HttpListener? = nil
     private var cancellation CancellationTokenSource? = nil
     private var loop Task? = nil
 
-    public init(service DecisionService, allowedHosts []?string = nil) {
+    public init(service DecisionService, allowedHosts []?string = nil, defaultRequestTimeout TimeSpan = default(TimeSpan)) {
+        if (defaultRequestTimeout < TimeSpan.Zero && defaultRequestTimeout != Timeout.InfiniteTimeSpan) ||
+            defaultRequestTimeout.TotalMilliseconds > float64(Int32.MaxValue) {
+            throw ArgumentOutOfRangeException("defaultRequestTimeout", "Use a positive timeout up to Int32.MaxValue milliseconds, or zero/infinite to disable")
+        }
         Service = service
+        DefaultRequestTimeout = defaultRequestTimeout
         let hosts = allowedHosts ?? []string{"127.0.0.1", "localhost", "::1"}
         this.allowedHosts = HashSet[string](StringComparer.OrdinalIgnoreCase)
         for h in hosts {
@@ -147,12 +153,13 @@ public class HyperplaneServer : IDisposable {
                         let body = Body(request)
                         return ServerResponse.Json(Service.RegisterFamily(name, body, cancellationToken))
                     }
-                    return Only(method, "DELETE") ?? Deleted(() -> Service.DeleteFamily(name))
+                    return Only(method, "DELETE") ?? Deleted(() -> Service.DeleteFamily(name, cancellationToken))
                 }
                 case "indexes" {
                     return Only(method, "DELETE") ?? Deleted(() -> {
-                        Service.Index(name)
-                        Service.DeleteIndex(name)
+                        if !Service.DeleteIndex(name, cancellationToken) {
+                            throw ContractError("index_handle", "Missing or stale index handle", 404)
+                        }
                     })
                 }
                 case "questions" {
@@ -180,7 +187,7 @@ public class HyperplaneServer : IDisposable {
                         return m
                     }
                     let kind = Query(request.Path, "type") ?? "Choice"
-                    return Deleted(() -> Service.DeleteCalibration(name, kind))
+                    return Deleted(() -> Service.DeleteCalibration(name, kind, cancellationToken))
                 }
                 default {
                 }
@@ -465,7 +472,11 @@ public class HyperplaneServer : IDisposable {
 
     private func Serve(ctx HttpListenerContext, stopping CancellationToken) {
         let response = ctx.Response
-        using let requestCancellation = CancellationTokenSource.CreateLinkedTokenSource(stopping, CancellationToken.None)
+        using let deadline = CancellationTokenSource()
+        if DefaultRequestTimeout > TimeSpan.Zero {
+            deadline.CancelAfter(DefaultRequestTimeout)
+        }
+        using let requestCancellation = CancellationTokenSource.CreateLinkedTokenSource(stopping, deadline.Token)
         var writing = false
         var streaming = false
         var aborted = false
@@ -501,29 +512,34 @@ public class HyperplaneServer : IDisposable {
             streaming = result.Lines != nil
             Write(response, result, markStarted, requestCancellation.Token)
         } catch (e OperationCanceledException) {
-            if writing && streaming {
-                try {
-                    let error = ServerResponse.Error("request_canceled", "Request canceled", 408)
-                    let bytes = Encoding.UTF8.GetBytes(error.Body + "\n")
-                    response.OutputStream.Write(bytes, 0, bytes.Length)
-                    response.OutputStream.Flush()
-                } catch (inner Exception) { }
+            let expired = deadline.IsCancellationRequested && !stopping.IsCancellationRequested
+            let error = if expired {
+                ServerResponse.Error("deadline_exceeded", "Request deadline exceeded", 504)
+            } else {
+                ServerResponse.Error("request_canceled", "Request canceled", 408)
             }
-            aborted = true
-            try { response.Abort() } catch (inner Exception) { }
+            if writing && streaming {
+                StreamError(response, error)
+            }
+            if expired && !writing {
+                try {
+                    Write(response, error, markStarted)
+                } catch (inner Exception) {
+                    aborted = true
+                    try { response.Abort() } catch (ignored Exception) { }
+                }
+            } else {
+                aborted = true
+                try { response.Abort() } catch (inner Exception) { }
+            }
         } catch (e Exception) {
             requestCancellation.Cancel()
             Console.Error.WriteLine(e.ToString())
             if writing {
                 if streaming {
-                    try {
-                        // Managed HttpListener on Unix may emit a final chunk even on Abort.
-                        // An explicit error record also makes that transport's failure observable.
-                        let error = ServerResponse.Error("internal_error", "Internal server error", 500)
-                        let bytes = Encoding.UTF8.GetBytes(error.Body + "\n")
-                        response.OutputStream.Write(bytes, 0, bytes.Length)
-                        response.OutputStream.Flush()
-                    } catch (inner Exception) { }
+                    // Managed HttpListener on Unix may emit a final chunk even on Abort.
+                    // An explicit error record also makes that transport's failure observable.
+                    StreamError(response, ServerResponse.Error("internal_error", "Internal server error", 500))
                 }
                 aborted = true
                 response.Abort()
@@ -544,12 +560,27 @@ public class HyperplaneServer : IDisposable {
         }
     }
 
+    private func StreamError(response HttpListenerResponse, error ServerResponse) {
+        try {
+            using let feedback = CancellationTokenSource(TimeSpan.FromMilliseconds(250))
+            let bytes = Encoding.UTF8.GetBytes(error.Body + "\n")
+            WriteBytes(response.OutputStream, bytes, feedback.Token)
+            response.OutputStream.FlushAsync(feedback.Token).WaitAsync(feedback.Token).GetAwaiter().GetResult()
+        } catch (e Exception) { }
+    }
+
+    private func WriteBytes(stream Stream, bytes []byte, cancellationToken CancellationToken) {
+        stream.WriteAsync(bytes, 0, bytes.Length, cancellationToken)
+            .WaitAsync(cancellationToken).GetAwaiter().GetResult()
+    }
+
     private func ReadBody(stream Stream, cancellationToken CancellationToken) string? {
         let buffer = MemoryStream()
         let chunk = [81920]byte
         while true {
             cancellationToken.ThrowIfCancellationRequested()
-            let n = stream.Read(chunk, 0, chunk.Length)
+            let n = stream.ReadAsync(chunk, 0, chunk.Length, cancellationToken)
+                .WaitAsync(cancellationToken).GetAwaiter().GetResult()
             if n <= 0 {
                 break
             }
@@ -573,15 +604,15 @@ public class HyperplaneServer : IDisposable {
                 cancellationToken.ThrowIfCancellationRequested()
                 let bytes = Encoding.UTF8.GetBytes(line)
                 started()
-                output.Write(bytes, 0, bytes.Length)
-                output.Flush()
+                WriteBytes(output, bytes, cancellationToken)
+                output.FlushAsync(cancellationToken).WaitAsync(cancellationToken).GetAwaiter().GetResult()
             }
             return
         }
         let payload = Encoding.UTF8.GetBytes(result.Body)
         response.ContentLength64 = int64(payload.Length)
         started()
-        response.OutputStream.Write(payload, 0, payload.Length)
+        WriteBytes(response.OutputStream, payload, cancellationToken)
     }
 
     private func FreePort() int32 {

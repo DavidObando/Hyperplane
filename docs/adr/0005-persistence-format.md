@@ -39,7 +39,10 @@ and never leave half-written state after a crash.
 ## Consequences
 
 - Crash-safe replacement without a database, with readable manifests.
-- Not designed for concurrent writers across processes.
+- Use one live `DecisionService` per home. Its family-writer lock covers staging, publication and deletion
+  cleanup; registry readers use a separate short-lived lock. Standalone `FamilyStore` access must be externally
+  serialized per directory, including across instances/processes. Independent registries do not refresh each
+  other, so concurrent shared-directory access is unsupported, not a transaction protocol.
 - Outcome directories also require a single live writer instance. Recovery can discard an unacknowledged
   trailing append; successfully flushed, matching rows remain readable.
 

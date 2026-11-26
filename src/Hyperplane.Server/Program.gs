@@ -13,6 +13,7 @@ public class ServerOptions {
     public var Command string = "serve"
     public var Host string = "127.0.0.1"
     public var Port int32 = 8000
+    public var RequestTimeoutMs int32 = 0
     public let AllowedHosts List[string] = List[string]()
     public var Home string? = nil
     public var HeadDir string? = nil
@@ -56,6 +57,13 @@ public class ServerOptions {
                     }
                     case "--allowed-host" {
                         o.AllowedHosts.Add(value(a))
+                    }
+                    case "--request-timeout-ms" {
+                        let milliseconds = value(a)
+                        if !Int32.TryParse(milliseconds, out let n) || n < 0 {
+                            throw ArgumentException("--request-timeout-ms must be an integer in 0..2147483647 (0 disables the deadline)")
+                        }
+                        o.RequestTimeoutMs = Int32.Parse(milliseconds)
                     }
                     case "--home" {
                         o.Home = value(a)
@@ -110,6 +118,7 @@ public class ServerOptions {
                 "Options:",
                 "  --host <addr>          Listen address (default 127.0.0.1)",
                 "  --port <n>             Port (default 8000; 0 picks a free port)",
+                "  --request-timeout-ms <n> Per-request deadline in milliseconds (default 0: disabled)",
                 "  --allowed-host <name>  Accept this Host header (repeatable; default loopback names)",
                 "  --home <dir>           Persist families and calibrations under <dir>/registry",
                 "  --head-dir <dir>       Load the venn-1 head from <dir> (default HYPERPLANE_HEAD_DIR,",
@@ -200,7 +209,7 @@ func Main(args []string) {
         } else {
             nil
         }
-        let server = HyperplaneServer(service, hosts)
+        let server = HyperplaneServer(service, hosts, TimeSpan.FromMilliseconds(o.RequestTimeoutMs))
         let port = server.Start(o.Host, o.Port)
         Console.Error.WriteLine("hyperplane-server listening on http://${o.Host}:$port (profile ${service.Profile.Id})")
         Console.CancelKeyPress += (sender, e) -> {

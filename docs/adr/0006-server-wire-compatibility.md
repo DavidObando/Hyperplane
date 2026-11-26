@@ -31,7 +31,13 @@ own routes. Responses carry a `venn` metadata block, and existing clients parse 
 - Optional cancellation tokens flow through public request handling and deferred stream enumeration.
   Listener shutdown and detected I/O failures cancel HTTP work; started canceled streams emit a best-effort
   `request_canceled` record and abort without unexpected-error logging. HttpListener has no public disconnect
-  token, so silent disconnects during CPU work cannot be detected until I/O. No default deadline is added.
+  token, so silent disconnects during CPU work cannot be detected until I/O.
+- `--request-timeout-ms` / constructor `defaultRequestTimeout` optionally links a deadline into each HTTP
+  operation; zero disables it by default. It covers body reads, cooperative work, writer waits and streaming.
+  Expiry before response start returns `504 / deadline_exceeded`; started streams attempt a bounded terminal
+  error record and abort. A family publication that already switched its manifest finishes atomically.
+- Index deletion checks the atomic removal result, so concurrent duplicate deletes return one success and
+  `404 / index_handle` for losers rather than racing a separate existence check.
 - The server does not load the Cider reader: .NET tools do not run the native build imports Cider needs.
   Hosts that want text embedding through Cider reference `Hyperplane.Cider` in their own application.
 
