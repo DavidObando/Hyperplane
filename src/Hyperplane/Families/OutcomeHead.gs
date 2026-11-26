@@ -496,7 +496,7 @@ public shared class OutcomeHeads {
     private func ValidateTraining(records OutcomeRecords, labels []int32, optionVectors [][]float32, weights []?float64,
         rank int32, batch int32, patience int32, lr float64, weightDecay float64) {
         if records.X.Length == 0 || labels.Length != records.X.Length || records.Action.Length != labels.Length ||
-            records.Outcome.Length != labels.Length || records.Slice.Length != labels.Length || optionVectors.Length < 2 ||
+            records.Outcome.Length != labels.Length || records.Slice.Length != labels.Length || optionVectors.Length == 0 ||
             rank < 1 || rank > 256 || batch < 1 || patience < 1 || !Double.IsFinite(lr) || lr <= 0 ||
             !Double.IsFinite(weightDecay) || weightDecay < 0 {
             throw ContractError("outcome_request", "Invalid outcome training dimensions or optimizer settings")

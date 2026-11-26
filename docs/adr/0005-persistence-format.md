@@ -29,7 +29,8 @@ and never leave half-written state after a crash.
   is not permitted, the bad file is preserved in place and skipped.
 - File outcome stores validate and flush vector bytes and newline-terminated case records durably before
   publishing an append in memory. Recovery keeps the shorter complete prefix, drops torn JSON/vector tails
-  (including vectors without any cases file), and repairs both files before accepting more appends.
+  (including vectors without any cases file), and repairs inconsistent files before accepting more appends.
+  Healthy existing stores perform no file writes on open and can serve reads/searches on read-only storage.
 - JSON is written with `System.Text.Json.Nodes`; content hashes use canonical JSON.
 - Compiled outcome-head SHA-256 follows Venn/PyTorch float32 state-dict order: bias, left.weight, right.weight.
   New manifests identify `venn-state-dict-f32-v1`. Unmarked Hyperplane 0.1.3 assets may also verify their original

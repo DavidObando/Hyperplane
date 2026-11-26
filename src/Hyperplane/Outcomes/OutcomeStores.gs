@@ -308,12 +308,14 @@ public class FileOutcomeStore : IWritableOutcomeStore {
     private func Load() {
         let casesPath = Path.Combine(directory, "cases.jsonl")
         let vectorsPath = Path.Combine(directory, "vectors.f32")
-        let text = if File.Exists(casesPath) {
+        let casesExist = File.Exists(casesPath)
+        let vectorsExist = File.Exists(vectorsPath)
+        let text = if casesExist {
             File.ReadAllText(casesPath)
         } else {
             ""
         }
-        let bytes = if File.Exists(vectorsPath) {
+        let bytes = if vectorsExist {
             File.ReadAllBytes(vectorsPath)
         } else {
             []byte{}
@@ -321,11 +323,16 @@ public class FileOutcomeStore : IWritableOutcomeStore {
         let d = memory.Tag.Dimensions
         let rowBytes = int64(d) * 4L
         let available = int64(bytes.Length) / rowBytes
-        let complete = text.LastIndexOf('\n') + 1
-        let prefix = StringBuilder()
+        var position = 0
         var row = 0
-        for line in text.Substring(0, complete).Split('\n') {
+        while position < text.Length {
+            let end = text.IndexOf('\n', position)
+            if end < 0 {
+                break
+            }
+            let line = text.Substring(position, end - position)
             if line.Trim().Length == 0 {
+                position = end + 1
                 continue
             }
             if int64(row) >= available {
@@ -340,20 +347,25 @@ public class FileOutcomeStore : IWritableOutcomeStore {
             let v = [d]float32
             Buffer.BlockCopy(bytes, row * d * 4, v, 0, d * 4)
             memory.Add(Js.Str(o["id"])!!, Js.Str(o["option"])!!, v, Js.Num(o["outcome"])!!, Js.Obj(Js.Get(o, "metadata")))
-            prefix.Append(line).Append('\n')
             row += 1
+            position = end + 1
         }
-        // Repair before accepting new appends, including a crash on the very first append.
-        using let vectors = FileStream(vectorsPath, FileMode.OpenOrCreate, FileAccess.Write)
-        vectors.SetLength(int64(row) * rowBytes)
-        vectors.Flush(true)
-        let repaired = Encoding.UTF8.GetBytes(prefix.ToString())
-        let pending = casesPath + ".pending"
-        try {
-            WriteCases(pending, repaired)
-            File.Move(pending, casesPath, true)
-        } finally {
-            File.Delete(pending)
+        // Healthy stores require no writes; only repair the unmatched tails or missing files.
+        let vectorLength = int64(row) * rowBytes
+        if !vectorsExist || int64(bytes.Length) != vectorLength {
+            using let vectors = FileStream(vectorsPath, FileMode.OpenOrCreate, FileAccess.Write)
+            vectors.SetLength(vectorLength)
+            vectors.Flush(true)
+        }
+        if !casesExist || position != text.Length {
+            let repaired = Encoding.UTF8.GetBytes(text.Substring(0, position))
+            let pending = casesPath + ".pending"
+            try {
+                WriteCases(pending, repaired)
+                File.Move(pending, casesPath, true)
+            } finally {
+                File.Delete(pending)
+            }
         }
     }
 

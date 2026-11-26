@@ -73,6 +73,8 @@ public class OutcomeTests {
         Assert.Equal("outcome_request", Assert.Throws[ContractError](() -> OutcomeHeads.Fit(records, labels, options)).Code)
         states[0][0] = 1
         Assert.Equal("outcome_request", Assert.Throws[ContractError](
+            () -> OutcomeHeads.Fit(records, labels, [][]float32{})).Code)
+        Assert.Equal("outcome_request", Assert.Throws[ContractError](
             () -> OutcomeHeads.Fit(records, labels, options, []float64{1,Double.PositiveInfinity,1})).Code)
         let initial = BilinearHead(2, 2, 2)
         Array.Fill(initial.Left, Double.MaxValue)
@@ -98,6 +100,85 @@ public class OutcomeTests {
             "outcome_request",
             Assert.Throws[ContractError](() -> service.DecideBatch(State(tag, []float32{1, 0}), qs)).Code
         )
+    }
+
+    @Fact
+    public func HealthyFileStoresOpenWithoutWritesOrFileMutation() {
+        for populated in []bool{false, true} {
+            let dir = Fixture.TempDir()
+            let store = FileOutcomeStore.Open(dir, Tag(2))
+            if populated {
+                store.Add("café", "a", []float32{1, 0}, 2.0)
+            }
+            let vectorsPath = Path.Combine(dir, "vectors.f32")
+            let casesPath = Path.Combine(dir, "cases.jsonl")
+            if populated {
+                File.WriteAllText(casesPath, File.ReadAllText(casesPath).Replace("\n", "\r\n") + "\r\n")
+            }
+            let stamp = DateTime(2001, 2, 3, 4, 5, 6, DateTimeKind.Utc)
+            File.SetLastWriteTimeUtc(vectorsPath, stamp)
+            File.SetLastWriteTimeUtc(casesPath, stamp)
+            let vectorTime = File.GetLastWriteTimeUtc(vectorsPath)
+            let caseTime = File.GetLastWriteTimeUtc(casesPath)
+            let vectors = File.ReadAllBytes(vectorsPath)
+            let cases = File.ReadAllBytes(casesPath)
+            Directory.CreateDirectory(casesPath + ".pending")
+            using let heldVectors = FileStream(vectorsPath, FileMode.Open, FileAccess.Read, FileShare.Read)
+            using let heldCases = FileStream(casesPath, FileMode.Open, FileAccess.Read, FileShare.Read)
+            File.SetAttributes(vectorsPath, FileAttributes.ReadOnly)
+            File.SetAttributes(casesPath, FileAttributes.ReadOnly)
+            let directoryMode = if OperatingSystem.IsWindows() {
+                UnixFileMode.None
+            } else {
+                File.GetUnixFileMode(dir)
+            }
+            if !OperatingSystem.IsWindows() {
+                File.SetUnixFileMode(dir, UnixFileMode.UserRead | UnixFileMode.UserExecute)
+            }
+            try {
+                let reopened = FileOutcomeStore.Open(dir)
+                Assert.Equal(if populated { 1 } else { 0 }, reopened.Count)
+                let found = reopened.Search([][]float32{[]float32{1, 0}}, []string{"a"}, 1, nil, false)
+                if populated {
+                    Assert.Equal("café", found["a"][0][0].Id)
+                } else {
+                    Assert.Empty(found["a"][0])
+                }
+                Assert.Equal(vectors, File.ReadAllBytes(vectorsPath))
+                Assert.Equal(cases, File.ReadAllBytes(casesPath))
+                Assert.Equal(vectorTime, File.GetLastWriteTimeUtc(vectorsPath))
+                Assert.Equal(caseTime, File.GetLastWriteTimeUtc(casesPath))
+            } finally {
+                if !OperatingSystem.IsWindows() {
+                    File.SetUnixFileMode(dir, directoryMode)
+                }
+                File.SetAttributes(vectorsPath, FileAttributes.Normal)
+                File.SetAttributes(casesPath, FileAttributes.Normal)
+            }
+        }
+    }
+
+    @Fact
+    public func TornCasesAreRepairedWithoutRewritingHealthyVectors() {
+        let dir = Fixture.TempDir()
+        let store = FileOutcomeStore.Open(dir, Tag(2))
+        store.Add("café", "a", []float32{1, 0}, 2.0)
+        let vectorsPath = Path.Combine(dir, "vectors.f32")
+        let casesPath = Path.Combine(dir, "cases.jsonl")
+        let vectors = File.ReadAllBytes(vectorsPath)
+        let cases = File.ReadAllText(casesPath)
+        File.AppendAllText(casesPath, "{\"id\":\"torn")
+        using let held = FileStream(vectorsPath, FileMode.Open, FileAccess.Read, FileShare.Read)
+        File.SetAttributes(vectorsPath, FileAttributes.ReadOnly)
+        try {
+            let reopened = FileOutcomeStore.Open(dir)
+            Assert.Equal(1, reopened.Count)
+            Assert.Equal(vectors, File.ReadAllBytes(vectorsPath))
+            Assert.Equal(cases, File.ReadAllText(casesPath))
+            Assert.Equal("café", reopened.Search([][]float32{[]float32{1, 0}}, []string{"a"}, 1, nil, false)["a"][0][0].Id)
+        } finally {
+            File.SetAttributes(vectorsPath, FileAttributes.Normal)
+        }
     }
 
     @Fact
@@ -325,6 +406,28 @@ public class OutcomeTests {
         Assert.Equal(384, counts[0])
         Assert.Equal(128, counts[1])
         Assert.Equal(128, counts[2])
+    }
+
+    @Fact
+    public func SingleOptionOutcomeFamiliesTrainAndAnswerWithZeroCrossEntropy() {
+        let tag = Tag(2)
+        let store = InMemoryOutcomeStore(tag)
+        for i in 0 ... 400 {
+            store.Add("c$i", "only", []float32{1, float32(i % 3)}, 2.0)
+        }
+        let service = OutcomeService(1)
+        let handle = service.RegisterStore(store)
+        for objective in []string{"bc", "awr"} {
+            let summary = service.RegisterFamily(objective, handle, []string{"only"}, objective: objective,
+                rank: 2, maxEpochs: 1)
+            let losses = summary["report"]!!["losses"]!!
+            for split in []string{"train", "early_stop", "report"} {
+                Assert.Equal(0.0, Js.Num(losses[split])!!)
+            }
+            let questions = Js.Parse("{\"p\":{\"type\":\"nearest_outcome\",\"family\":\"$objective\"}}")!!.AsObject()
+            let response = service.DecideBatch(State(tag, []float32{1, 0}), questions)
+            Assert.Equal("only", Js.Str(response["results"]!![0]!!["answers"]!!["p"]!!["answer"]))
+        }
     }
 
     @Fact

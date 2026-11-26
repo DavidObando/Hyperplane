@@ -88,7 +88,9 @@ The optional Venn `offpolicy.estimate_logged_policy` IPS/SNIPS/ESS evaluator is 
 `FileOutcomeStore.Add` validates and durably flushes both vector and case appends **before** publishing
 to memory. Failed writes leave memory unchanged. On reopen, recovery retains complete newline-terminated
 JSON cases with complete corresponding vector rows, truncates unmatched trailing data (including partial
-JSON lines and partial vector rows), and repairs both files before accepting appends. A crash before the
+JSON lines and partial vector rows), and repairs inconsistent files before accepting appends. Healthy existing
+stores open without rewriting or truncating either file, so read/search does not require write access;
+creating stores, appending and torn-write recovery still require the appropriate write permissions. A crash before the
 first case record simply recovers an empty store. Use only one writer instance/process per directory.
 
 ## Families
@@ -116,6 +118,7 @@ Regression limits apply both to `RegressionFamily.Fit` and to request registrati
 
 Questions then name the family (`"family": "<name>"`). Compiled outcome heads are trained with
 `service.Outcomes.RegisterFamily(name, fromStore, options, ...)`.
+Outcome-head registration accepts 1..256 options; single-option fitting has valid zero cross entropy.
 
 With a service `home`, calibrations use same-directory temporary files and atomic replacement. Invalid
 calibration files and individual family manifests/weights are ignored on startup, with diagnostics on
