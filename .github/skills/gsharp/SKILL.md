@@ -620,3 +620,28 @@ func StrLen(text string) nuint;
 | `Foo(x = 1)` for named arguments | `Foo(x: 1)` (and `p with { X = 1 }` for `with`) | Named arguments and struct literals use `:`; `with { ... }` and post-call object initializers `Foo() { X = 1 }` use `=`. |
 | Assuming `for i in 0 ... n` is inclusive | `for i in 0 ... n` is `[0, n)` (upper-exclusive) | `0 ... 3` yields `0, 1, 2`. |
 | `defer { ... }` block | `defer cleanup()` | `defer` requires a function/method call expression, not a bare block. |
+
+### Compiler Quirks Observed in Hyperplane (`Gsharp.NET.Sdk` 0.5.698)
+
+These were hit while writing Hyperplane. Recheck them when you upgrade the SDK.
+
+| Symptom | Workaround |
+| --- | --- |
+| Many `GS0157`/`GS0125`/`GS0130` errors ("Cannot find type", "Variable doesn't exist") in code that looks correct | An earlier parse error closed the class early. Fix the first non-cascade error (often `GS0005` or `GS0366`) and rebuild. |
+| `map`, `case` or `shared` used as a variable name | These are keywords. Rename the variable (for example `weightMap`, `item`). Using `map` gives `GS0366` and a cascade. |
+| `if let x = F()` where `F` returns a non-nullable type (`GS0296`) | Use `let x = F()`, or add a `T?`-returning variant (for example `FindStore` next to `Store`). |
+| `guard x.TryGetValue(k, out let v) else { ... }` | `guard` only accepts `guard let`. Use `if x.TryGetValue(k, out let v) { ... }`; an out variable is only non-null inside a positive `if`. |
+| `Dictionary.GetValueOrDefault` on a class-valued dictionary is typed non-null, so `guard let` rejects it | Use `TryGetValue` in an `if`, or cast with `as` to a nullable type. |
+| `if` expression without `else` | `if` used as an expression always needs an `else` branch. |
+| Triple-quoted strings (`"""..."""`) | Not supported. Build multi-line text with `String.Join("\n", []string{...})`. |
+| `\$` in a string literal | Not an escape. Use `$$`, or `char(36).ToString()`. |
+| Declaring an empty array variable as `var xs [0]string = [0]string` | The type has no length: `var xs []string = [0]string`. Nullable arrays are `[]?T`; an outer-nullable jagged array is `[]?[]T`. |
+| Tuple assignment into existing variables (`(a, b) = F()`) | Use `let (a, b) = F()` for new bindings, or read `.Item1` / `.Item2`. |
+| `Array.Sort` / `OrderBy` with a comparer `Func` returned from a method | Pass an inline lambda instead. |
+| `Volatile.Read(ref x)` (`GS0235`) | The parameter is `in`: write `Volatile.Read(in x)`. |
+| Statement that starts with a nested indexer call, such as `a[b.c[i]].Add(i)` (`GS0124`) | Store the inner value in a temporary first: `let key = b.c[i]` then `a[key].Add(i)`. |
+| A lambda (closure) inside an interface default method body (`GS9998`, "Closure field 'self' has no emitted FieldDef") | Move the logic to a class or a `shared` helper. |
+| A `data class` property named `Split` | It conflicts with member lookup in some call sites. Use another name (for example `Partition`). |
+| `JsonArray.Add(x)` with a non-`JsonNode` static type | Binds the generic `Add<T>`, which uses reflection: `IL2026`/`IL3050` warnings and a `NotSupportedException` under NativeAOT. Convert to `JsonNode?` first (Hyperplane uses `Js.Add(array, node)`). |
+| `Uri.TryCreate(value, kind, out let u)` where `u` is needed after the call | The out variable is only usable inside a positive `if`. Use `if Uri.TryCreate(...) { ... }`, or `try { Uri(value) } catch (e UriFormatException) { ... }`. |
+| xUnit `Assert.NotNil` | It does not exist; the xUnit method is `Assert.NotNull` even though G# uses `nil`. |
