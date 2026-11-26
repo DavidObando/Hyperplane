@@ -181,9 +181,8 @@ public class CancellationTests {
     }
 
     @Fact
-    public func CancelsPopulationPermutationsDuringComputation() {
-        let (x, states, labels, y) = Data(512, 8)
-        CancelRunning(token -> SpaceOps.PopulationShift(states, states, permutations: Int32.MaxValue, cancellationToken: token))
+    public async func CancelsPopulationPermutationsDuringComputation() {
+        await CancelRunning("population")
     }
 
     @Fact
@@ -255,66 +254,54 @@ public class CancellationTests {
         Assert.Equal(0.0, Lbfgs().Minimize([]float64{0}, (x, g) -> 0.0).Value)
     }
 
-    private func Data(n int32, dimensions int32) ([][]float64, [][]float32, []int32, []float64) {
-        let rng = Rng(91)
-        let x = [n][]float64
-        let states = [n][]float32
-        let labels = [n]int32
-        let target = [n]float64
-        for i in 0 ... n {
-            let row = [dimensions]float64
-            for j in 0 ... dimensions { row[j] = rng.NextNormal() }
-            x[i] = VectorMath.Normalize64(row)
-            states[i] = VectorMath.ToFloat32(x[i])
-            labels[i] = i % 3
-            target[i] = x[i][0] + x[i][1]
-        }
-        return (x, states, labels, target)
-    }
-
-    private func CancelRunning(action Action[CancellationToken]) {
-        using let source = CancellationTokenSource()
-        using let entered = ManualResetEventSlim(false)
-        let task = TestWorker.Run(
-            () -> {
-                entered.Set()
-                action(source.Token)
-            }
-        )
+    private async func CancelRunning(probe string, expectedExitCode int32 = 0) {
+        let start = ProcessStartInfo("dotnet")
+        start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "Hyperplane.ServerConcurrency.dll"))
+        start.ArgumentList.Add("--cancellation-probe")
+        start.ArgumentList.Add(probe)
+        start.UseShellExecute = false
+        start.RedirectStandardOutput = true
+        start.RedirectStandardError = true
+        using let process = Process.Start(start)!!
         try {
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(3)))
-            Assert.False(
-                task.Wait(TimeSpan.FromMilliseconds(50)),
-                "Training should still be running before cancellation"
+            let output = process.StandardOutput.ReadToEndAsync()
+            let errors = process.StandardError.ReadToEndAsync()
+            // The child enforces the 3s cancellation bound; this also covers startup and data preparation.
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20))
+            let stdout = await output
+            let stderr = await errors
+            Assert.True(process.ExitCode == expectedExitCode, stdout + stderr)
+            Assert.Contains(
+                if expectedExitCode == 0 {
+                    "cancellation probe passed"
+                } else {
+                    "cancellation watchdog expired"
+                },
+                stdout + stderr
             )
-            let watch = Stopwatch.StartNew()
-            source.Cancel()
-            Assert.ThrowsAny[OperationCanceledException](() -> task.GetAwaiter().GetResult())
-            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(3), "Cancellation should stop numerical work promptly")
         } finally {
-            source.Cancel()
+            if !process.HasExited {
+                process.Kill(true)
+                await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(3))
+            }
         }
     }
 
     @Fact
-    public func CancelsRidgeAndKernelCrossValidationDuringTraining() {
-        let (x, states, labels, y) = Data(60000, 32)
-        let tag = VectorTag("experimental:test", "0123456789abcdef0123456789abcdef01234567", "unit", 32)
-        CancelRunning(token -> RegressionFamily.Fit("ridge", tag, x, y, cancellationToken: token))
-        CancelRunning(token -> RegressionFamily.Fit("kernel", tag, x[.. 512], y[.. 512], "kernel_ridge", cancellationToken: token))
+    public async func CancellationWatchdogReapsANonCooperativeWorker() {
+        await CancelRunning("noncooperative", 2)
     }
 
     @Fact
-    public func CancelsLinearResidualAndOutcomeHeadTrainingDuringWork() {
-        let (x, states, labels, y) = Data(12000, 8)
-        let tag = VectorTag("experimental:test", "0123456789abcdef0123456789abcdef01234567", "unit", 8)
-        let options = [][]float32{[]float32{1,0,0,0,0,0,0,0}, []float32{0,1,0,0,0,0,0,0}, []float32{0,0,1,0,0,0,0,0}}
-        let names = []string{"a", "b", "c"}
-        CancelRunning(token -> LinearChoiceFamily.Fit("linear", tag, x, labels, names, options, cancellationToken: token))
-        CancelRunning(token -> ResidualChoiceFamily.Fit("residual", tag, HeadBundle.Heuristic(8).Head, options[0], states, labels, names, options, cancellationToken: token))
-        let slices = [states.Length]int32
-        for i in 0 ... slices.Length { slices[i] = i % 10 == 0 ? 1 : (i % 10 == 1 ? 2 : 0) }
-        let records = OutcomeRecords(states, labels, y, slices)
-        CancelRunning(token -> OutcomeHeads.Fit(records, labels, options, maxEpochs: 100, cancellationToken: token))
+    public async func CancelsRidgeAndKernelCrossValidationDuringTraining() {
+        await CancelRunning("ridge")
+        await CancelRunning("kernel")
+    }
+
+    @Fact
+    public async func CancelsLinearResidualAndOutcomeHeadTrainingDuringWork() {
+        await CancelRunning("linear")
+        await CancelRunning("residual")
+        await CancelRunning("outcome")
     }
 }

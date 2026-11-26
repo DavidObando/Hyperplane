@@ -594,6 +594,11 @@ public class RegressionFamily : IRegressionFamily {
             } catch (e InvalidOperationException) {
                 return RowSvdRidge(centered, rhs, alpha, trace)
             }
+            for value in dual {
+                if !Double.IsFinite(value) {
+                    return RowSvdRidge(centered, rhs, alpha, trace)
+                }
+            }
             let coef = [d]float64
             for i in 0 ... n {
                 OperationScope.Check()

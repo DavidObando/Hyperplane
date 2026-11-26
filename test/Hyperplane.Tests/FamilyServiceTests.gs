@@ -152,6 +152,34 @@ public class FamilyServiceTests {
     }
 
     @Fact
+    public func GenerationCleanupContinuesPastIndividualFailuresAndToleratesMissingDirectories() {
+        for failure in[]Exception{IOException("locked"), UnauthorizedAccessException("denied")} {
+            let directory = Fixture.TempDir()
+            let store = FamilyStore(directory)
+            for i in 0 ... 3 {
+                File.WriteAllText(Path.Combine(directory, "old.$i"), "weights")
+            }
+            var attempted = 0
+            store.RemoveGenerationWithDelete(
+                "old",
+                path -> {
+                    attempted += 1
+                    if attempted == 1 {
+                        throw failure
+                    }
+                    File.Delete(path)
+                }
+            )
+            Assert.Equal(3, attempted)
+            let retained = Directory.GetFiles(directory)
+            Assert.Single(retained)
+            File.Delete(retained[0])
+            Directory.Delete(directory)
+            store.RemoveGenerationWithDelete("old", path -> Assert.Fail("Unexpected file after directory removal"))
+        }
+    }
+
+    @Fact
     public func FailedFamilyDeletionKeepsTheRegisteredFamily() {
         let home = Fixture.TempDir()
         let service = Service(home)

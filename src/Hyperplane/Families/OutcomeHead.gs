@@ -1,19 +1,19 @@
 package Hyperplane
 
 import System
-import System.Threading
 import System.Collections.Generic
 import System.Diagnostics
 import System.IO
 import System.Text.Json.Nodes
+import System.Threading
 
 // Exported store cases flattened for fitting: float16-rounded state keys, stored option index, outcome and slice
 // (0 train, 1 early stop, 2 report).
-public data class OutcomeRecords(X [][]float32, Action []int32, Outcome []float64, Slice []int32)
+public data class OutcomeRecords(X[][]float32, Action[]int32, Outcome[]float64, Slice[]int32)
 
 // The store's own policy at each state: greedy option index, per-option utilities (NaN if unsupported) and the
 // mean outcome of the k nearest returned cases across all options (the AWR baseline).
-public data class MemoryPolicy(Greedy []int32, Utilities [][]float64, Baseline []float64)
+public data class MemoryPolicy(Greedy[]int32, Utilities[][]float64, Baseline[]float64)
 
 // Rank-r bilinear score per option: (L·x)·(R·o) + bias (Venn `BilinearHead`).
 public class BilinearHead {
@@ -21,10 +21,10 @@ public class BilinearHead {
     public let OptionDimensions int32
     public let Rank int32
     // Row-major [Rank, StateDimensions].
-    public let Left []float64
+    public let Left[]float64
     // Row-major [Rank, OptionDimensions].
-    public let Right []float64
-    public let Bias []float64
+    public let Right[]float64
+    public let Bias[]float64
 
     public init(stateDimensions int32, optionDimensions int32, rank int32 = 16, seed int64 = 0) {
         StateDimensions = stateDimensions
@@ -77,7 +77,7 @@ public class BilinearHead {
         return s
     }
 
-    public func Predict(x [][]float32, options [][]float32) [][]float64 {
+    public func Predict(x[][]float32, options[][]float32)[][]float64 {
         let v = OptionProjections(options)
         let r = [x.Length][]float64
         for i in 0 ... x.Length {
@@ -138,15 +138,24 @@ public class BilinearHead {
 // A compiled outcome head: answers nearest_outcome questions without a store lookup.
 public class OutcomeHeadFamily {
     public let Head BilinearHead
-    public let Options []string
-    public let OptionVectors [][]float32
+    public let Options[]string
+    public let OptionVectors[][]float32
     public let Tag VectorTag
     public let Objective string
     public let Goal string
     public let MemoryQuestion JsonObject
     public let Report JsonObject
 
-    public init(head BilinearHead, options []string, optionVectors [][]float32, tag VectorTag, objective string, goal string, memoryQuestion JsonObject, report JsonObject) {
+    public init(
+        head BilinearHead,
+        options[]string,
+        optionVectors[][]float32,
+        tag VectorTag,
+        objective string,
+        goal string,
+        memoryQuestion JsonObject,
+        report JsonObject
+    ) {
         Head = head
         Options = options
         OptionVectors = optionVectors
@@ -159,7 +168,7 @@ public class OutcomeHeadFamily {
 
     public prop Sha256 string -> Head.Digest()
 
-    public func Predict(vectors [][]float32) [][]float64 -> Head.Predict(vectors, OptionVectors)
+    public func Predict(vectors[][]float32)[][]float64 -> Head.Predict(vectors, OptionVectors)
 
     // Writes `family.json` and `weights.safetensors` into `directory`.
     public func Save(directory string) {
@@ -189,12 +198,21 @@ public class OutcomeHeadFamily {
             for i in 0 ... options.Length {
                 options[i] = Js.Str(arr[i])!!
             }
-            let family = OutcomeHeadFamily(head, options, Js.Matrix(o["option_vectors"])!!, VectorTag.Parse(o["tag"]),
-                Js.Str(o["objective"])!!, Js.Str(o["goal"])!!, Js.Obj(o["memory_question"])!!, Js.Obj(o["report"])!!)
+            let family = OutcomeHeadFamily(
+                head,
+                options,
+                Js.Matrix(o["option_vectors"])!!,
+                VectorTag.Parse(o["tag"]),
+                Js.Str(o["objective"])!!,
+                Js.Str(o["goal"])!!,
+                Js.Obj(o["memory_question"])!!,
+                Js.Obj(o["report"])!!
+            )
             let algorithm = Js.Str(Js.Get(o, "digest_algorithm"))
+            let marked = o.ContainsKey("digest_algorithm")
             let digest = Js.Str(o["sha256"])
-            let legacy = algorithm == nil && digest == head.LegacyDigest()
-            if (algorithm != nil && algorithm != "venn-state-dict-f32-v1") || (digest != family.Sha256 && !legacy) {
+            let legacy = !marked && digest == head.LegacyDigest()
+            if (marked && algorithm != "venn-state-dict-f32-v1") || (digest != family.Sha256 && !legacy) {
                 throw InvalidDataException("Outcome family checksum mismatch")
             }
             return family

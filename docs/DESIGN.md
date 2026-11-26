@@ -85,6 +85,9 @@ and `Export()` for compiling. `InMemoryOutcomeStore` is brute-force and exact; `
 metadata plus binary vectors.
 Appends flush both files durably before updating memory. Recovery trims unmatched vector bytes/rows and
 incomplete case lines to the shorter consistent prefix, then repairs disk state before further writes.
+If rollback after a failed append is incomplete, the instance refuses further writes; its aggregate error
+preserves the original append failure and every rollback failure. Reopening repairs the consistent prefix.
+Healthy legacy stores with only `store.json` remain logically empty without creating missing data files.
 Directories are single-writer (one store instance/process), not a multi-process transaction protocol.
 
 `OutcomeService.DecideBatch` answers `nearest_outcome` questions for 1..128 states: for each option it reports
@@ -169,6 +172,7 @@ a one-sided Jacobi SVD of the centered rows instead of inverting a nearly singul
 The requested alpha is unchanged: resolved singular directions use `sigma/(sigma² + alpha)`.
 Only numerically unresolved directions below `machine epsilon * max(rows, columns) * FrobeniusNorm`
 are discarded, rather than flooring alpha or adding diagonal jitter.
+Nonfinite dual Cholesky results also use this fallback, including zero-rank data with subnormal alpha.
 Training/report values remain float64; persisted outcome/residual weights are float32, so reload/report drift
 and universal training/inference drift at float32 tolerances are expected, not parity failures.
 
@@ -179,6 +183,8 @@ Existing fixtures also cover
 decide responses, event history hashes, and each family's forward pass, gradients and fitted weights. Where
 Hyperplane uses its own seeded `Rng` (splits, folds, permutations, initial weights), results are deterministic
 but not bit-identical to numpy's streams.
+Numerical cancellation stress probes run in isolated child processes with bounded worker waits and a parent
+watchdog. A deliberately noncooperative probe verifies that timeout exits also reap runaway worker threads.
 
 ## 8. Limitations
 

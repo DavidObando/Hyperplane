@@ -86,10 +86,13 @@ epsilon-greedy propensities. Write outcomes back with `IWritableOutcomeStore.Add
 The optional Venn `offpolicy.estimate_logged_policy` IPS/SNIPS/ESS evaluator is not implemented.
 
 `FileOutcomeStore.Add` validates and durably flushes both vector and case appends **before** publishing
-to memory. Failed writes leave memory unchanged. On reopen, recovery retains complete newline-terminated
+to memory. Failed writes leave memory unchanged. If rollback is incomplete, the instance refuses further
+writes and reports the append and rollback failures together; reopen to repair before writing again.
+On reopen, recovery retains complete newline-terminated
 JSON cases with complete corresponding vector rows, truncates unmatched trailing data (including partial
 JSON lines and partial vector rows), and repairs inconsistent files before accepting appends. Healthy existing
-stores open without rewriting or truncating either file, so read/search does not require write access;
+stores, including legacy empty stores with only `store.json`, open without creating, rewriting or truncating
+data files, so read/search does not require write access;
 creating stores, appending and torn-write recovery still require the appropriate write permissions. A crash before the
 first case record simply recovers an empty store. Use only one writer instance/process per directory.
 
@@ -137,5 +140,7 @@ Outcome-head digests now use Venn/PyTorch order: float32 `bias`, `left.weight`, 
 `digest_algorithm: "venn-state-dict-f32-v1"` and verify that digest. Unmarked Hyperplane 0.1.3 assets still
 verify against their original left/right/bias digest and load without modification; resaving writes the
 canonical digest. `Sha256` reports the canonical digest even after loading a legacy asset.
+Only a missing `digest_algorithm` permits legacy verification; explicit null, non-string or unknown markers
+are rejected, even when the checksum otherwise matches.
 
 See the repository's [DESIGN.md](https://github.com/DavidObando/Hyperplane/blob/main/docs/DESIGN.md) for the math.

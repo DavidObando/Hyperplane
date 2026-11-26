@@ -13,20 +13,30 @@ import System.Threading
 public data class Evidence(Id string, Outcome float64, Distance float64)
 
 // Every stored case of one option, for compiling outcome heads.
-public data class OptionCases(Vectors [][]float32, Outcomes []float64)
+public data class OptionCases(Vectors[][]float32, Outcomes[]float64)
 
 // An app-owned store of (state vector, option, outcome) cases (Venn outcome adapter contract).
 public interface IOutcomeStore {
-    prop Tag VectorTag { get; }
+    prop Tag VectorTag {
+        get;
+    }
     // Human-readable consistency statement, e.g. "immediate in-process".
-    prop ReadAfterWrite string { get; }
+    prop ReadAfterWrite string {
+        get;
+    }
     // Distance reported in evidence, e.g. "squared_l2".
-    prop Distance string { get; }
+    prop Distance string {
+        get;
+    }
 
     // Per option, one list per query of up to k nearest cases. Filters are scalar equality predicates on
     // app-owned metadata, applied before the k-NN (never as a post-filter). With exactMatch, a stored case whose
     // float16 key equals the query is returned alone at distance 0.
-    func Search(queries [][]float32, options []string, k int32, filters JsonObject?, exactMatch bool) Dictionary[string, [][]Evidence];
+    func Search(queries[][]float32, options[]string, k int32, filters JsonObject?, exactMatch bool) Dictionary[
+        string,
+        [][]Evidence
+    ];
+
     func SearchWithCancellation(queries [][]float32, options []string, k int32, filters JsonObject?, exactMatch bool,
         cancellationToken CancellationToken) Dictionary[string, [][]Evidence] {
         using let operation = OperationScope.Enter(cancellationToken)
@@ -37,6 +47,7 @@ public interface IOutcomeStore {
 
     // Every stored case per option.
     func Export() Dictionary[string, OptionCases];
+
     func ExportWithCancellation(cancellationToken CancellationToken) Dictionary[string, OptionCases] {
         using let operation = OperationScope.Enter(cancellationToken)
         let result = Export()
@@ -46,7 +57,7 @@ public interface IOutcomeStore {
 }
 
 public interface IWritableOutcomeStore : IOutcomeStore {
-    func Add(id string, option string, vector []float32, outcome float64, metadata JsonObject? = nil);
+    func Add(id string, option string, vector[]float32, outcome float64, metadata JsonObject? = nil);
 }
 
 // Brute-force exact store with per-option partitions and squared-L2 distance (Venn `FaissOutcomeAdapter` analogue).
@@ -85,7 +96,7 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
         }
     }
 
-    public func Add(id string, option string, vector []float32, outcome float64, metadata JsonObject? = nil) {
+    public func Add(id string, option string, vector[]float32, outcome float64, metadata JsonObject? = nil) {
         ValidateCase(tag, id, option, vector, outcome)
         let copy = [vector.Length]float32
         Array.Copy(vector, copy, vector.Length)
@@ -105,11 +116,13 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
             part.Ids.Add(id)
             part.Vectors.Add(copy)
             part.Outcomes.Add(outcome)
-            part.Metadata.Add(if let m = metadata {
-                m.DeepClone().AsObject()
-            } else {
-                nil
-            })
+            part.Metadata.Add(
+                if let m = metadata {
+                    m.DeepClone().AsObject()
+                } else {
+                    nil
+                }
+            )
         }
     }
 
@@ -124,7 +137,10 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
         return result
     }
 
-    public func Search(queries [][]float32, options []string, k int32, filters JsonObject?, exactMatch bool) Dictionary[string, [][]Evidence] {
+    public func Search(queries[][]float32, options[]string, k int32, filters JsonObject?, exactMatch bool) Dictionary[
+        string,
+        [][]Evidence
+    ] {
         OperationScope.Check()
         let result = Dictionary[string, [][]Evidence]()
         using let reader = OperationScope.Acquire(gate)
@@ -177,14 +193,17 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
                 for e in 0 ... idx.Length {
                     idx[e] = e
                 }
-                Array.Sort(idx, (a, b) -> {
-                    let c = distances[a].CompareTo(distances[b])
-                    return if c != 0 {
-                        c
-                    } else {
-                        positions[a].CompareTo(positions[b])
+                Array.Sort(
+                    idx,
+                    (a, b) -> {
+                        let c = distances[a].CompareTo(distances[b])
+                        return if c != 0 {
+                            c
+                        } else {
+                            positions[a].CompareTo(positions[b])
+                        }
                     }
-                })
+                )
                 let evidence = [count]Evidence
                 for e in 0 ... count {
                     let pos = positions[idx[e]]
@@ -267,6 +286,7 @@ public class FileOutcomeStore : IWritableOutcomeStore {
     private let memory InMemoryOutcomeStore
     private let directory string
     private let gate Object = Object()
+    private var writeFailure Exception? = nil
 
     private init(directory string, tag VectorTag) {
         this.directory = directory
@@ -278,8 +298,9 @@ public class FileOutcomeStore : IWritableOutcomeStore {
         public func Open(directory string, tag VectorTag? = nil) FileOutcomeStore {
             Directory.CreateDirectory(directory)
             let meta = Path.Combine(directory, "store.json")
+            let existing = File.Exists(meta)
             var storeTag VectorTag
-            if File.Exists(meta) {
+            if existing {
                 storeTag = VectorTag.Parse(Js.Get(JsonNode.Parse(File.ReadAllText(meta))!!.AsObject(), "tag"))
                 if let t = tag {
                     storeTag.Check(t)
@@ -295,7 +316,7 @@ public class FileOutcomeStore : IWritableOutcomeStore {
                 File.WriteAllText(meta, Js.Write(o, true, true) + "\n")
             }
             let store = FileOutcomeStore(directory, storeTag)
-            store.Load()
+            store.Load(!existing)
             return store
         }
     }
@@ -305,11 +326,14 @@ public class FileOutcomeStore : IWritableOutcomeStore {
     public prop Distance string -> "squared_l2"
     public prop Count int32 -> memory.Count
 
-    private func Load() {
+    private func Load(initialize bool) {
         let casesPath = Path.Combine(directory, "cases.jsonl")
         let vectorsPath = Path.Combine(directory, "vectors.f32")
         let casesExist = File.Exists(casesPath)
         let vectorsExist = File.Exists(vectorsPath)
+        if !initialize && !casesExist && !vectorsExist {
+            return
+        }
         let text = if casesExist {
             File.ReadAllText(casesPath)
         } else {
@@ -346,7 +370,13 @@ public class FileOutcomeStore : IWritableOutcomeStore {
             }
             let v = [d]float32
             Buffer.BlockCopy(bytes, row * d * 4, v, 0, d * 4)
-            memory.Add(Js.Str(o["id"])!!, Js.Str(o["option"])!!, v, Js.Num(o["outcome"])!!, Js.Obj(Js.Get(o, "metadata")))
+            memory.Add(
+                Js.Str(o["id"])!!,
+                Js.Str(o["option"])!!,
+                v,
+                Js.Num(o["outcome"])!!,
+                Js.Obj(Js.Get(o, "metadata"))
+            )
             row += 1
             position = end + 1
         }
@@ -375,14 +405,32 @@ public class FileOutcomeStore : IWritableOutcomeStore {
         output.Flush(true)
     }
 
-    public func Add(id string, option string, vector []float32, outcome float64, metadata JsonObject? = nil) {
-        AddWithStreams(id, option, vector, outcome, metadata,
-            path -> FileStream(path, FileMode.Append, FileAccess.Write))
+    public func Add(id string, option string, vector[]float32, outcome float64, metadata JsonObject? = nil) {
+        AddWithStreams(
+            id,
+            option,
+            vector,
+            outcome,
+            metadata,
+            path -> FileStream(path, FileMode.Append, FileAccess.Write)
+        )
     }
 
-    internal func AddWithStreams(id string, option string, vector []float32, outcome float64, metadata JsonObject?,
-        openAppend Func[string, FileStream]) {
+    internal func AddWithStreams(
+        id string,
+        option string,
+        vector[]float32,
+        outcome float64,
+        metadata JsonObject?,
+        openAppend Func[string, FileStream]
+    ) {
         lock gate {
+            if let failure = writeFailure {
+                throw InvalidOperationException(
+                    "Outcome store writes are disabled after an incomplete rollback; repair/reopen the store",
+                    failure
+                )
+            }
             let snapshot = [vector.Length]float32
             Array.Copy(vector, snapshot, vector.Length)
             InMemoryOutcomeStore.ValidateCase(Tag, id, option, snapshot, outcome)
@@ -406,18 +454,39 @@ public class FileOutcomeStore : IWritableOutcomeStore {
                 vectors.Flush(true)
                 cases.Write(record, 0, record.Length)
                 cases.Flush(true)
-            } catch {
-                vectors.SetLength(vectorLength)
-                cases.SetLength(caseLength)
-                vectors.Flush(true)
-                cases.Flush(true)
+            } catch (e Exception) {
+                let failures = List[Exception]()
+                failures.Add(e)
+                try {
+                    vectors.SetLength(vectorLength)
+                    vectors.Flush(true)
+                } catch (rollback Exception) {
+                    failures.Add(rollback)
+                }
+                try {
+                    cases.SetLength(caseLength)
+                    cases.Flush(true)
+                } catch (rollback Exception) {
+                    failures.Add(rollback)
+                }
+                if failures.Count > 1 {
+                    let failed = AggregateException(
+                        "Outcome store append failed and rollback was incomplete; repair/reopen before writing",
+                        failures
+                    )
+                    writeFailure = failed
+                    throw failed
+                }
                 rethrow
             }
             memory.Add(id, option, snapshot, outcome, storedMetadata)
         }
     }
 
-    public func Search(queries [][]float32, options []string, k int32, filters JsonObject?, exactMatch bool) Dictionary[string, [][]Evidence] {
+    public func Search(queries[][]float32, options[]string, k int32, filters JsonObject?, exactMatch bool) Dictionary[
+        string,
+        [][]Evidence
+    ] {
         return memory.Search(queries, options, k, filters, exactMatch)
     }
 

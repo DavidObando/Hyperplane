@@ -19,6 +19,7 @@ and never leave half-written state after a crash.
   verify it and raise `InvalidDataException` on mismatch.
 - Commits write the weights, then the manifest to a `.pending` file, atomically rename it, and finally delete the
   previous generation.
+  Generation cleanup is best effort per file: an undeletable file does not prevent attempts on the others.
 - Large staging writes, calibration serialization and question rebinding do not hold the registry lock.
   Only the manifest switch and registry publication are locked; a version check retries stale rebinding.
   Cancellation before the switch removes staged files, while a switch that wins the race completes publication.
@@ -33,11 +34,17 @@ and never leave half-written state after a crash.
   publishing an append in memory. Recovery keeps the shorter complete prefix, drops torn JSON/vector tails
   (including vectors without any cases file), and repairs inconsistent files before accepting more appends.
   Healthy existing stores perform no file writes on open and can serve reads/searches on read-only storage.
+  Legacy empty stores containing only `store.json` also open without creating data files; new stores still
+  initialize both data files eagerly. Their first append creates missing files when storage is writable.
+  Failed appends attempt rollback of both files independently. Incomplete rollback disables further writes
+  on that instance and throws an `AggregateException` retaining the original append failure first, followed
+  by rollback failures. Reopen to repair the consistent prefix before writing again; in-memory reads retain
+  the last acknowledged prefix.
 - JSON is written with `System.Text.Json.Nodes`; content hashes use canonical JSON.
 - Compiled outcome-head SHA-256 follows Venn/PyTorch float32 state-dict order: bias, left.weight, right.weight.
   New manifests identify `venn-state-dict-f32-v1`. Unmarked Hyperplane 0.1.3 assets may also verify their original
   left/right/bias digest; they load unchanged, and resaving migrates to the canonical digest. An explicit
-  algorithm marker never falls back to legacy verification.
+  algorithm marker never falls back to legacy verification; present null/non-string/unknown markers are invalid.
 
 ## Consequences
 

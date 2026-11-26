@@ -43,8 +43,21 @@ public class OutcomeTests {
             rows[i] = i
         }
         Assert.Equal(Js.Num(f["loss_u"])!!, OutcomeHeads.MeanLoss(head, states, labels, options, nil, rows), 12)
-        Assert.Equal(Js.Num(f["loss_w"])!!, OutcomeHeads.MeanLoss(head, states, labels, options, Fixture.Vec64(f["weights"]), rows), 12)
-        let family = OutcomeHeadFamily(head, []string{"a","b","c","d"}, options, Tag(states[0].Length), "bc", "maximize", JsonObject(), JsonObject())
+        Assert.Equal(
+            Js.Num(f["loss_w"])!!,
+            OutcomeHeads.MeanLoss(head, states, labels, options, Fixture.Vec64(f["weights"]), rows),
+            12
+        )
+        let family = OutcomeHeadFamily(
+            head,
+            []string{"a", "b", "c", "d"},
+            options,
+            Tag(states[0].Length),
+            "bc",
+            "maximize",
+            JsonObject(),
+            JsonObject()
+        )
         let directory = Fixture.TempDir()
         family.Save(directory)
         Assert.Equal(family.Sha256, OutcomeHeadFamily.Load(directory).Sha256)
@@ -54,6 +67,15 @@ public class OutcomeTests {
         manifest["sha256"] = Js.Clone(f["legacy_digest"])
         File.WriteAllText(path, Js.Write(manifest))
         Assert.Equal(family.Sha256, OutcomeHeadFamily.Load(directory).Sha256)
+        for checksum in[]string{Js.Str(f["legacy_digest"])!!, family.Sha256} {
+            manifest["sha256"] = checksum
+            for marker in[]string{"null", "123", "true", "{}", "[]", "\"unknown\""} {
+                manifest["digest_algorithm"] = Js.Parse(marker)
+                File.WriteAllText(path, Js.Write(manifest))
+                Assert.Throws[InvalidDataException](() -> OutcomeHeadFamily.Load(directory))
+            }
+        }
+        manifest["sha256"] = Js.Clone(f["legacy_digest"])
         manifest["digest_algorithm"] = "venn-state-dict-f32-v1"
         File.WriteAllText(path, Js.Write(manifest))
         Assert.Throws[InvalidDataException](() -> OutcomeHeadFamily.Load(directory))
@@ -159,6 +181,46 @@ public class OutcomeTests {
     }
 
     @Fact
+    public func LegacyEmptyStoresOpenReadOnlyWithoutCreatingDataFilesAndCanAppendLater() {
+        let dir = Fixture.TempDir()
+        let created = FileOutcomeStore.Open(dir, Tag(2))
+        let vectors = Path.Combine(dir, "vectors.f32")
+        let cases = Path.Combine(dir, "cases.jsonl")
+        Assert.Equal(0L, FileInfo(vectors).Length)
+        Assert.Equal(0L, FileInfo(cases).Length)
+        File.Delete(vectors)
+        File.Delete(cases)
+        let manifest = Path.Combine(dir, "store.json")
+        let original = File.ReadAllBytes(manifest)
+        let mode = if OperatingSystem.IsWindows() {
+            UnixFileMode.None
+        } else {
+            File.GetUnixFileMode(dir)
+        }
+        File.SetAttributes(manifest, FileAttributes.ReadOnly)
+        if !OperatingSystem.IsWindows() {
+            File.SetUnixFileMode(dir, UnixFileMode.UserRead | UnixFileMode.UserExecute)
+        }
+        try {
+            let reopened = FileOutcomeStore.Open(dir)
+            Assert.Equal(0, reopened.Count)
+            Assert.Empty(reopened.Search([][]float32{[]float32{1, 0}}, []string{"a"}, 1, nil, false)["a"][0])
+            Assert.False(File.Exists(vectors))
+            Assert.False(File.Exists(cases))
+            Assert.Equal(original, File.ReadAllBytes(manifest))
+        } finally {
+            if !OperatingSystem.IsWindows() {
+                File.SetUnixFileMode(dir, mode)
+            }
+            File.SetAttributes(manifest, FileAttributes.Normal)
+        }
+        let writable = FileOutcomeStore.Open(dir)
+        writable.Add("first", "a", []float32{0, 1}, 2)
+        Assert.Equal(1, FileOutcomeStore.Open(dir).Count)
+        Assert.Equal("first", writable.Search([][]float32{[]float32{0, 1}}, []string{"a"}, 1, nil, true)["a"][0][0].Id)
+    }
+
+    @Fact
     public func TornCasesAreRepairedWithoutRewritingHealthyVectors() {
         let dir = Fixture.TempDir()
         let store = FileOutcomeStore.Open(dir, Tag(2))
@@ -255,6 +317,61 @@ public class OutcomeTests {
     }
 
     @Fact
+    public func FailedAppendRollbackPoisonsWritesAndReopenRepairsTheConsistentPrefix() {
+        for failedFile in[]string{"vectors.f32", "cases.jsonl"} {
+            let dir = Fixture.TempDir()
+            let store = FileOutcomeStore.Open(dir, Tag(2))
+            store.Add("first", "a", []float32{1, 0}, 2)
+            let casesPath = Path.Combine(dir, "cases.jsonl")
+            let originalCases = File.ReadAllBytes(casesPath)
+            let appendFailure = IOException("original partial append failure")
+            let rollbackFailure = IOException("injected vector rollback failure")
+            let streams = List[FaultingAppendStream]()
+            let error = Assert.Throws[AggregateException](
+                () -> store.AddWithStreams(
+                    "failed",
+                    "b",
+                    []float32{0, 1},
+                    4,
+                    nil,
+                    path -> {
+                        let stream = FaultingAppendStream(path, appendFailure, false)
+                        stream.FailOnWrite = Path.GetFileName(path) == failedFile
+                        if Path.GetFileName(path) == "vectors.f32" {
+                            stream.RollbackFailure = rollbackFailure
+                        }
+                        streams.Add(stream)
+                        return stream
+                    }
+                )
+            )
+            Assert.Same(appendFailure, error.InnerExceptions[0])
+            Assert.Same(rollbackFailure, error.InnerExceptions[1])
+            Assert.Contains("original partial append failure", error.ToString())
+            Assert.Equal(1, streams[0].RollbackCalls)
+            Assert.Equal(1, streams[1].RollbackCalls)
+            Assert.Equal(originalCases, File.ReadAllBytes(casesPath))
+            Assert.Equal(1, store.Count)
+            let length = FileInfo(Path.Combine(dir, "vectors.f32")).Length
+            let refused = Assert.Throws[InvalidOperationException](() -> store.Add("later", "b", []float32{1, 1}, 6))
+            Assert.Same(error, refused.InnerException)
+            Assert.Equal(length, FileInfo(Path.Combine(dir, "vectors.f32")).Length)
+            Assert.Equal(1, store.Count)
+            let recovered = FileOutcomeStore.Open(dir)
+            Assert.Equal(1, recovered.Count)
+            Assert.Equal(8L, FileInfo(Path.Combine(dir, "vectors.f32")).Length)
+            recovered.Add("acknowledged", "b", []float32{1, 1}, 8)
+            let again = FileOutcomeStore.Open(dir)
+            Assert.Equal(2, again.Count)
+            Assert.Equal(
+                "acknowledged",
+                again.Search([][]float32{[]float32{1, 1}}, []string{"b"}, 1, nil, true)["b"][0][0].Id
+            )
+            Assert.Equal([]float32{1, 1}, again.Export()["b"].Vectors[0])
+        }
+    }
+
+    @Fact
     public func FileStoreDoesNotPublishFailedDiskAppendToMemory() {
         let dir = Fixture.TempDir()
         let store = FileOutcomeStore.Open(dir, Tag(2))
@@ -265,7 +382,12 @@ public class OutcomeTests {
         Assert.Equal(8L, FileInfo(Path.Combine(dir, "vectors.f32")).Length)
     }
 
-    private func Tag(dims int32) VectorTag -> VectorTag("experimental:test", "0123456789abcdef0123456789abcdef01234567", "unit", dims)
+    private func Tag(dims int32) VectorTag -> VectorTag(
+        "experimental:test",
+        "0123456789abcdef0123456789abcdef01234567",
+        "unit",
+        dims
+    )
 
     private func State(tag VectorTag, v []float32) JsonArray {
         let s = JsonObject()

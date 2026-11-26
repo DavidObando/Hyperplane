@@ -3,6 +3,12 @@ using System.Text;
 using Hyperplane;
 using Hyperplane.Server;
 
+if (args is ["--cancellation-probe", var probe])
+{
+    Environment.ExitCode = CancellationProbe.Run(probe);
+    return;
+}
+
 // Run in a child process: never change the test runner's global thread-pool settings.
 ThreadPool.GetMaxThreads(out _, out var ioThreads);
 if (!ThreadPool.SetMinThreads(1, 1) || !ThreadPool.SetMaxThreads(1, ioThreads))

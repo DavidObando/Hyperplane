@@ -121,9 +121,15 @@ public class FamilyStore {
     }
 
     private func RemoveGeneration(baseName string) {
+        RemoveGenerationWithDelete(baseName, path -> File.Delete(path))
+    }
+
+    internal func RemoveGenerationWithDelete(baseName string, remove Action[string]) {
         try {
             for path in System.IO.Directory.GetFiles(Directory, baseName + ".*") {
-                File.Delete(path)
+                try {
+                    remove(path)
+                } catch (IOException) { } catch (UnauthorizedAccessException) { }
             }
         } catch (IOException) { } catch (UnauthorizedAccessException) { }
     }

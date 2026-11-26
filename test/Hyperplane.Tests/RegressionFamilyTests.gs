@@ -9,6 +9,19 @@ import Xunit
 
 public class RegressionFamilyTests {
     @Fact
+    public func SubnormalRidgePenaltiesKeepZeroRankFitsFiniteWithTheMeanIntercept() {
+        let x = [][]float64{[]float64{1, 0, 0}, []float64{1, 0, 0}}
+        for alpha in[]float64{1e-320, Double.Epsilon} {
+            for y in[][]float64{[]float64{1, -1}, []float64{4, 2}} {
+                let (coef, intercept) = RegressionFamily.FitRidge(x, y, alpha)
+                Fixture.Close([]float64{0, 0, 0}, coef, 0)
+                Assert.Equal(Prob.Mean(y), intercept)
+                Fixture.Close([]float64{intercept, intercept}, RegressionFamily.Predict(coef, intercept, x), 0)
+            }
+        }
+    }
+
+    @Fact
     public func TinyRidgePenaltiesRemainFiniteForCenteredSingularDualKernels() {
         let (minimal, minimalIntercept) = RegressionFamily.FitRidge(
             [][]float64{[]float64{1, 0, 0}, []float64{-1, 0, 0}},
