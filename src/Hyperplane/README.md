@@ -123,7 +123,9 @@ Outcome-head registration accepts 1..256 options; single-option fitting has vali
 With a service `home`, calibrations use same-directory temporary files and atomic replacement. Invalid
 calibration files and individual family manifests/weights are ignored on startup, with diagnostics on
 stderr and the original manifest/file renamed to a unique `*.invalid` path when possible (otherwise
-preserved in place). Healthy families still load. Family deletion removes disk state before the registry.
+preserved in place). Transient family I/O/permission failures instead leave the manifest unchanged and skip
+that family for this startup, allowing a later startup to retry it. Healthy families still load.
+Family deletion removes disk state before the registry.
 Weight staging, question rebinding and calibration serialization occur outside the registry lock; only the
 atomic file switch and corresponding registry publication hold it. Concurrent question registration causes
 rebinding to retry before publication, never a partially switched generation.

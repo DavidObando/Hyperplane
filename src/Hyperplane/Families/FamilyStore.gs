@@ -3,6 +3,7 @@ package Hyperplane
 import System
 import System.Collections.Generic
 import System.IO
+import System.Text.Json
 import System.Text.Json.Nodes
 import System.Threading
 
@@ -85,7 +86,7 @@ public class FamilyStore {
         return existed
     }
 
-    // Loads valid families; failed manifests are skipped and preserved as unique `.invalid` files when possible.
+    // Quarantine confirmed invalid data only; unavailable files remain in place for a later startup.
     public func LoadAll(loader Func[JsonObject, string, IFamily]) List[IFamily] {
         let result = List[IFamily]()
         let files = System.IO.Directory.GetFiles(Directory, "*.json")
@@ -100,11 +101,19 @@ public class FamilyStore {
             } catch (e OperationCanceledException) {
                 rethrow
             } catch (e Exception) {
-                try {
-                    File.Move(path, path + "." + Guid.NewGuid().ToString("N") + ".invalid")
-                } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                let invalid = e is InvalidDataException || e is JsonException || e is ContractError
+                if invalid {
+                    try {
+                        File.Move(path, path + "." + Guid.NewGuid().ToString("N") + ".invalid")
+                    } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                }
+                let reason = if invalid {
+                    "invalid"
+                } else {
+                    "unavailable"
+                }
                 Console.Error.WriteLine(
-                    "Ignoring invalid family manifest ${Path.GetFileName(path)}: ${e.GetType().Name}: ${e.Message}"
+                    "Ignoring $reason family manifest ${Path.GetFileName(path)}: ${e.GetType().Name}: ${e.Message}"
                 )
             }
         }

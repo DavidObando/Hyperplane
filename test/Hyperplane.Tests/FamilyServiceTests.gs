@@ -107,6 +107,51 @@ public class FamilyServiceTests {
     }
 
     @Fact
+    public func TemporaryWeightAccessFailuresPreserveManifestsForTheNextLoad() {
+        let home = Fixture.TempDir()
+        Service(home).RegisterFamily("healthy", ChoiceBody("linear"))
+        let directory = Path.Combine(home, "registry", "families")
+        let manifest = Path.Combine(directory, Hashing.Sha256Hex("healthy") + ".json")
+        let original = File.ReadAllText(manifest)
+        let generation = Js.Str(Js.Parse(original)!!["generation"])!!
+        let weights = Path.Combine(directory, generation + LinearChoiceFamily.WeightsSuffix)
+        let locked = FileStream(weights, FileMode.Open, FileAccess.Read, FileShare.None)
+        try {
+            Assert.ThrowsAny[IOException](() -> File.ReadAllBytes(weights))
+            Assert.Null(Service(home).Family("healthy"))
+            Assert.Equal(original, File.ReadAllText(manifest))
+        } finally {
+            locked.Dispose()
+        }
+        Assert.NotNull(Service(home).Family("healthy"))
+        if !OperatingSystem.IsWindows() {
+            let mode = File.GetUnixFileMode(weights)
+            File.SetUnixFileMode(weights, UnixFileMode.None)
+            try {
+                Assert.Throws[UnauthorizedAccessException](() -> File.ReadAllBytes(weights))
+                Assert.Null(Service(home).Family("healthy"))
+                Assert.Equal(original, File.ReadAllText(manifest))
+            } finally {
+                File.SetUnixFileMode(weights, mode)
+            }
+            Assert.NotNull(Service(home).Family("healthy"))
+        }
+        File.Move(weights, weights + ".unavailable")
+        try {
+            Assert.Null(Service(home).Family("healthy"))
+            Assert.Equal(original, File.ReadAllText(manifest))
+        } finally {
+            File.Move(weights + ".unavailable", weights)
+        }
+        Assert.NotNull(Service(home).Family("healthy"))
+        Assert.Empty(Directory.GetFiles(directory, "*.invalid"))
+        File.WriteAllBytes(weights, []byte{1, 2, 3})
+        Assert.Null(Service(home).Family("healthy"))
+        Assert.False(File.Exists(manifest))
+        Assert.Single(Directory.GetFiles(directory, "*.invalid"))
+    }
+
+    @Fact
     public func FailedFamilyDeletionKeepsTheRegisteredFamily() {
         let home = Fixture.TempDir()
         let service = Service(home)
@@ -118,7 +163,7 @@ public class FamilyServiceTests {
         Assert.NotNull(service.Family("healthy"))
     }
 
-    private let labels []string = []string{"red", "green", "blue"}
+    private let labels[]string = []string{"red", "green", "blue"}
 
     private func Service(home string? = nil) DecisionService {
         let f = Fixture.Load("decisions.json")

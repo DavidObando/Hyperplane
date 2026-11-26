@@ -27,6 +27,8 @@ and never leave half-written state after a crash.
 - Startup quarantines invalid calibrations and individual bad manifests/weight generations by renaming the
   JSON file to a unique `*.invalid` name and logging the failure; healthy families still load. If quarantine
   is not permitted, the bad file is preserved in place and skipped.
+  Family quarantine requires confirmed JSON/data/contract validation failure. Unavailable, locked, missing
+  or permission-denied weight/manifest files are skipped without renaming, so a later startup can retry.
 - File outcome stores validate and flush vector bytes and newline-terminated case records durably before
   publishing an append in memory. Recovery keeps the shorter complete prefix, drops torn JSON/vector tails
   (including vectors without any cases file), and repairs inconsistent files before accepting more appends.
