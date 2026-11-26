@@ -41,10 +41,10 @@ public class DecisionTests {
         let request = Js.Parse(
             "{\"state\":[1,0],\"questions\":{\"q\":{\"instructions\":\"block\",\"options\":[[1,0],[0,1]]}}}"
         )
-        let deciding = Task.Run(() -> service.Decide(request))
+        let deciding = TestWorker.Run(() -> service.Decide(request))
         try {
             Assert.True(embedder.Started.Wait(TimeSpan.FromSeconds(5)))
-            let calibration = Task.Run(() -> service.SetCalibration("parallel", "Choice", 2.0))
+            let calibration = TestWorker.Run(() -> service.SetCalibration("parallel", "Choice", 2.0))
             Assert.True(calibration.Wait(TimeSpan.FromSeconds(2)), "Embedding held the registry gate")
         } finally {
             embedder.Resume.Set()
@@ -60,10 +60,10 @@ public class DecisionTests {
         family.Resume.Reset()
         service.CommitFamily(family)
         let request = Js.Parse("{\"state\":[1,0],\"questions\":{\"q\":{\"type\":\"Score\",\"family\":\"probe\"}}}")
-        let deciding = Task.Run(() -> service.Decide(request))
+        let deciding = TestWorker.Run(() -> service.Decide(request))
         try {
             Assert.True(family.Started.Wait(TimeSpan.FromSeconds(5)))
-            let deleting = Task.Run(() -> service.DeleteFamily("probe"))
+            let deleting = TestWorker.Run(() -> service.DeleteFamily("probe"))
             Assert.True(deleting.Wait(TimeSpan.FromSeconds(2)), "Scoring held the registry gate")
         } finally {
             family.Resume.Set()
@@ -212,7 +212,9 @@ public class DecisionTests {
         return service.RegisterIndex(Js.Clone(index["vectors"]), Js.Clone(index["ids"]), Js.Clone(index["outcomes"]))
     }
 
-    private func Substitute(node JsonNode?, handle string) JsonNode? -> Js.Parse(Js.Write(node).Replace(char(36).ToString() + "INDEX", handle))
+    private func Substitute(node JsonNode?, handle string) JsonNode? -> Js.Parse(
+        Js.Write(node).Replace(char(36).ToString() + "INDEX", handle)
+    )
 
     @Fact
     public func DecideMatchesReference() {

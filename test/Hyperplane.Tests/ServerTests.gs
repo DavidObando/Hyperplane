@@ -7,8 +7,8 @@ import System.IO
 import System.Net.Http
 import System.Text
 import System.Text.Json.Nodes
-import System.Threading.Tasks
 import System.Threading
+import System.Threading.Tasks
 import Xunit
 
 public class ServerTests {
@@ -116,10 +116,10 @@ public class ServerTests {
             Js.Add(examples, item)
         }
         body["examples"] = examples
-        let training = Task.Run(() -> server.Handle(Local("PUT", "/families/nonblocking", Js.Write(body))))
+        let training = TestWorker.Run(() -> server.Handle(Local("PUT", "/families/nonblocking", Js.Write(body))))
         try {
             Assert.True(embedder.Started.Wait(TimeSpan.FromSeconds(5)))
-            let index = Task.Run(
+            let index = TestWorker.Run(
                 () -> server.Handle(Local("POST", "/indexes", "{\"vectors\":[[1,0]],\"ids\":[\"a\"]}"))
             )
             Assert.True(index.Wait(TimeSpan.FromSeconds(2)), "Training held the server work lock")
@@ -131,9 +131,15 @@ public class ServerTests {
         Assert.Equal(200, training.Result.Status)
     }
 
-    private func Server() HyperplaneServer -> HyperplaneServer(DecisionService(HeadBundle.Heuristic(16), DeterministicEmbedder(16)))
+    private func Server() HyperplaneServer -> HyperplaneServer(
+        DecisionService(HeadBundle.Heuristic(16), DeterministicEmbedder(16))
+    )
 
-    private func Local(method string, path string, body string = "") ServerRequest -> ServerRequest(method, path, body).With("Host", "127.0.0.1:8000")
+    private func Local(method string, path string, body string = "") ServerRequest -> ServerRequest(
+        method,
+        path,
+        body
+    ).With("Host", "127.0.0.1:8000")
 
     @Fact
     public func GuardRejectsForeignHostsAndOrigins() {

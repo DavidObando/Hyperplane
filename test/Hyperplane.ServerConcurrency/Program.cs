@@ -1,0 +1,56 @@
+using System.Net.Sockets;
+using System.Text;
+using Hyperplane;
+using Hyperplane.Server;
+
+// Run in a child process: never change the test runner's global thread-pool settings.
+ThreadPool.GetMaxThreads(out _, out var ioThreads);
+if (!ThreadPool.SetMinThreads(1, 1) || !ThreadPool.SetMaxThreads(1, ioThreads))
+    throw new InvalidOperationException("Could not constrain worker pool");
+
+using var server = new HyperplaneServer(
+    new DecisionService(HeadBundle.Heuristic(2), new DeterministicEmbedder(2)),
+    defaultRequestTimeout: TimeSpan.FromMilliseconds(200));
+var port = server.Start();
+
+for (var attempt = 0; attempt < 3; attempt++)
+{
+    // Both clients leave their body pending. Neither should park the only pool worker.
+    using var first = Connect();
+    using var second = Connect();
+    SendIncomplete(first);
+    SendIncomplete(second);
+    CheckResponse(first, "504", "deadline_exceeded");
+    CheckResponse(second, "504", "deadline_exceeded");
+    using var healthy = Connect();
+    Write(healthy, $"GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    CheckResponse(healthy, "200", "\"profile\"");
+}
+
+server.Stop();
+server.Wait();
+Console.WriteLine("one-worker HTTP transport passed");
+
+TcpClient Connect()
+{
+    var client = new TcpClient { ReceiveTimeout = 5000, SendTimeout = 5000 };
+    client.Connect("127.0.0.1", port);
+    return client;
+}
+
+void SendIncomplete(TcpClient client) =>
+    Write(client, $"POST /indexes HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{{");
+
+void Write(TcpClient client, string text) => client.GetStream().Write(Encoding.UTF8.GetBytes(text));
+
+void CheckResponse(TcpClient client, string expectedStatus, string expectedBody)
+{
+    using var reader = new StreamReader(client.GetStream(), Encoding.UTF8, leaveOpen: true);
+    var status = reader.ReadLine();
+    if (status is null || !status.Contains(expectedStatus, StringComparison.Ordinal))
+        throw new InvalidOperationException($"Expected {expectedStatus}, received {status}");
+    while (reader.ReadLine() is { } line && line.Length != 0) { }
+    var body = reader.ReadToEnd();
+    if (!body.Contains(expectedBody, StringComparison.Ordinal))
+        throw new InvalidOperationException($"Expected {expectedBody}, received {body}");
+}

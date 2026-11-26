@@ -3,6 +3,7 @@ package Hyperplane.Tests
 import Hyperplane
 import Hyperplane.Server
 import System
+import System.Diagnostics
 import System.IO
 import System.Net.Http
 import System.Net.Sockets
@@ -40,11 +41,16 @@ public class ServerDeadlineTests {
     }
 
     @Fact
-    public func DeadlineCancelsCooperativeTrainingWithoutPublishingAFamily() {
+    public async func DeadlineCancelsCooperativeTrainingWithoutPublishingAFamily() {
         let home = Fixture.TempDir()
         let reader = BlockingEmbedder()
         let service = DecisionService(HeadBundle.Heuristic(2), reader, home)
-        using let server = HyperplaneServer(service, defaultRequestTimeout: TimeSpan.FromMilliseconds(500))
+        let clock = ControlledDeadlineClock()
+        using let server = HyperplaneServer(
+            service,
+            defaultRequestTimeout: TimeSpan.FromMilliseconds(500),
+            timeProvider: clock
+        )
         let port = server.Start()
         using let client = HttpClient()
         client.Timeout = TimeSpan.FromSeconds(5)
@@ -70,14 +76,15 @@ public class ServerDeadlineTests {
             StringContent(Js.Write(body), Encoding.UTF8, "application/json")
         )
         try {
-            Assert.True(reader.Started.Wait(TimeSpan.FromSeconds(3)))
-            using let response = request.GetAwaiter().GetResult()
+            Assert.True(await TestWorker.Run(() -> reader.Started.Wait(TimeSpan.FromSeconds(3))))
+            clock.Expire()
+            using let response = await request
             Deadline(response)
             Assert.True(reader.Completed.Wait(TimeSpan.FromSeconds(1)))
             Assert.Equal(0L, service.EmbedCount)
             Assert.Null(service.Family("deadline"))
             Assert.Empty(Directory.GetFiles(Path.Combine(home, "registry", "families")))
-            using let health = client.GetAsync("http://127.0.0.1:$port/health").GetAwaiter().GetResult()
+            using let health = await client.GetAsync("http://127.0.0.1:$port/health")
             Assert.Equal(200, int32(health.StatusCode))
         } finally {
             reader.Resume.Set()
@@ -85,42 +92,47 @@ public class ServerDeadlineTests {
     }
 
     @Fact
-    public func DeadlineBoundsAnIncompleteHttpBody() {
+    public async func DeadlineBoundsAnIncompleteHttpBody() {
         using let server = HyperplaneServer(
             DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2)),
             defaultRequestTimeout: TimeSpan.FromMilliseconds(200)
         )
         let port = server.Start()
         using let client = TcpClient()
-        client.Connect("127.0.0.1", port)
+        await client.ConnectAsync("127.0.0.1", port)
         using let stream = client.GetStream()
         let bytes = Encoding.UTF8.GetBytes(
             "POST /indexes HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{"
         )
-        stream.Write(bytes, 0, bytes.Length)
+        await stream.WriteAsync(bytes, 0, bytes.Length)
         using let reader = StreamReader(stream, Encoding.UTF8)
-        let status = reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult()
+        let status = await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5))
         Assert.Contains("504", status)
         while true {
-            let header = reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult()
+            let header = await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5))
             Assert.NotNull(header)
             if header == "" {
                 break
             }
         }
-        let body = reader.ReadToEndAsync().WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult()
+        let body = await reader.ReadToEndAsync().WaitAsync(TimeSpan.FromSeconds(5))
         Assert.Equal("deadline_exceeded", Js.Str(Js.Parse(body)!!["error"]!!["code"]))
     }
 
     @Fact
-    public func StartedStreamsReportDeadlineAndStopScoring() {
+    public async func StartedStreamsReportDeadlineAndStopScoring() {
         let service = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2))
         let family = ProbeRegressionFamily(service.TextTag)
         family.BlockAfter = 1
         family.Resume.Reset()
         service.CommitFamily(family)
         let handle = service.RegisterIndex(Js.Parse("[[1,0],[0,1]]"), Js.Parse("[\"a\",\"b\"]"))
-        using let server = HyperplaneServer(service, defaultRequestTimeout: TimeSpan.FromMilliseconds(500))
+        let clock = ControlledDeadlineClock()
+        using let server = HyperplaneServer(
+            service,
+            defaultRequestTimeout: TimeSpan.FromMilliseconds(500),
+            timeProvider: clock
+        )
         let port = server.Start()
         using let client = HttpClient()
         client.Timeout = TimeSpan.FromSeconds(5)
@@ -131,16 +143,18 @@ public class ServerDeadlineTests {
             "application/json"
         )
         try {
-            using let response = client.Send(request, HttpCompletionOption.ResponseHeadersRead)
+            using let response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead)
             Assert.Equal(200, int32(response.StatusCode))
             using let stream = response.Content.ReadAsStream()
             using let reader = StreamReader(stream, Encoding.UTF8)
-            let first = reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult()
+            let first = await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5))
             Assert.Equal(0, Js.Int(Js.Parse(first!!)!!["offset"])!!)
+            Assert.True(await TestWorker.Run(() -> family.Blocked.Wait(TimeSpan.FromSeconds(3))))
+            clock.Expire()
             var broken = false
             var terminal string? = nil
             try {
-                terminal = reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult()
+                terminal = await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5))
             } catch (e IOException) {
                 broken = true
             } catch (e HttpRequestException) {
@@ -192,7 +206,7 @@ public class ServerDeadlineTests {
     }
 
     @Fact
-    public func ConcurrentIndexDeletesHaveExactlyOneSuccess() {
+    public async func ConcurrentIndexDeletesHaveExactlyOneSuccess() {
         let service = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2))
         using let server = HyperplaneServer(service)
         for attempt in 0 ... 32 {
@@ -202,9 +216,9 @@ public class ServerDeadlineTests {
                 Assert.True(start.SignalAndWait(TimeSpan.FromSeconds(5)))
                 return server.Handle(ServerRequest("DELETE", "/indexes/$handle").With("Host", "127.0.0.1"))
             }
-            let first = Task.Run(remove)
-            let second = Task.Run(remove)
-            let results = Task.WhenAll(first, second).GetAwaiter().GetResult()
+            let first = TestWorker.Run(remove)
+            let second = TestWorker.Run(remove)
+            let results = await Task.WhenAll(first, second)
             Assert.True(
                 (results[0].Status == 200 && results[1].Status == 404) ||
                     (results[0].Status == 404 && results[1].Status == 200)
@@ -214,7 +228,39 @@ public class ServerDeadlineTests {
             } else {
                 results[1]
             }
+
             Assert.Equal("index_handle", Js.Str(Js.Parse(missing.Body)!!["error"]!!["code"]))
+        }
+    }
+
+    @Fact
+    public async func HttpTransportMakesProgressWithOnePoolWorker() {
+        let start = ProcessStartInfo("dotnet")
+        start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "Hyperplane.ServerConcurrency.dll"))
+        start.UseShellExecute = false
+        start.RedirectStandardOutput = true
+        start.RedirectStandardError = true
+        for name in[]string{
+            "DOTNET_ThreadPool_ForceMinWorkerThreads",
+            "DOTNET_ThreadPool_ForceMaxWorkerThreads",
+            "COMPlus_ThreadPool_ForceMinWorkerThreads",
+            "COMPlus_ThreadPool_ForceMaxWorkerThreads"
+        } {
+            start.Environment.Remove(name)
+        }
+        using let process = Process.Start(start)!!
+        try {
+            let output = process.StandardOutput.ReadToEndAsync()
+            let errors = process.StandardError.ReadToEndAsync()
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20))
+            let stdout = await output
+            let stderr = await errors
+            Assert.True(process.ExitCode == 0, stdout + stderr)
+            Assert.Contains("one-worker HTTP transport passed", stdout)
+        } finally {
+            if !process.HasExited {
+                process.Kill(true)
+            }
         }
     }
 

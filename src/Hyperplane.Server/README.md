@@ -60,6 +60,9 @@ the service's registry lock. Family writes serialize with each other, but weight
 rebinding do not block registry readers; only their final manifest/registry publication is atomic under the lock.
 In-flight answers/streams retain their captured family generation. A slow reader serializes only reader calls.
 Corrupt calibration files and bad family manifests are skipped and preserved, so healthy state can start.
+Listener accepts and body/output I/O are awaited asynchronously; idle connections and incomplete bodies do
+not occupy pool workers needed by HTTP completions or deadline timers. Cooperative scoring/training remains
+synchronous CPU work.
 
 Unexpected exceptions are logged to stderr with type, message and stack, without logging request bodies.
 Failures before the response starts return a typed `500 / internal_error`. Started streams emit a best-effort
@@ -77,6 +80,8 @@ logged as an unexpected exception.
 Set `--request-timeout-ms 30000` to bound HTTP requests to 30 seconds; the default `0` preserves unlimited
 request duration. Embedded HTTP hosts can pass `defaultRequestTimeout: TimeSpan.FromSeconds(30)` to the
 constructor and inspect `DefaultRequestTimeout` (zero or `Timeout.InfiniteTimeSpan` disables it).
+Embedded hosts can optionally supply `timeProvider` (default `TimeProvider.System`) to control deadline
+timers, including deterministic phase-driven tests without racing HTTP startup against a wall clock.
 The timeout starts in the HTTP handler and covers body reads, cooperative embedding/training, writer-lock
 waits, and stream enumeration/output. Before output starts it returns `504 / deadline_exceeded`; started
 streams attempt a terminal `deadline_exceeded` error record and abort. Error-record writes are best effort

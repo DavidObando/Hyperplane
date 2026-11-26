@@ -19,6 +19,7 @@
     <ProjectReference Include="..\..\src\Hyperplane\Hyperplane.gsproj" />
     <ProjectReference Include="..\..\src\Hyperplane.Server\Hyperplane.Server.gsproj" />
     <ProjectReference Include="..\..\src\Hyperplane.Cider\Hyperplane.Cider.gsproj" />
+    <ProjectReference Include="..\Hyperplane.ServerConcurrency\Hyperplane.ServerConcurrency.csproj" />
   </ItemGroup>
 
   <ItemGroup>
