@@ -1,6 +1,7 @@
 package Hyperplane
 
 import System
+import System.Threading
 import System.Collections.Generic
 
 public data class NearestResult(Label string, Margin float64, LabelIndex int32)
@@ -26,7 +27,8 @@ public data class CounterfactualResult(SameOptionSet bool, Added []string, Remov
 public shared class SpaceOps {
     // Label of the best-scoring reference, and the margin between the best and second-best per-label maxima.
     // `labels` are the distinct reference labels in sorted order; `referenceLabel[i]` indexes into them.
-    public func Nearest(scores []float64, referenceLabel []int32, labels []string) NearestResult {
+    public func Nearest(scores []float64, referenceLabel []int32, labels []string, cancellationToken CancellationToken = default(CancellationToken)) NearestResult {
+        using let operation = OperationScope.Enter(cancellationToken)
         if labels.Length < 2 {
             throw ContractError("nearest_labels", "Need at least two reference outcomes")
         }
@@ -35,6 +37,7 @@ public shared class SpaceOps {
             best[i] = Double.NegativeInfinity
         }
         for r in 0 ... scores.Length {
+            OperationScope.Check()
             let l = referenceLabel[r]
             if scores[r] > best[l] {
                 best[l] = scores[r]
@@ -60,17 +63,20 @@ public shared class SpaceOps {
     }
 
     // Each row's squared distance to the centroid of the other rows.
-    public func LeaveOneOutDistances(values [][]float32) []float64 {
+    public func LeaveOneOutDistances(values [][]float32, cancellationToken CancellationToken = default(CancellationToken)) []float64 {
+        using let operation = OperationScope.Enter(cancellationToken)
         let n = values.Length
         let d = values[0].Length
         let sum = [d]float64
         for row in values {
+            OperationScope.Check()
             for j in 0 ... d {
                 sum[j] += float64(row[j])
             }
         }
         let out = [n]float64
         for i in 0 ... n {
+            OperationScope.Check()
             var acc = 0.0
             for j in 0 ... d {
                 let c = (sum[j] - float64(values[i][j])) / float64(n - 1)
@@ -83,12 +89,14 @@ public shared class SpaceOps {
     }
 
     // Each row's squared distance to its k-th nearest other row; larger means more isolated.
-    public func KnnOutlierScores(values [][]float32, k int32 = 5) []float64 {
+    public func KnnOutlierScores(values [][]float32, k int32 = 5, cancellationToken CancellationToken = default(CancellationToken)) []float64 {
+        using let operation = OperationScope.Enter(cancellationToken)
         let n = values.Length
         if k < 1 || k >= n {
             throw ContractError("set_input", "Provide finite vectors and 1 <= k < row count")
         }
         for row in values {
+            OperationScope.Check()
             if !VectorMath.IsFinite(row) {
                 throw ContractError("set_input", "Provide finite vectors and 1 <= k < row count")
             }
@@ -96,6 +104,7 @@ public shared class SpaceOps {
         let out = [n]float64
         let distances = [n - 1]float64
         for i in 0 ... n {
+            OperationScope.Check()
             var c = 0
             for j in 0 ... n {
                 if i != j {
@@ -116,7 +125,8 @@ public shared class SpaceOps {
 
     // Candidate-vs-members k-NN density test (k = min(10, members − 1)); member iff the candidate's k-th cosine
     // distance is within the 95th percentile of the members' own k-th distances.
-    public func Membership(candidate []float32, members [][]float32) MembershipResult {
+    public func Membership(candidate []float32, members [][]float32, cancellationToken CancellationToken = default(CancellationToken)) MembershipResult {
+        using let operation = OperationScope.Enter(cancellationToken)
         let k = Math.Min(10, members.Length - 1)
         if k < 1 {
             throw ContractError("set_input", "Membership needs at least two members")
@@ -127,8 +137,10 @@ public shared class SpaceOps {
         let reference = [n]float64
         let row = [n - 1]float64
         for i in 0 ... n {
+            OperationScope.Check()
             var idx = 0
             for j in 0 ... n {
+                OperationScope.Check()
                 if i != j {
                     row[idx] = Math.Max(0.0, 1.0 - VectorMath.Dot(m[i], m[j]))
                     idx += 1
@@ -148,34 +160,56 @@ public shared class SpaceOps {
     }
 
     // Permutation-calibrated RBF MMD test between two populations. The p-value is not P(shifted).
-    public func PopulationShift(a [][]float32, b [][]float32, bandwidth float64 = 1.0, permutations int32 = 199, seed int64 = 42, alpha float64 = 0.05) ShiftResult {
+    public func PopulationShift(a [][]float32, b [][]float32, bandwidth float64 = 1.0, permutations int32 = 199, seed int64 = 42, alpha float64 = 0.05, cancellationToken CancellationToken = default(CancellationToken)) ShiftResult {
+        using let operation = OperationScope.Enter(cancellationToken)
         if a.Length < 2 || b.Length < 2 || permutations < 19 {
             throw ArgumentException("Need two nonempty populations and at least 19 permutations")
         }
-        if !(bandwidth > 0) {
-            throw ArgumentException("Bandwidth must be positive")
+        if !Double.IsFinite(bandwidth) || bandwidth <= 0 {
+            throw ArgumentException("Bandwidth must be positive and finite")
         }
-        let n = a.Length + b.Length
+        if !Double.IsFinite(alpha) || alpha <= 0 || alpha >= 1 {
+            throw ArgumentException("Alpha must be finite and in (0,1)")
+        }
+        let total = int64(a.Length) + int64(b.Length)
+        if total > 1024 {
+            throw ContractError(
+                "space_rows",
+                "PopulationShift supports at most 512 rows per population (1024 combined)",
+                413
+            )
+        }
+        let cells = total * total
+        if cells > int64(Array.MaxLength) {
+            throw ContractError("space_rows", "PopulationShift kernel exceeds the array limit", 413)
+        }
+        if a.Length > 512 || b.Length > 512 {
+            throw ContractError("space_rows", "PopulationShift supports at most 512 rows per population", 413)
+        }
+        let n = int32(total)
         let all = [n][]float32
         Array.Copy(a, 0, all, 0, a.Length)
         Array.Copy(b, 0, all, a.Length, b.Length)
         let norms = [n]float64
         for i in 0 ... n {
+            OperationScope.Check()
             norms[i] = VectorMath.Dot(all[i], all[i])
         }
-        let kernel = [n * n]float64
-        let scale = 2.0 * bandwidth * bandwidth
+        let kernel = [int32(cells)]float64
         for i in 0 ... n {
+            OperationScope.Check()
             kernel[i * n + i] = 1.0
             for j in i + 1 ... n {
                 let dist = Math.Max(norms[i] + norms[j] - 2.0 * VectorMath.Dot(all[i], all[j]), 0.0)
-                let v = Math.Exp(-dist / scale)
+                let scaled = Math.Sqrt(dist) / bandwidth
+                let v = Math.Exp(-0.5 * scaled * scaled)
                 kernel[i * n + j] = v
                 kernel[j * n + i] = v
             }
         }
         let weights = [n]float64
         for i in 0 ... n {
+            OperationScope.Check()
             weights[i] = if i < a.Length {
                 1.0 / float64(a.Length)
             } else {
@@ -187,6 +221,7 @@ public shared class SpaceOps {
         var exceed = 0
         let shuffled = [n]float64
         for _ in 0 ... permutations {
+            OperationScope.Check()
             Array.Copy(weights, shuffled, n)
             rng.Shuffle[float64](shuffled)
             if Quadratic(kernel, shuffled, n) >= observed {
@@ -200,6 +235,7 @@ public shared class SpaceOps {
     private func Quadratic(kernel []float64, w []float64, n int32) float64 {
         var total = 0.0
         for i in 0 ... n {
+            OperationScope.Check()
             var acc = 0.0
             let row = i * n
             for j in 0 ... n {
@@ -211,7 +247,8 @@ public shared class SpaceOps {
     }
 
     // Compares Choice logits (options then a final "none" column) across two candidate frames by option identity.
-    public func CompareChoiceLogits(baseOptions []string, baseLogits [][]float64, variantOptions []string, variantLogits [][]float64, atol float64 = 1e-6) CounterfactualResult {
+    public func CompareChoiceLogits(baseOptions []string, baseLogits [][]float64, variantOptions []string, variantLogits [][]float64, atol float64 = 1e-6, cancellationToken CancellationToken = default(CancellationToken)) CounterfactualResult {
+        using let operation = OperationScope.Enter(cancellationToken)
         if !(atol >= 0) || !Double.IsFinite(atol) {
             throw ArgumentException("atol must be finite and nonnegative")
         }
@@ -236,6 +273,7 @@ public shared class SpaceOps {
         }
         let rows = List[CounterfactualRow]()
         for r in 0 ... baseLogits.Length {
+            OperationScope.Check()
             let left = baseLogits[r]
             let right = variantLogits[r]
             let leftBest = Prob.ArgMax(left)

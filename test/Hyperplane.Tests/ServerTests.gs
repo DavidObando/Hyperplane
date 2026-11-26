@@ -4,10 +4,133 @@ import Hyperplane
 import Hyperplane.Server
 import System
 import System.IO
+import System.Net.Http
+import System.Text
 import System.Text.Json.Nodes
+import System.Threading.Tasks
+import System.Threading
 import Xunit
 
 public class ServerTests {
+    @Fact
+    public func StoppingTheListenerCancelsAnInFlightEmbedding() {
+        let reader = BlockingEmbedder()
+        let service = DecisionService(HeadBundle.Heuristic(2), reader)
+        service.CommitFamily(ProbeRegressionFamily(service.TextTag))
+        using let server = HyperplaneServer(service)
+        let port = server.Start()
+        using let client = HttpClient()
+        client.Timeout = TimeSpan.FromSeconds(5)
+        let body = JsonObject()
+        body["model"] = service.Profile.Id
+        body["state"] = "block"
+        body["questions"] = Js.Parse("{\"q\":{\"type\":\"score\",\"family\":\"probe\"}}")
+        let response = client.PostAsync("http://127.0.0.1:$port/api/alpha/decisions", StringContent(Js.Write(body), Encoding.UTF8, "application/json"))
+        try {
+            Assert.True(reader.Started.Wait(TimeSpan.FromSeconds(3)))
+            server.Stop()
+            Assert.True(reader.Completed.Wait(TimeSpan.FromSeconds(3)))
+            Assert.Equal(0L, service.EmbedCount)
+        } finally {
+            reader.Resume.Set()
+            try { response.GetAwaiter().GetResult().Dispose() }
+            catch (e HttpRequestException) { }
+            catch (e OperationCanceledException) { }
+        }
+    }
+
+    @Fact
+    public func StreamFailuresSignalFailureAndLogUnexpectedExceptions() {
+        let service = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2))
+        let family = ProbeRegressionFamily(service.TextTag)
+        family.FailAfter = 1
+        service.CommitFamily(family)
+        let handle = service.RegisterIndex(Js.Parse("[[1,0],[0,1]]"), Js.Parse("[\"a\",\"b\"]"))
+        using let server = HyperplaneServer(service)
+        let port = server.Start()
+        using let client = HttpClient()
+        client.Timeout = TimeSpan.FromSeconds(10)
+        using let request = HttpRequestMessage(HttpMethod.Post, "http://127.0.0.1:$port/index-apply/$handle")
+        request.Content = StringContent(
+            "{\"type\":\"index_apply\",\"family\":\"probe\",\"batch_size\":1,\"private\":\"do-not-log-this\"}",
+            Encoding.UTF8,
+            "application/json"
+        )
+        let previous = Console.Error
+        let log = StringWriter()
+        Console.SetError(log)
+        try {
+            family.FailAfter = 0
+            using let earlyRequest = HttpRequestMessage(HttpMethod.Post, "http://127.0.0.1:$port/index-apply/$handle")
+            earlyRequest.Content = StringContent("{\"type\":\"index_apply\",\"family\":\"probe\",\"batch_size\":1}", Encoding.UTF8, "application/json")
+            using let earlyResponse = client.Send(earlyRequest)
+            Assert.Equal(500, int32(earlyResponse.StatusCode))
+            let earlyBody = earlyResponse.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+            Assert.Equal("internal_error", Js.Str(Js.Parse(earlyBody)!!["error"]!!["code"]))
+            family.Calls = 0
+            family.FailAfter = 1
+            using let response = client.Send(request, HttpCompletionOption.ResponseHeadersRead)
+            Assert.Equal(200, int32(response.StatusCode))
+            var broken = false
+            var body = ""
+            try {
+                body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+            } catch (e HttpRequestException) {
+                broken = true
+            } catch (e IOException) {
+                broken = true
+            }
+            if !broken {
+                let lines = body.Trim().Split('\n')
+                Assert.Equal(2, lines.Length)
+                Assert.Equal("internal_error", Js.Str(Js.Parse(lines[1])!!["error"]!!["code"]))
+            }
+            Assert.Contains("InvalidOperationException: probe scoring failure", log.ToString())
+            Assert.Contains("ProbeRegressionFamily.Answers", log.ToString())
+            Assert.DoesNotContain("do-not-log-this", log.ToString())
+        } finally {
+            Console.SetError(previous)
+        }
+    }
+
+    @Fact
+    public func TrainingDoesNotBlockOtherServerOperations() {
+        let embedder = BlockingEmbedder()
+        let service = DecisionService(HeadBundle.Heuristic(2), embedder)
+        let server = HyperplaneServer(service)
+        let body = JsonObject()
+        body["objective"] = "regress"
+        body["target"] = "value"
+        body["inputs"] = Js.Parse("[\"log_words\"]")
+        body["alphas"] = Js.Parse("[1]")
+        body["cv"] = Js.Parse("{\"folds\":2,\"repeats\":1}")
+        let examples = JsonArray()
+        for i in 0 ... 30 {
+            let item = JsonObject()
+            item["state"] = if i == 0 {
+                "block"
+            } else {
+                "training row $i"
+            }
+            item["value"] = i
+            Js.Add(examples, item)
+        }
+        body["examples"] = examples
+        let training = Task.Run(() -> server.Handle(Local("PUT", "/families/nonblocking", Js.Write(body))))
+        try {
+            Assert.True(embedder.Started.Wait(TimeSpan.FromSeconds(5)))
+            let index = Task.Run(
+                () -> server.Handle(Local("POST", "/indexes", "{\"vectors\":[[1,0]],\"ids\":[\"a\"]}"))
+            )
+            Assert.True(index.Wait(TimeSpan.FromSeconds(2)), "Training held the server work lock")
+            Assert.Equal(200, index.Result.Status)
+        } finally {
+            embedder.Resume.Set()
+            training.GetAwaiter().GetResult()
+        }
+        Assert.Equal(200, training.Result.Status)
+    }
+
     private func Server() HyperplaneServer -> HyperplaneServer(DecisionService(HeadBundle.Heuristic(16), DeterministicEmbedder(16)))
 
     private func Local(method string, path string, body string = "") ServerRequest -> ServerRequest(method, path, body).With("Host", "127.0.0.1:8000")

@@ -4,8 +4,9 @@ import Hyperplane
 import System
 import System.Collections.Generic
 import System.IO
-import System.Threading
 import System.Text.Json.Nodes
+import System.Threading
+import System.Threading.Tasks
 import Xunit
 
 // Embeds texts from a fixed table (the fixture's), so decisions over text match the reference exactly.
@@ -33,6 +34,163 @@ public class TableEmbedder : IEmbedder {
 }
 
 public class DecisionTests {
+    @Fact
+    public func QuestionEmbeddingDoesNotHoldTheRegistryGate() {
+        let embedder = BlockingEmbedder()
+        let service = DecisionService(HeadBundle.Heuristic(2), embedder)
+        let request = Js.Parse(
+            "{\"state\":[1,0],\"questions\":{\"q\":{\"instructions\":\"block\",\"options\":[[1,0],[0,1]]}}}"
+        )
+        let deciding = Task.Run(() -> service.Decide(request))
+        try {
+            Assert.True(embedder.Started.Wait(TimeSpan.FromSeconds(5)))
+            let calibration = Task.Run(() -> service.SetCalibration("parallel", "Choice", 2.0))
+            Assert.True(calibration.Wait(TimeSpan.FromSeconds(2)), "Embedding held the registry gate")
+        } finally {
+            embedder.Resume.Set()
+            deciding.GetAwaiter().GetResult()
+        }
+        Assert.Equal(2.0, service.Calibration("parallel")!!)
+    }
+
+    @Fact
+    public func InFlightScoringUsesItsFamilySnapshotWithoutHoldingTheGate() {
+        let service = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2))
+        let family = ProbeRegressionFamily(service.TextTag)
+        family.Resume.Reset()
+        service.CommitFamily(family)
+        let request = Js.Parse("{\"state\":[1,0],\"questions\":{\"q\":{\"type\":\"Score\",\"family\":\"probe\"}}}")
+        let deciding = Task.Run(() -> service.Decide(request))
+        try {
+            Assert.True(family.Started.Wait(TimeSpan.FromSeconds(5)))
+            let deleting = Task.Run(() -> service.DeleteFamily("probe"))
+            Assert.True(deleting.Wait(TimeSpan.FromSeconds(2)), "Scoring held the registry gate")
+        } finally {
+            family.Resume.Set()
+            deciding.GetAwaiter().GetResult()
+        }
+        Assert.Null(service.Family("probe"))
+        Assert.Equal(1.0, Js.Num(deciding.Result["answers"]!!["q"]!!["score"])!!)
+    }
+
+    @Fact
+    public func ExpensiveOperationsRejectLargeIndexStatesBeforeScoring() {
+        let service = Service(Fixture.Load("decisions.json"))
+        let rows = [513][]float32
+        let ids = JsonArray()
+        for i in 0 ... rows.Length {
+            rows[i] = []float32{1, 0, 0, 0, 0, 0, 0, 0}
+            Js.Add(ids, "$i")
+        }
+        let handle = service.RegisterIndex(Js.FromMatrix(rows), ids)
+        let state = JsonObject()
+        state["index_ref"] = handle
+        let request = JsonObject()
+        request["state"] = state
+        let named = JsonObject()
+        request["questions"] = named
+        for kind in[]string{"PopulationShift", "SetMembership"} {
+            let q = JsonObject()
+            q["type"] = kind
+            q["batch_b"] = Js.FromMatrix(rows[.. 2])
+            named["q"] = q
+            let error = Assert.Throws[ContractError](() -> service.Decide(request))
+            Assert.Equal(413, error.Status)
+            Assert.Equal("space_rows", error.Code)
+        }
+        let family = ProbeRegressionFamily(service.TextTag)
+        service.CommitFamily(family)
+        named["q"] = Js.Parse("{\"type\":\"Score\",\"family\":\"probe\"}")
+        let error = Assert.Throws[ContractError](() -> service.Decide(request))
+        Assert.Equal(413, error.Status)
+        Assert.Equal("stream_required", error.Code)
+        Assert.Equal(0, family.Calls)
+    }
+
+    @Fact
+    public func PopulationShiftRejectsOversizeKernelAndNonfiniteBandwidth() {
+        let huge = [50000][]float32
+        let small = [][]float32{[]float32{1, 0}, []float32{0, 1}}
+        let error = Assert.Throws[ContractError](() -> SpaceOps.PopulationShift(huge, small))
+        Assert.Equal("space_rows", error.Code)
+        Assert.Equal(413, error.Status)
+        Assert.Throws[ArgumentException](() -> SpaceOps.PopulationShift(small, small, Double.PositiveInfinity))
+        Assert.Throws[ArgumentException](() -> SpaceOps.PopulationShift(small, small, 1.0, 19, 42, Double.NaN))
+        let service = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2))
+        let request = Js.Parse(
+            "{\"state\":[[1,0],[0,1]],\"questions\":{\"q\":{\"type\":\"PopulationShift\",\"batch_b\":[[1,0],[0,1]],\"bandwidth\":1e400}}}"
+        )
+        Assert.Equal("population_input", Assert.Throws[ContractError](() -> service.Decide(request)).Code)
+    }
+
+    @Fact
+    public func InlinePreparationIsBoundedWithoutEvictingRegisteredQuestions() {
+        let service = Service(Fixture.Load("decisions.json"))
+        let q = Js.Parse(
+            "{\"instructions_vec\":[1,0,0,0,0,0,0,0],\"options\":[{\"label\":\"a\",\"vector\":[1,0,0,0,0,0,0,0]},{\"label\":\"b\",\"vector\":[0,1,0,0,0,0,0,0]}]}"
+        )!!.AsObject()
+        let handle = service.RegisterQuestion(q)
+        let request = JsonObject()
+        request["state"] = Js.Parse("[1,0,0,0,0,0,0,0]")
+        let named = JsonObject()
+        named["q"] = q
+        request["questions"] = named
+        for i in 0 ... 1030 {
+            q["options"]!![0]!!["label"] = "label-$i"
+            service.Decide(request)
+        }
+        Assert.True(service.PreparedCount <= 1024)
+        Assert.True(service.PrewarmCount > 1024)
+        let count = service.PrewarmCount
+        let reference = JsonObject()
+        reference["question_ref"] = handle
+        named["q"] = reference
+        let answer = service.Decide(request)["answers"]!!["q"]!!
+        Assert.NotNull(answer["probabilities"]!!["a"])
+        Assert.Equal(count, service.PrewarmCount)
+        Assert.NotNull(service.Question(handle))
+    }
+
+    @Fact
+    public func NonfiniteStoredCalibrationsArePreservedAndIgnored() {
+        let home = Fixture.TempDir()
+        let registry = Path.Combine(home, "registry")
+        Directory.CreateDirectory(registry)
+        let bad = "{\"valid/Choice\":2,\"invalid/Choice\":1e400}"
+        File.WriteAllText(Path.Combine(registry, "calibrations.json"), bad)
+        let service = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2), home)
+        Assert.Null(service.Calibration("valid"))
+        Assert.Null(service.Calibration("invalid"))
+        let preserved = Directory.GetFiles(registry, "*.invalid")
+        Assert.Single(preserved)
+        Assert.Equal(bad, File.ReadAllText(preserved[0]))
+    }
+
+    @Fact
+    public func CalibrationsRecoverCorruptStartupAndReplaceAtomically() {
+        let home = Fixture.TempDir()
+        let registry = Path.Combine(home, "registry")
+        Directory.CreateDirectory(registry)
+        let path = Path.Combine(registry, "calibrations.json")
+        File.WriteAllText(path, "{\"broken\":")
+        let service = Service(Fixture.Load("decisions.json"), home)
+        Assert.Null(service.Calibration("broken"))
+        let invalid = Directory.GetFiles(registry, "*.invalid")
+        Assert.Single(invalid)
+        Assert.Equal("{\"broken\":", File.ReadAllText(invalid[0]))
+        service.SetCalibration("replacement", "Choice", 2.5)
+        let reopened = Service(Fixture.Load("decisions.json"), home)
+        Assert.Equal(2.5, reopened.Calibration("replacement")!!)
+        Assert.Empty(Directory.GetFiles(registry, "*.pending"))
+        // A failed replacement leaves the previous generation untouched.
+        File.Move(path, path + ".saved")
+        Directory.CreateDirectory(path)
+        Assert.ThrowsAny[IOException](() -> service.SetCalibration("replacement", "Choice", 3.5))
+        Assert.Equal(2.5, service.Calibration("replacement")!!)
+        Assert.Equal(2.5, Js.Num(Js.Parse(File.ReadAllText(path + ".saved"))!!["replacement/Choice"])!!)
+        Assert.Empty(Directory.GetFiles(registry, "*.pending"))
+    }
+
     private func Service(f JsonObject, home string? = nil) DecisionService {
         let head = CosineAbstentionHead.FromTensors(SafeTensors.Read(Fixture.Path("tiny_head.safetensors")))
         let bundle = HeadBundle(nil, head, Js.Num(f["generic_temperature"])!!, head.Temperature, head.NoneIntercept, false)

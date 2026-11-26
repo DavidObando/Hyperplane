@@ -8,6 +8,150 @@ import System.Text.Json.Nodes
 import Xunit
 
 public class OutcomeTests {
+    @Fact
+    public func ExactMatchingHonorsFiltersAcrossDuplicateFingerprints() {
+        let store = InMemoryOutcomeStore(Tag(2))
+        store.Add("dev", "a", []float32{1, 0}, 1, Js.Parse("{\"env\":\"dev\"}")!!.AsObject())
+        store.Add("prod", "a", []float32{1, 0}, 2, Js.Parse("{\"env\":\"prod\"}")!!.AsObject())
+        store.Add("far", "a", []float32{0, 1}, 3, Js.Parse("{\"env\":\"prod\"}")!!.AsObject())
+        let result = store.Search([][]float32{[]float32{1, 0}}, []string{"a"}, 2, Js.Parse("{\"env\":\"prod\"}")!!.AsObject(), true)
+        Assert.Single(result["a"][0])
+        Assert.Equal("prod", result["a"][0][0].Id)
+    }
+
+    @Fact
+    public func OutcomeHeadMatchesVennDigestPredictionsAndLossesAndLoadsLegacyAssets() {
+        let f = Fixture.Load("outcome_head.json")
+        let left = Fixture.Mat64(f["left"])
+        let right = Fixture.Mat64(f["right"])
+        let head = BilinearHead(left[0].Length, right[0].Length, left.Length)
+        for i in 0 ... left.Length {
+            Array.Copy(left[i], 0, head.Left, i * left[i].Length, left[i].Length)
+            Array.Copy(right[i], 0, head.Right, i * right[i].Length, right[i].Length)
+        }
+        head.Bias[0] = Js.Num(f["bias"])!!
+        Assert.Equal(Js.Str(f["digest"]), head.Digest())
+        let states = Fixture.Mat(f["states"])
+        let options = Fixture.Mat(f["options"])
+        let expected = Fixture.Mat64(f["logits"])
+        let actual = head.Predict(states, options)
+        let labels = [states.Length]int32
+        let rows = [states.Length]int32
+        for i in 0 ... states.Length {
+            Fixture.Close(expected[i], actual[i], 1e-12)
+            labels[i] = Js.Int(f["labels"]!![i])!!
+            rows[i] = i
+        }
+        Assert.Equal(Js.Num(f["loss_u"])!!, OutcomeHeads.MeanLoss(head, states, labels, options, nil, rows), 12)
+        Assert.Equal(Js.Num(f["loss_w"])!!, OutcomeHeads.MeanLoss(head, states, labels, options, Fixture.Vec64(f["weights"]), rows), 12)
+        let family = OutcomeHeadFamily(head, []string{"a","b","c","d"}, options, Tag(states[0].Length), "bc", "maximize", JsonObject(), JsonObject())
+        let directory = Fixture.TempDir()
+        family.Save(directory)
+        Assert.Equal(family.Sha256, OutcomeHeadFamily.Load(directory).Sha256)
+        let path = Path.Combine(directory, "family.json")
+        let manifest = Js.Parse(File.ReadAllText(path))!!.AsObject()
+        manifest.Remove("digest_algorithm")
+        manifest["sha256"] = Js.Clone(f["legacy_digest"])
+        File.WriteAllText(path, Js.Write(manifest))
+        Assert.Equal(family.Sha256, OutcomeHeadFamily.Load(directory).Sha256)
+        manifest["digest_algorithm"] = "venn-state-dict-f32-v1"
+        File.WriteAllText(path, Js.Write(manifest))
+        Assert.Throws[InvalidDataException](() -> OutcomeHeadFamily.Load(directory))
+        manifest.Remove("digest_algorithm")
+        manifest["sha256"] = String('0', 64)
+        File.WriteAllText(path, Js.Write(manifest))
+        Assert.Throws[InvalidDataException](() -> OutcomeHeadFamily.Load(directory))
+    }
+
+    @Fact
+    public func OutcomeTrainingRejectsNonfiniteDataAndReportsNumericalFailureClearly() {
+        let states = [][]float32{[]float32{1,0}, []float32{0,1}, []float32{1,1}}
+        let options = [][]float32{[]float32{1,0}, []float32{0,1}}
+        let records = OutcomeRecords(states, []int32{0,1,0}, []float64{1,2,3}, []int32{0,1,2})
+        let labels = []int32{0,1,0}
+        states[0][0] = Single.NaN
+        Assert.Equal("outcome_request", Assert.Throws[ContractError](() -> OutcomeHeads.Fit(records, labels, options)).Code)
+        states[0][0] = 1
+        Assert.Equal("outcome_request", Assert.Throws[ContractError](
+            () -> OutcomeHeads.Fit(records, labels, options, []float64{1,Double.PositiveInfinity,1})).Code)
+        let initial = BilinearHead(2, 2, 2)
+        Array.Fill(initial.Left, Double.MaxValue)
+        Array.Fill(initial.Right, Double.MaxValue)
+        let error = Assert.Throws[ContractError](() -> OutcomeHeads.Fit(records, labels, options, warmStart: initial))
+        Assert.Equal("outcome_training", error.Code)
+    }
+
+    @Fact
+    public func NonfiniteOutcomePriorsAndFiltersAreRejected() {
+        let (store, tag) = Seeded()
+        let service = OutcomeService(1)
+        let handle = service.RegisterStore(store)
+        let qs = Question(handle, 2)
+        qs["pick"]!!["unsupported_value"] = Js.Parse("1e400")
+        Assert.Equal(
+            "outcome_request",
+            Assert.Throws[ContractError](() -> service.DecideBatch(State(tag, []float32{1, 0}), qs)).Code
+        )
+        qs["pick"]!!.AsObject().Remove("unsupported_value")
+        qs["pick"]!!["filters"] = Js.Parse("{\"value\":1e400}")
+        Assert.Equal(
+            "outcome_request",
+            Assert.Throws[ContractError](() -> service.DecideBatch(State(tag, []float32{1, 0}), qs)).Code
+        )
+    }
+
+    @Fact
+    public func FileStoreRepairsTornAppendsAndCanAppendAgain() {
+        for mode in[]string{"extra-vectors", "partial-case", "short-vectors", "vectors-only"} {
+            let dir = Fixture.TempDir()
+            let store = FileOutcomeStore.Open(dir, Tag(2))
+            store.Add("first", "a", []float32{1, 0}, 2.0)
+            store.Add("second", "a", []float32{0, 1}, 4.0)
+            let vectorsPath = Path.Combine(dir, "vectors.f32")
+            let casesPath = Path.Combine(dir, "cases.jsonl")
+            if mode == "extra-vectors" || mode == "partial-case" {
+                let bytes = File.ReadAllBytes(vectorsPath)
+                let extra = [bytes.Length + 11]byte
+                Array.Copy(bytes, extra, bytes.Length)
+                File.WriteAllBytes(vectorsPath, extra)
+            }
+            if mode == "partial-case" {
+                File.AppendAllText(casesPath, "{\"id\":\"torn")
+            } else if mode == "short-vectors" {
+                File.WriteAllBytes(vectorsPath, File.ReadAllBytes(vectorsPath)[.. 11])
+            } else if mode == "vectors-only" {
+                File.Delete(casesPath)
+            }
+            let expected = if mode == "vectors-only" {
+                0
+            } else if mode == "short-vectors" {
+                1
+            } else {
+                2
+            }
+            let reopened = FileOutcomeStore.Open(dir)
+            Assert.Equal(expected, reopened.Count)
+            Assert.Equal(int64(expected * 8), FileInfo(vectorsPath).Length)
+            Assert.Equal(expected, File.ReadAllLines(casesPath).Length)
+            reopened.Add("next", "b", []float32{1, 1}, 9.0)
+            let again = FileOutcomeStore.Open(dir)
+            Assert.Equal(expected + 1, again.Count)
+            let found = again.Search([][]float32{[]float32{1, 1}}, []string{"b"}, 1, nil, false)
+            Assert.Equal("next", found["b"][0][0].Id)
+        }
+    }
+
+    @Fact
+    public func FileStoreDoesNotPublishFailedDiskAppendToMemory() {
+        let dir = Fixture.TempDir()
+        let store = FileOutcomeStore.Open(dir, Tag(2))
+        store.Add("first", "a", []float32{1, 0}, 2.0)
+        using let held = FileStream(Path.Combine(dir, "cases.jsonl"), FileMode.Open, FileAccess.Read, FileShare.None)
+        Assert.ThrowsAny[IOException](() -> store.Add("failed", "b", []float32{0, 1}, 4.0))
+        Assert.Equal(1, store.Count)
+        Assert.Equal(8L, FileInfo(Path.Combine(dir, "vectors.f32")).Length)
+    }
+
     private func Tag(dims int32) VectorTag -> VectorTag("experimental:test", "0123456789abcdef0123456789abcdef01234567", "unit", dims)
 
     private func State(tag VectorTag, v []float32) JsonArray {

@@ -93,6 +93,90 @@ def venn1(directory):
     })
 
 
+def outcome_head():
+    """Fixed Venn forward/loss/gradient weights, including PyTorch's state-dict digest order."""
+    import hashlib
+    from torch.nn import functional as F
+    from venn.heads.outcome import BilinearHead, digest
+
+    rng = np.random.default_rng(505)
+    states = unit(rng.standard_normal((240, 12))).astype(np.float32)
+    options = unit(rng.standard_normal((4, 12))).astype(np.float32)
+    scores = states @ options.T
+    chosen = np.array([int(np.argmax(scores[i])) if i % 4 != 0 else int(rng.integers(0, 4))
+                       for i in range(240)], dtype=np.int64)
+    # Preserve the independent reference's RNG sequence before drawing fixed model weights.
+    for i in range(240):
+        rng.standard_normal()
+    left = rng.standard_normal((4, 12)) * 0.1
+    right = rng.standard_normal((4, 12)) * 0.1
+    bias = float(rng.standard_normal() * 0.05)
+    model = BilinearHead(12, 12, 4).double()
+    with torch.no_grad():
+        model.left.weight.copy_(torch.tensor(left))
+        model.right.weight.copy_(torch.tensor(right))
+        model.bias.fill_(bias)
+    x = torch.tensor(states[:20], dtype=torch.float64)
+    a = torch.tensor(options, dtype=torch.float64)
+    y = torch.tensor(chosen[:20])
+    weights = torch.linspace(0.5, 2.0, 20, dtype=torch.float64)
+    result = {"states": states[:20].tolist(), "options": options.tolist(), "labels": chosen[:20].tolist(),
+              "left": left.tolist(), "right": right.tolist(), "bias": bias, "weights": weights.tolist(),
+              "logits": model(x, a).detach().tolist()}
+    for name, weighted in (("u", False), ("w", True)):
+        model.zero_grad()
+        losses = F.cross_entropy(model(x, a), y, reduction="none")
+        loss = (losses * weights).sum() / weights.sum() if weighted else losses.mean()
+        loss.backward()
+        result["loss_" + name] = float(loss.detach())
+        result["grad_" + name] = {"left": model.left.weight.grad.tolist(),
+                                  "right": model.right.weight.grad.tolist(), "bias": [float(model.bias.grad)]}
+    result["digest"] = digest(model.float())
+    result["legacy_digest"] = hashlib.sha256(
+        left.astype(np.float32).tobytes() + right.astype(np.float32).tobytes()
+        + np.array([bias], dtype=np.float32).tobytes()).hexdigest()
+    dump("outcome_head.json", result)
+
+
+def venn1_decisions(directory):
+    """Real-head native/API golden answers; the corresponding tests are artifact-gated."""
+    from venn.heads.abstention import CosineAbstention
+    from venn.runtime import load_weights
+    from venn.server import DecisionService
+    from venn.index.apply import PreparedQuestion
+
+    config = json.loads((Path(directory) / "config.json").read_text())
+    head = CosineAbstention(config["baseline"]["temperature"], config["baseline"]["none_logit"], 768, 512)
+    head.load_state_dict(load_weights(Path(directory) / "universal.safetensors"))
+    head.eval()
+    rng = np.random.default_rng(101)
+    q = unit(rng.standard_normal(768)).astype(np.float32)
+    options = unit(rng.standard_normal((5, 768))).astype(np.float32)
+    states = unit(rng.standard_normal((6, 768))).astype(np.float32)
+    service = DecisionService.__new__(DecisionService)
+    service.head = service.registration_universal = head
+    service.generic = float(config["choice_temperature"])
+    service.calibrations, service.families, service.questions = {}, {}, {}
+    service.prepared, service.indices = {}, {}
+    service.prewarm_count, service.dimensions, service.device, service.embedder = 0, 768, "cpu", None
+    labels = ["alpha", "beta", "gamma", "delta", "epsilon"]
+    opts = [{"label": label, "vector": vector.tolist()} for label, vector in zip(labels, options)]
+    questions = {}
+    for name, kind, extra in [
+        ("choice", "Choice", {}), ("choice_thr", "Choice", {"threshold": 0.99}),
+        ("score_custom", "Score", {"scores": [-2.0, -0.5, 0.0, 1.5, 4.0]}),
+        ("score_default", "Score", {}), ("noul", "Noul", {}), ("noul_thr", "Noul", {"threshold": 0.25}),
+    ]:
+        questions[name] = {"type": kind, "instructions_vec": q.tolist(), "options": opts, **extra}
+    answers = service.decide({"state": {"vector": states[0].tolist()}, "questions": questions})["answers"]
+    with torch.inference_mode():
+        binary = PreparedQuestion(head, torch.tensor(q), torch.tensor(options[:2])).logits(torch.tensor(states[:1]))
+        api_noul_probability = float((binary[:, :2] / service.generic).softmax(-1)[0, 1])
+    dump("venn1_decisions.json", {"question": q.tolist(), "options": options.tolist(),
+                                  "state": states[0].tolist(), "answers": answers,
+                                  "api_noul_probability": api_noul_probability})
+
+
 def history():
     from venn.history import EventHistory
 
@@ -262,6 +346,9 @@ def regression():
         "wilson": r.wilson(17, 25), "rmse": r.rmse(y, r.predict(coef, intercept, X)),
         "ties_a": ties_a, "ties_b": ties_b, "spearman": r.spearman(ties_a, ties_b),
         "head_offsets": head["offsets"], "head_scale": head["scale"], "extended_checksum": r.extended_checksum(head),
+    })
+
+
 def residual():
     """Tiny FamilyScorer (bilinear and MLP variants) in float64: logits, weighted CE loss and every parameter gradient."""
     from torch.nn import functional as F
@@ -334,8 +421,10 @@ if __name__ == "__main__":
     linear()
     regression()
     residual()
+    outcome_head()
     if os.environ.get("HYPERPLANE_VENN1_DIR"):
         venn1(os.environ["HYPERPLANE_VENN1_DIR"])
+        venn1_decisions(os.environ["HYPERPLANE_VENN1_DIR"])
     else:
         print("HYPERPLANE_VENN1_DIR not set; keeping the existing venn1_head.json", file=sys.stderr)
     print(f"wrote fixtures to {OUT}")

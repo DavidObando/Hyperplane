@@ -6,6 +6,44 @@ import Xunit
 
 public class NumericsTests {
     @Fact
+    public func LbfgsRejectsNonfiniteInitialValuesAndBacktracksInvalidTrials() {
+        for bad in []float64{Double.NaN, Double.PositiveInfinity} {
+            Assert.Equal("optimizer_nonfinite", Assert.Throws[ContractError](
+                () -> Lbfgs().Minimize([]float64{0}, (x, g) -> bad)).Code)
+            Assert.Equal("optimizer_nonfinite", Assert.Throws[ContractError](
+                () -> Lbfgs().Minimize([]float64{0}, (x, g) -> {
+                    g[0] = bad
+                    return 0.0
+                })).Code)
+        }
+        for gradientBad in []bool{false, true} {
+            let x = []float64{0}
+            let result = Lbfgs().Minimize(x, (p, g) -> {
+                if p[0] > 5 {
+                    g[0] = if gradientBad { Double.NaN } else { 1.0 }
+                    return if gradientBad { 1.0 } else { Double.NaN }
+                }
+                g[0] = 2.0 * (p[0] - 10.0)
+                return (p[0] - 10.0) * (p[0] - 10.0)
+            })
+            Assert.True(Double.IsFinite(x[0]) && x[0] > 0 && x[0] <= 5)
+            Assert.True(Double.IsFinite(result.Value))
+        }
+    }
+
+    @Fact
+    public func TemperatureMasksRemainFiniteAndMatchEquivalentTwoClassRows() {
+        let masked = [][]float64{[]float64{2, -1, Double.NegativeInfinity}, []float64{-1, 2, Double.NegativeInfinity},
+            []float64{1, 0, Double.NegativeInfinity}, []float64{0, 1, Double.NegativeInfinity}}
+        let plain = [][]float64{[]float64{2, -1}, []float64{-1, 2}, []float64{1, 0}, []float64{0, 1}}
+        let targets = []int32{0, 1, 1, 0}
+        let actual = TemperatureCalibration.Fit(masked, targets)
+        Assert.True(Double.IsFinite(actual) && actual > 0)
+        Assert.Equal(TemperatureCalibration.Fit(plain, targets), actual, 10)
+        Assert.Throws[ArgumentException](() -> TemperatureCalibration.Fit(masked, []int32{2, 1, 1, 0}))
+    }
+
+    @Fact
     public func GeluSoftmaxAndQuantilesMatchTorch() {
         let f = Fixture.Load("numerics.json")
         let x = Fixture.Vec64(f["x"])

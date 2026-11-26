@@ -1,6 +1,7 @@
 package Hyperplane
 
 import System
+import System.Threading
 import System.Collections.Generic
 import System.Linq
 import System.Text.Json.Nodes
@@ -183,7 +184,8 @@ public shared class DecisionsApi {
     }
 
     // Answers a Decisions API request and returns the response in Decisions format.
-    public func Decide(service DecisionService, request JsonNode?) JsonObject {
+    public func Decide(service DecisionService, request JsonNode?, cancellationToken CancellationToken = default(CancellationToken)) JsonObject {
+        using let operation = OperationScope.Enter(cancellationToken)
         let aliases = Aliases(service)
         guard let body = Js.Obj(request) else {
             throw ContractError("decision_model", "Use ${aliases[0]}", 400)

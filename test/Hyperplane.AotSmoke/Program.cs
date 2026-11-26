@@ -173,6 +173,18 @@ var streamedRows = streamed.Sum(l => Js.Arr(Js.Parse(l)!["rows"])!.Count);
 Line("index_apply.lines", streamed.Length.ToString(CultureInfo.InvariantCulture));
 Line("index_apply.sha256", Hashing.Sha256Hex(string.Concat(streamed)));
 Check("index_apply streams every row", streamedRows == rows.Length);
+using (var cancellation = new CancellationTokenSource())
+{
+    using var chunks = service.StreamIndex(handle,
+        new JsonObject { ["question_ref"] = questionRef, ["batch_size"] = 1 }, cancellation.Token).GetEnumerator();
+    Check("cancelable stream starts", chunks.MoveNext());
+    cancellation.Cancel();
+    var stopped = false;
+    try { chunks.MoveNext(); }
+    catch (OperationCanceledException) { stopped = true; }
+    Check("stream honors cancellation", stopped);
+    Check("stream restores caller context", service.Embed(new[] { "unrelated" }).Length == 1);
+}
 
 // 6. Geometric questions: NearestReference, SetMembership, PopulationShift.
 JsonObject Geometric(JsonNode state, JsonObject q) =>

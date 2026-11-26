@@ -16,6 +16,11 @@ public class FakeCiderBackend : IEmbeddingBackend, IDisposable {
     public var Calls int32 = 0
     public var LastTexts []string = [0]string
     public var Disposed bool = false
+    public var DisposeCount int32 = 0
+    public var RowOverride []?float32 = nil
+    public var LastOptions EmbeddingOptions? = nil
+    public var LastToken CancellationToken
+    public var DuringEmbed Action? = nil
 
     public init(provenance EmbeddingProvenance, table JsonObject? = nil) {
         Provenance = provenance
@@ -26,10 +31,17 @@ public class FakeCiderBackend : IEmbeddingBackend, IDisposable {
     public func Embed(texts []string, options EmbeddingOptions? = nil,
                       cancellationToken CancellationToken = default(CancellationToken)) EmbeddingBatchResult {
         Calls += 1
+        LastToken = cancellationToken
+        if let action = DuringEmbed {
+            action()
+        }
         LastTexts = texts
+        LastOptions = options
         let rows = [texts.Length][]float32
         for i in 0 ... texts.Length {
-            rows[i] = if let t = Table && t.ContainsKey(texts[i]) {
+            rows[i] = if let row = RowOverride {
+                row
+            } else if let t = Table && t.ContainsKey(texts[i]) {
                 Js.Vector(t[texts[i]])!!
             } else {
                 let v = [RowDimensions]float32
@@ -47,11 +59,97 @@ public class FakeCiderBackend : IEmbeddingBackend, IDisposable {
     }
 
     public func Dispose() {
+        DisposeCount += 1
         Disposed = true
     }
 }
 
 public class CiderEmbedderTests {
+    @Fact
+    public func RejectsInvalidRowsAndMapsContextOverflowForSyncAndAsyncReaders() {
+        let backend = FakeCiderBackend(Prov(dims: 2))
+        using let embedder = CiderEmbedder(backend, backend.Provenance)
+        for row in [][]float32{[]float32{0,0}, []float32{Single.NaN,1}, []float32{Single.PositiveInfinity,1}} {
+            backend.RowOverride = row
+            let code = if row[0] == 0 { "zero_vector" } else { "non_finite_vector" }
+            Assert.Equal(code, Assert.Throws[ContractError](() -> embedder.Embed([]string{"bad"})).Code)
+            Assert.Equal(code, Assert.Throws[ContractError](() -> embedder.EmbedAsync([]string{"bad"}).GetAwaiter().GetResult()).Code)
+        }
+        backend.RowOverride = nil
+        backend.DuringEmbed = () -> { throw StateTooLargeException(100, 10, 1, 1, "too large") }
+        Assert.Equal("reader_context", Assert.Throws[ContractError](() -> embedder.Embed([]string{"long"})).Code)
+        Assert.Equal("reader_context", Assert.Throws[ContractError](() -> embedder.EmbedAsync([]string{"long"}).GetAwaiter().GetResult()).Code)
+    }
+
+    @Fact
+    public func VennAssertionsRequireAnHonestPromptDigestAndResolvedProvenance() {
+        let prov = Prov(dims: Venn1.Dimensions)
+        let backend = FakeCiderBackend(prov)
+        Assert.Throws[ArgumentException](() -> CiderEmbedder(backend, prov, true, promptPrefix: "wrong: "))
+        Assert.Throws[ArgumentException](() -> CiderEmbedder(backend, prov, true, promptName: "Retrieval"))
+        Assert.Throws[ArgumentException](() -> CiderEmbedder(backend, Prov(dims: Venn1.Dimensions, hash: ""), true))
+        let auto = EmbeddingProvenance("model", Digest, EmbeddingPooling.Auto, true, 8)
+        Assert.Throws[ArgumentException](() -> CiderEmbedder(backend, auto))
+        using let correct = CiderEmbedder(backend, prov, true, CiderEmbedder.Venn1PromptPrefix, "Classification")
+        Assert.Equal(Venn1.Profile, correct.Profile)
+        Assert.Equal(0, backend.Calls)
+    }
+
+    @Fact
+    public func ConstructorFailureDisposesOnlyTransferredOwnershipExactlyOnce() {
+        for owned in []bool{false, true} {
+            let backend = FakeCiderBackend(Prov(dims: 0))
+            Assert.Throws[ArgumentException](() -> CiderEmbedder(backend, backend.Provenance, ownsBackend: owned))
+            Assert.Equal(if owned { 1 } else { 0 }, backend.DisposeCount)
+        }
+        let backend = FakeCiderBackend(Prov())
+        backend.DuringEmbed = () -> { throw InvalidOperationException("probe failed") }
+        Assert.Throws[InvalidOperationException](() -> CiderEmbedder(backend, ownsBackend: true))
+        Assert.Equal(1, backend.DisposeCount)
+    }
+
+    @Fact
+    public func EmptyBatchesStillCheckDisposalAndCancellationAndProfilesHandleEdgeCases() {
+        let backend = FakeCiderBackend(Prov())
+        let reader = CiderEmbedder(backend, backend.Provenance, ownsBackend: true)
+        using let source = CancellationTokenSource()
+        source.Cancel()
+        Assert.ThrowsAny[OperationCanceledException](() -> reader.Embed([]string{}, source.Token))
+        Assert.ThrowsAny[OperationCanceledException](() -> reader.EmbedAsync([]string{}, source.Token).GetAwaiter().GetResult())
+        reader.Dispose()
+        reader.Dispose()
+        Assert.Equal(1, backend.DisposeCount)
+        Assert.Throws[ObjectDisposedException](() -> reader.Embed([]string{}))
+        Assert.Throws[ObjectDisposedException](() -> reader.EmbedAsync([]string{}).GetAwaiter().GetResult())
+        Assert.Equal("experimental:cider/model/last", CiderEmbedder.DeriveProfile(Prov(modelId: "---...")).Id)
+        Assert.Throws[ArgumentException](() -> CiderEmbedder.DeriveProfile(Prov(dims: 16385)))
+        let options = EmbeddingOptions()
+        options.TruncateToContext = true
+        let valid = FakeCiderBackend(Prov())
+        using let truncated = CiderEmbedder(valid, valid.Provenance, options: options)
+        options.TruncateToContext = false
+        truncated.Embed([]string{"text"})
+        Assert.True(valid.LastOptions!!.TruncateToContext)
+    }
+
+    @Fact
+    public func ForwardsCancellationToSyncAndAsyncBackends() {
+        let backend = FakeCiderBackend(Prov())
+        using let embedder = CiderEmbedder(backend)
+        using let source = CancellationTokenSource()
+        embedder.Embed([]string{"sync"}, source.Token)
+        Assert.Equal(source.Token, backend.LastToken)
+        embedder.EmbedAsync([]string{"async"}, source.Token).GetAwaiter().GetResult()
+        Assert.Equal(source.Token, backend.LastToken)
+        backend.DuringEmbed = () -> source.Cancel()
+        Assert.ThrowsAny[OperationCanceledException](() -> embedder.Embed([]string{"cancel"}, source.Token))
+        let calls = backend.Calls
+        Assert.ThrowsAny[OperationCanceledException](
+            () -> embedder.EmbedAsync([]string{"cancel"}, source.Token).GetAwaiter().GetResult()
+        )
+        Assert.Equal(calls, backend.Calls)
+    }
+
     private const Digest string = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
     private func Prov(dims int32 = 8, modelId string = "/models/Qwen3-Embedding-0.6B-Q8_0.gguf",

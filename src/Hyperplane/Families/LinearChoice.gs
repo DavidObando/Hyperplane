@@ -1,6 +1,7 @@
 package Hyperplane
 
 import System
+import System.Threading
 import System.Collections.Generic
 import System.Diagnostics
 import System.IO
@@ -166,6 +167,7 @@ public class LinearChoiceFamily : IChoiceFamily {
         public func LinearLogits(x [][]float64, w [][]float64, b []float64) [][]float64 {
             let r = [x.Length][]float64
             for i in 0 ... x.Length {
+                OperationScope.Check()
                 r[i] = [w.Length]float64
                 for k in 0 ... w.Length {
                     r[i][k] = VectorMath.Dot64(x[i], w[k]) + b[k]
@@ -175,7 +177,8 @@ public class LinearChoiceFamily : IChoiceFamily {
         }
 
         // (W, b) minimising 0.5‖W‖² + C·Σ wᵢ CE(xᵢW' + b, yᵢ) with an unpenalised intercept (float64, L-BFGS).
-        public func FitMultinomial(x [][]float64, y []int32, classes int32, c float64, weights []?float64 = nil, maxIterations int32 = 500) ([][]float64, []float64) {
+        public func FitMultinomial(x [][]float64, y []int32, classes int32, c float64, weights []?float64 = nil, maxIterations int32 = 500, cancellationToken CancellationToken = default(CancellationToken)) ([][]float64, []float64) {
+            using let operation = OperationScope.Enter(cancellationToken)
             let n = x.Length
             let d = x[0].Length
             let w = weights ?? Ones(n)
@@ -214,6 +217,7 @@ public class LinearChoiceFamily : IChoiceFamily {
             }
             let z = [classes]float64
             for i in 0 ... x.Length {
+                OperationScope.Check()
                 let row = x[i]
                 for k in 0 ... classes {
                     var acc = p[cd + k]
@@ -266,7 +270,8 @@ public class LinearChoiceFamily : IChoiceFamily {
         // Fits a linear choice family (Venn `fit_linear_family` plus the registration checks of `_register_choice`).
         // `vectors` are unit-normalized states; `labels` index `labelNames`/`optionVectors`. `rowWeights` are per-row
         // loss weights over all rows (see FamilyMath.RowWeights); `classWeightReport` is echoed as `class_weight`.
-        public func Fit(name string, tag VectorTag, vectors [][]float64, labels []int32, labelNames []string, optionVectors [][]float32, seed int64 = 0, split FamilySplit? = nil, groups []?string = nil, folds int32 = 5, rowWeights []?float64 = nil, classWeightReport JsonNode? = nil, cs []?float64 = nil) LinearChoiceFamily {
+        public func Fit(name string, tag VectorTag, vectors [][]float64, labels []int32, labelNames []string, optionVectors [][]float32, seed int64 = 0, split FamilySplit? = nil, groups []?string = nil, folds int32 = 5, rowWeights []?float64 = nil, classWeightReport JsonNode? = nil, cs []?float64 = nil, cancellationToken CancellationToken = default(CancellationToken)) LinearChoiceFamily {
+            using let operation = OperationScope.Enter(cancellationToken)
             let started = Stopwatch.StartNew()
             if name.Length < 1 || name.Length > 128 {
                 throw ContractError("family_name", "Family name must contain 1..128 characters")
@@ -308,6 +313,7 @@ public class LinearChoiceFamily : IChoiceFamily {
             }
             let distinct = HashSet[string]()
             for v in vectors {
+                OperationScope.Check()
                 if !distinct.Add(Convert.ToBase64String(Hashing.Float64Bytes(v))) {
                     throw ContractError("family_examples", "Repeated states cannot inflate registration size")
                 }
@@ -372,7 +378,10 @@ public class LinearChoiceFamily : IChoiceFamily {
             for c in 0 ... penalties.Length {
                 oof[c] = [vectors.Length][]float64
             }
-            Parallel.For(0, k * penalties.Length, (job int32) -> {
+            let cancellationOptions = ParallelOptions()
+            cancellationOptions.CancellationToken = OperationScope.Token
+            Parallel.For(0, k * penalties.Length, cancellationOptions, (job int32) -> {
+                OperationScope.Check()
                 let f = job / penalties.Length
                 let c = job % penalties.Length
                 let rows = foldRows[f]
@@ -381,6 +390,7 @@ public class LinearChoiceFamily : IChoiceFamily {
                 let predicted = LinearLogits(FamilyArrays.Rows(vectors, rows), w, b)
                 let target = oof[c]
                 for i in 0 ... rows.Length {
+                    OperationScope.Check()
                     target[rows[i]] = predicted[i]
                 }
             })

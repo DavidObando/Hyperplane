@@ -8,6 +8,116 @@ import Xunit
 
 // Family registration through DecisionService: JSON bodies, decide with `family`, persistence and deletion.
 public class FamilyServiceTests {
+    @Fact
+    public func RegressionRequestGridsValidateAndForwardKernelGamma() {
+        let service = Service()
+        for key in []string{"gammas", "scales"} {
+            let invalid = JsonObject()
+            invalid["objective"] = "regress"
+            invalid[key] = Js.Parse("[0]")
+            Assert.Equal("family_grid", Assert.Throws[ContractError](() -> service.RegisterFamily("invalid", invalid)).Code)
+            invalid[key] = Js.Parse("\"bad\"")
+            Assert.Equal("family_grid", Assert.Throws[ContractError](() -> service.RegisterFamily("invalid", invalid)).Code)
+        }
+        let body = JsonObject()
+        body["objective"] = "regress"
+        body["form"] = "kernel_ridge"
+        body["target"] = "value"
+        body["alphas"] = Js.Parse("[0.5]")
+        body["gammas"] = Js.Parse("[3.25]")
+        body["cv"] = Js.Parse("{\"folds\":2,\"repeats\":1}")
+        let examples = JsonArray()
+        let random = Random(23)
+        for i in 0 ... 30 {
+            let row = JsonObject()
+            row["state"] = Js.FromVector(Noisy(i % 3, random))
+            row["value"] = i
+            Js.Add(examples, row)
+        }
+        body["examples"] = examples
+        Assert.Equal(3.25, Js.Num(service.RegisterFamily("kernel-grid", body)["gamma"])!!)
+    }
+
+    @Fact
+    public func BalancedClassWeightReportsAgreeAcrossChoiceForms() {
+        let service = Service()
+        for form in []string{"linear", "residual"} {
+            let body = ChoiceBody(form)
+            body["class_weight"] = "balanced"
+            let report = service.RegisterFamily("balanced-" + form, body)
+            Assert.Equal("balanced", Js.Str(report["class_weight"]))
+        }
+    }
+
+    @Fact
+    public func RegressionCvTranslatorRejectsInvalidIntegersAndShapes() {
+        let service = Service()
+        for cv in[]string{
+            "{\"folds\":2.5}",
+            "{\"folds\":21}",
+            "{\"folds\":null}",
+            "{\"repeats\":1.5}",
+            "{\"repeats\":11}",
+            "{\"repeats\":0}",
+            "{\"repeats\":true}",
+            "[]"
+        } {
+            let body = JsonObject()
+            body["objective"] = "regress"
+            body["cv"] = Js.Parse(cv)
+            Assert.Equal("family_cv", Assert.Throws[ContractError](() -> service.RegisterFamily("invalid", body)).Code)
+        }
+        let body = JsonObject()
+        body["objective"] = "regress"
+        body["seed"] = Js.Parse("1e400")
+        Assert.Equal("family_seed", Assert.Throws[ContractError](() -> service.RegisterFamily("invalid", body)).Code)
+        body.Remove("seed")
+        body["alphas"] = Js.Parse("[\"invalid\"]")
+        Assert.Equal("family_grid", Assert.Throws[ContractError](() -> service.RegisterFamily("invalid", body)).Code)
+        let examples = JsonArray()
+        for i in 0 ... 513 {
+            Js.Add(examples, JsonObject())
+        }
+        body["alphas"] = Js.Parse("[1]")
+        body["form"] = "kernel_ridge"
+        body["target"] = "value"
+        body["examples"] = examples
+        let error = Assert.Throws[ContractError](() -> service.RegisterFamily("large", body))
+        Assert.Equal(413, error.Status)
+        Assert.Equal("family_examples", error.Code)
+    }
+
+    @Fact
+    public func BadFamilyManifestIsQuarantinedWithoutBlockingHealthyFamilies() {
+        let home = Fixture.TempDir()
+        let service = Service(home)
+        service.RegisterFamily("healthy", ChoiceBody("linear"))
+        let directory = Path.Combine(home, "registry", "families")
+        let broken = Path.Combine(directory, "broken.json")
+        File.WriteAllText(broken, "{\"generation\":")
+        File.WriteAllText(Path.Combine(directory, "missing.json"), "{\"generation\":\"not-there\"}")
+        let reopened = Service(home)
+        Assert.NotNull(reopened.Family("healthy"))
+        Assert.Single(reopened.FamilyNames)
+        Assert.False(File.Exists(broken))
+        let invalid = Directory.GetFiles(directory, "broken.json.*.invalid")
+        Assert.Single(invalid)
+        Assert.Equal("{\"generation\":", File.ReadAllText(invalid[0]))
+        Assert.Single(Directory.GetFiles(directory, "missing.json.*.invalid"))
+    }
+
+    @Fact
+    public func FailedFamilyDeletionKeepsTheRegisteredFamily() {
+        let home = Fixture.TempDir()
+        let service = Service(home)
+        service.RegisterFamily("healthy", ChoiceBody("linear"))
+        let path = Path.Combine(home, "registry", "families", Hashing.Sha256Hex("healthy") + ".json")
+        File.Move(path, path + ".saved")
+        Directory.CreateDirectory(path)
+        Assert.ThrowsAny[UnauthorizedAccessException](() -> service.DeleteFamily("healthy"))
+        Assert.NotNull(service.Family("healthy"))
+    }
+
     private let labels []string = []string{"red", "green", "blue"}
 
     private func Service(home string? = nil) DecisionService {

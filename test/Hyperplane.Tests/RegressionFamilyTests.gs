@@ -8,6 +8,81 @@ import System.Text.Json.Nodes
 import Xunit
 
 public class RegressionFamilyTests {
+    @Fact
+    public func WideRidgeUsesDualStorageWithoutChangingPredictionsOrCrossValidation() {
+        let (small, y) = Synthetic(30, 2, 39)
+        let wide = [small.Length][]float64
+        for i in 0 ... wide.Length {
+            wide[i] = [4096]float64
+            Array.Copy(small[i], wide[i], small[i].Length)
+        }
+        let (expected, intercept) = RegressionFamily.FitRidge(small, y, 0.5)
+        let (_, _, expectedOof) = RegressionFamily.ChooseAlpha(small, y, 2, 1, []float64{0.5})
+        let allocated = GC.GetAllocatedBytesForCurrentThread()
+        let (actual, actualIntercept) = RegressionFamily.FitRidge(wide, y, 0.5)
+        let (_, _, actualOof) = RegressionFamily.ChooseAlpha(wide, y, 2, 1, []float64{0.5})
+        let bytes = GC.GetAllocatedBytesForCurrentThread() - allocated
+        Assert.True(bytes < 32000000L, "Wide ridge allocated an unnecessary d-by-d Gram matrix ($bytes bytes)")
+        Fixture.Close(RegressionFamily.Predict(expected, intercept, small), RegressionFamily.Predict(actual, actualIntercept, wide), 1e-10)
+        Fixture.Close(expectedOof, actualOof, 1e-10)
+    }
+
+    @Fact
+    public func TrainingRejectsUnboundedKernelCvAndGrids() {
+        let (large, largeY) = Synthetic(513, 2, 1)
+        let error = Assert.Throws[ContractError](
+            () -> RegressionFamily.Fit("large", Tag(2), large, largeY, "kernel_ridge")
+        )
+        Assert.Equal("family_examples", error.Code)
+        Assert.Equal(413, error.Status)
+        let (x, y) = Synthetic(30, 2, 1)
+        for folds in[]int32{1, 21} {
+            Assert.Equal(
+                "family_cv",
+                Assert.Throws[ContractError](() -> RegressionFamily.Fit("cv", Tag(2), x, y, folds: folds)).Code
+            )
+        }
+        for repeats in[]int32{0, 11} {
+            Assert.Equal(
+                "family_cv",
+                Assert.Throws[ContractError](() -> RegressionFamily.Fit("cv", Tag(2), x, y, repeats: repeats)).Code
+            )
+        }
+        let budget = Assert.Throws[ContractError](
+            () -> RegressionFamily.Fit("budget", Tag(2), x, y, folds: 20, repeats: 10)
+        )
+        Assert.Equal("family_cv", budget.Code)
+        Assert.Equal(413, budget.Status)
+        for grid in[][]float64{[33]float64, []float64{}, []float64{Double.PositiveInfinity}, []float64{-1}} {
+            Assert.Equal(
+                "family_grid",
+                Assert.Throws[ContractError](() -> RegressionFamily.Fit("grid", Tag(2), x, y, alphas: grid)).Code
+            )
+        }
+        Assert.Equal(
+            "family_grid",
+            Assert.Throws[ContractError](
+                () -> RegressionFamily.Fit("grid", Tag(2), x, y, "kernel_ridge", gammas: []float64{Double.NaN})
+            )
+                .Code
+        )
+        Assert.Equal(
+            "family_grid",
+            Assert.Throws[ContractError](() -> RegressionFamily.Fit("grid", Tag(2), x, y, scales: [33]float64)).Code
+        )
+        let many = [32]float64
+        let widths = [9]float64
+        Array.Fill(many, 1.0)
+        Array.Fill(widths, 1.0)
+        Assert.Equal(
+            "family_grid",
+            Assert.Throws[ContractError](
+                () -> RegressionFamily.Fit("grid", Tag(2), x, y, "kernel_ridge", alphas: many, gammas: widths)
+            )
+                .Code
+        )
+    }
+
     private func Tag(dims int32) VectorTag -> VectorTag("experimental:test", "0123456789abcdef0123456789abcdef01234567", "unit", dims)
 
     private func Strings(node JsonNode?) []string {

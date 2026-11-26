@@ -1,6 +1,7 @@
 package Hyperplane
 
 import System
+import System.Threading
 import System.Collections.Concurrent
 import System.Collections.Generic
 import System.Diagnostics
@@ -78,7 +79,8 @@ public class OutcomeService {
     // or "awr" (imitate the stored option with advantage weights). Option vectors default to one-hot rows.
     public func RegisterFamily(name string, fromStore string, options []string, optionVectors []?[]float32 = nil, objective string = "awr",
         k int32 = 11, exactMatch bool = false, unsupportedValue float64? = nil, goal string = "maximize", seed int64 = 0,
-        warmStart string? = nil, rank int32 = 16, maxEpochs int32 = 20, patience int32 = 3, batch int32 = 4096, lr float64 = 1e-3, weightDecay float64 = 0.01) JsonObject {
+        warmStart string? = nil, rank int32 = 16, maxEpochs int32 = 20, patience int32 = 3, batch int32 = 4096, lr float64 = 1e-3, weightDecay float64 = 0.01, cancellationToken CancellationToken = default(CancellationToken)) JsonObject {
+        using let operation = OperationScope.Enter(cancellationToken)
         let watch = Stopwatch.StartNew()
         let store = Store(fromStore)
         ValidateOptions(options)
@@ -168,6 +170,7 @@ public class OutcomeService {
             nil
         }
         let family = OutcomeHeadFamily(head, options, vectors, store.Tag, objective, goal, memory, report)
+        OperationScope.Check()
         families[name] = family
         let summary = JsonObject()
         summary["name"] = name
@@ -220,7 +223,8 @@ public class OutcomeService {
 
     // Answers 1..32 named nearest_outcome questions for 1..128 tagged states (`[{vector, tag}]`).
     // `epsilon` gives one exploration probability per state (default 0).
-    public func DecideBatch(states JsonNode?, questions JsonNode?, epsilon []?float64 = nil, rng Rng? = nil) JsonObject {
+    public func DecideBatch(states JsonNode?, questions JsonNode?, epsilon []?float64 = nil, rng Rng? = nil, cancellationToken CancellationToken = default(CancellationToken)) JsonObject {
+        using let operation = OperationScope.Enter(cancellationToken)
         guard let qs = Js.Obj(questions) else {
             throw Fail("Provide 1..32 named nearest_outcome questions")
         }
@@ -263,12 +267,13 @@ public class OutcomeService {
             throw Fail("Provide one exploration probability in [0,1] per state")
         }
         for e in eps {
-            if !(e >= 0 && e <= 1) {
+            if !Double.IsFinite(e) || !(e >= 0 && e <= 1) {
                 throw Fail("Provide one exploration probability in [0,1] per state")
             }
         }
         let results = [values.Length]JsonObject
         for i in 0 ... values.Length {
+            OperationScope.Check()
             let r = JsonObject()
             r["answers"] = JsonObject()
             r["vector"] = Js.FromVector(values[i])
@@ -276,6 +281,7 @@ public class OutcomeService {
             results[i] = r
         }
         for kv in qs {
+            OperationScope.Check()
             let name = kv.Key
             guard let question = Js.Obj(kv.Value) else {
                 throw Fail("Use named nearest_outcome questions")
@@ -366,6 +372,11 @@ public class OutcomeService {
                 if fv.Key.Length == 0 || kind == JsonValueKind.Object || kind == JsonValueKind.Array {
                     throw Fail("Filters must be finite scalar equality predicates")
                 }
+                if let number = Js.Num(fv.Value) {
+                    if !Double.IsFinite(number) {
+                        throw Fail("Filters must be finite scalar equality predicates")
+                    }
+                }
             }
             filters = f
         }
@@ -381,9 +392,12 @@ public class OutcomeService {
             guard let p = Js.Num(priorNode) else {
                 throw Fail("Unsupported utility prior must be finite")
             }
+            if !Double.IsFinite(p) {
+                throw Fail("Unsupported utility prior must be finite")
+            }
             prior = p
         }
-        let neighbors = store.Search(values, opts, kk, filters, exact)
+        let neighbors = store.SearchWithCancellation(values, opts, kk, filters, exact, OperationScope.Token)
         for option in opts {
             let rows = neighbors.GetValueOrDefault(option)
             if rows == nil || rows!!.Length != values.Length {
@@ -396,6 +410,7 @@ public class OutcomeService {
             -1.0
         }
         for row in 0 ... values.Length {
+            OperationScope.Check()
             let stats = JsonObject()
             let means = [opts.Length]float64?
             let supported = [opts.Length]bool
@@ -521,6 +536,7 @@ public class OutcomeService {
         let scores = family.Predict(values)
         let options = family.Options
         for row in 0 ... values.Length {
+            OperationScope.Check()
             let preference = scores[row]
             let best = Prob.ArgMax(preference)
             let greedy = List[int32]()

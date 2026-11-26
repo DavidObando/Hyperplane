@@ -4,6 +4,7 @@ import System
 import System.Collections.Generic
 import System.IO
 import System.Text.Json.Nodes
+import System.Threading
 
 // Durable family registry: one manifest `<sha256(name)>.json` per family pointing at an immutable weights
 // generation `<sha256(name)>-<uuid>.*`. Commits write the weights first and then switch the manifest atomically,
@@ -19,7 +20,13 @@ public class FamilyStore {
     public func Key(name string) string -> Hashing.Sha256Hex(name)
 
     // Persists `family` and returns its manifest (the family's own fields plus name, objective, form, tag, report, generation).
-    public func Commit(family IFamily) JsonObject {
+    public func Commit(family IFamily, cancellationToken CancellationToken = default(CancellationToken)) JsonObject {
+        return CommitWithPublication(family, publish -> publish(), cancellationToken)
+    }
+
+    // Stage large weights without the registry lock; publication performs only the manifest switch and registry update.
+    internal func CommitWithPublication(family IFamily, publication Action[Action], cancellationToken CancellationToken) JsonObject {
+        using let operation = OperationScope.Enter(cancellationToken)
         let key = Key(family.Name)
         let metadata = Path.Combine(Directory, key + ".json")
         var previous string? = nil
@@ -31,8 +38,10 @@ public class FamilyStore {
         let baseName = key + "-" + Guid.NewGuid().ToString("N")
         let basePath = Path.Combine(Directory, baseName)
         let pending = basePath + ".pending"
+        var published = false
         try {
             let manifest = family.Save(basePath)
+            OperationScope.Check()
             manifest["name"] = family.Name
             manifest["objective"] = family.Objective
             manifest["form"] = family.Form
@@ -40,50 +49,72 @@ public class FamilyStore {
             manifest["report"] = Js.Clone(family.Report)
             manifest["generation"] = baseName
             File.WriteAllText(pending, Js.Write(manifest, false, true))
-            File.Move(pending, metadata, true)
+            publication(() -> {
+                OperationScope.Check()
+                File.Move(pending, metadata, true)
+                published = true
+            })
             if let old = previous {
                 RemoveGeneration(old)
             }
             return manifest
         } catch {
-            RemoveGeneration(baseName)
+            if !published {
+                RemoveGeneration(baseName)
+            }
             rethrow
         }
     }
 
     // Removes a family's manifest and every weights generation; returns false when it was not stored.
-    public func Delete(name string) bool {
+    public func Delete(name string, cancellationToken CancellationToken = default(CancellationToken)) bool {
+        using let operation = OperationScope.Enter(cancellationToken)
+        return DeleteWithPublication(name, publish -> publish())
+    }
+
+    internal func DeleteWithPublication(name string, publication Action[Action]) bool {
         let key = Key(name)
         let metadata = Path.Combine(Directory, key + ".json")
         let existed = File.Exists(metadata)
-        File.Delete(metadata)
-        for path in System.IO.Directory.GetFiles(Directory, key + "-*") {
-            File.Delete(path)
-        }
+        publication(() -> {
+            OperationScope.Check()
+            File.Delete(metadata)
+        })
+        RemoveGeneration(key + "-*")
         return existed
     }
 
-    // Loads every stored family with `loader(manifest, basePath)`.
+    // Loads valid families; failed manifests are skipped and preserved as unique `.invalid` files when possible.
     public func LoadAll(loader Func[JsonObject, string, IFamily]) List[IFamily] {
         let result = List[IFamily]()
         let files = System.IO.Directory.GetFiles(Directory, "*.json")
         Array.Sort(files, StringComparer.Ordinal)
         for path in files {
-            guard let manifest = Js.Obj(Js.Parse(File.ReadAllText(path))) else {
-                throw InvalidDataException("Invalid family manifest $path")
+            try {
+                guard let manifest = Js.Obj(Js.Parse(File.ReadAllText(path))) else {
+                    throw InvalidDataException("Invalid family manifest")
+                }
+                let weights = Js.Str(Js.Get(manifest, "generation")) ?? Path.GetFileNameWithoutExtension(path)
+                result.Add(loader(manifest, Path.Combine(Directory, weights)))
+            } catch (e OperationCanceledException) {
+                rethrow
+            } catch (e Exception) {
+                try {
+                    File.Move(path, path + "." + Guid.NewGuid().ToString("N") + ".invalid")
+                } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                Console.Error.WriteLine(
+                    "Ignoring invalid family manifest ${Path.GetFileName(path)}: ${e.GetType().Name}: ${e.Message}"
+                )
             }
-            let weights = Js.Str(Js.Get(manifest, "generation")) ?? Path.GetFileNameWithoutExtension(path)
-            result.Add(loader(manifest, Path.Combine(Directory, weights)))
         }
         return result
     }
 
     private func RemoveGeneration(baseName string) {
-        for path in System.IO.Directory.GetFiles(Directory, baseName + ".*") {
-            try {
+        try {
+            for path in System.IO.Directory.GetFiles(Directory, baseName + ".*") {
                 File.Delete(path)
-            } catch (IOException) {
             }
-        }
+        } catch (IOException) { } catch (UnauthorizedAccessException) { }
     }
 }

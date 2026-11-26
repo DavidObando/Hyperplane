@@ -8,6 +8,30 @@ import System.Text.Json.Nodes
 import Xunit
 
 public class ResidualFamilyTests {
+    @Fact
+    public func DirectResidualFitRejectsOverlapsAndGroupsSpanningSlices() {
+        let states = [30][]float32
+        let labels = [30]int32
+        let groups = [30]string
+        for i in 0 ... states.Length {
+            states[i] = []float32{float32(i + 1), 1}
+            labels[i] = i % 2
+            groups[i] = "group-$i"
+        }
+        let options = [][]float32{[]float32{1,0}, []float32{0,1}}
+        let head = HeadBundle.Heuristic(2).Head
+        let names = []string{"a","b"}
+        let train = [20]int32
+        for i in 0 ... train.Length { train[i] = i }
+        let overlap = FamilySplit(train, []int32{}, []int32{0,1,2})
+        Assert.Equal("family_split", Assert.Throws[ContractError](() -> ResidualChoiceFamily.Fit(
+            "overlap", Tag(2), head, options[0], states, labels, names, options, split: overlap)).Code)
+        let split = FamilySplit(train, []int32{20,21,22,23}, []int32{24,25,26,27,28,29})
+        groups[20] = groups[0]
+        Assert.Equal("family_split", Assert.Throws[ContractError](() -> ResidualChoiceFamily.Fit(
+            "leak", Tag(2), head, options[0], states, labels, names, options, split: split, groups: groups)).Code)
+    }
+
     private func Tag(dims int32) VectorTag -> VectorTag("experimental:test", "0123456789abcdef0123456789abcdef01234567", "unit", dims)
 
     private func FixtureHead(f JsonObject) CosineAbstentionHead {
