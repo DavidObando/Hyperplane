@@ -19,6 +19,17 @@ families) and Cholesky solves (ridge, kernel ridge). Gradients are checked again
 1e-6. Randomness (splits, folds, episodes, initialization) comes from a seeded `Rng`, so fits are reproducible.
 Cross-validation folds may run in parallel because each fold has its own seed.
 
+Regression kernel ridge is capped at 512 examples because of quadratic storage and cubic solves; ridge
+retains its 1,000,000-example ceiling. Both require CV folds 2..20, repeats 1..10 and finite positive grids
+of 1..32 entries, at most 256 combined settings. Configurations are further bounded to 1024 CV fits
+(`settings × folds × repeats`) and 32,000,000 prediction cells (`settings × repeats × examples`).
+Request translation rejects fractional/invalid integers rather than silently selecting defaults.
+
+Ridge chooses primal or dual storage by the smaller dimension; dual CV does not allocate a discarded d×d
+Gram matrix. Training/CV/optimizer loops cooperatively check cancellation before publishing fitted families.
+L-BFGS requires finite initial objectives/gradients and safely rejects nonfinite trials. Temperature fitting
+permits negative-infinity class masks, but requires finite unmasked logits and skips zero-probability terms.
+
 ## Consequences
 
 - No ML runtime dependency; the core stays AOT compatible.

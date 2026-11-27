@@ -7,6 +7,7 @@ import System.IO
 import System.Security.Cryptography
 import System.Text
 import System.Text.Json.Nodes
+import System.Threading
 
 // The fitted predictor of a regression family: a ridge (`Coef`, `Intercept`) or an RBF kernel ridge (`KernelX`,
 // `Dual`, `Mu`, `Gamma`) over the unit vector, optionally extended with standardised text-derived inputs scaled by
@@ -14,20 +15,35 @@ import System.Text.Json.Nodes
 public class RegressionHead {
     public let Form string
     public let Extended bool
-    public let Coef []?float64
+    public let Coef[]?float64
     public let Intercept float64?
-    public let KernelX []?[]float64
-    public let Dual []?float64
+    public let KernelX[]?[]float64
+    public let Dual[]?float64
     public let Mu float64?
     public let Gamma float64?
-    public let ExtraMean []?float64
-    public let ExtraSd []?float64
+    public let ExtraMean[]?float64
+    public let ExtraSd[]?float64
     public let Scale float64?
-    public let Inputs []string
-    public let Offsets []float64
+    public let Inputs[]string
+    public let Offsets[]float64
     public let Calibrated bool
 
-    public init(form string, extended bool, coef []?float64, intercept float64?, kernelX []?[]float64, dual []?float64, mu float64?, gamma float64?, extraMean []?float64, extraSd []?float64, scale float64?, inputs []string, offsets []float64, calibrated bool) {
+    public init(
+        form string,
+        extended bool,
+        coef[]?float64,
+        intercept float64?,
+        kernelX[]?[]float64,
+        dual[]?float64,
+        mu float64?,
+        gamma float64?,
+        extraMean[]?float64,
+        extraSd[]?float64,
+        scale float64?,
+        inputs[]string,
+        offsets[]float64,
+        calibrated bool
+    ) {
         Form = form
         Extended = extended
         Coef = coef
@@ -45,7 +61,7 @@ public class RegressionHead {
     }
 
     // Scores for unit-normalised `vectors` (and the extra inputs when the head uses them).
-    public func Predict(vectors [][]float64, extra []?[]float64 = nil) []float64 {
+    public func Predict(vectors[][]float64, extra[]?[]float64 = nil)[]float64 {
         var x = vectors
         if let mean = ExtraMean, let sd = ExtraSd {
             guard let e = extra else {
@@ -103,6 +119,7 @@ public class RegressionHead {
         let w = rows[0].Length
         let r = [rows.Length * w]float64
         for i in 0 ... rows.Length {
+            OperationScope.Check()
             Array.Copy(rows[i], 0, r, i * w, w)
         }
         return r
@@ -183,7 +200,7 @@ public class RegressionFamily : IRegressionFamily {
     public prop Tag VectorTag -> tag
     public prop Report JsonObject -> report
     public prop TextOnly bool -> Head.Inputs.Length > 0
-    public prop Inputs []string -> Head.Inputs
+    public prop Inputs[]string -> Head.Inputs
 
     // Venn `regression_answers`: rows are normalised to unit length first; text-only families need the texts.
     public func Answers(values [][]float32, texts []?string) []JsonObject {
@@ -192,6 +209,7 @@ public class RegressionFamily : IRegressionFamily {
         }
         let rows = [values.Length][]float64
         for i in 0 ... values.Length {
+            OperationScope.Check()
             if values[i].Length != tag.Dimensions {
                 throw ContractError("family_state", "Vectors do not match the family's profile")
             }
@@ -296,11 +314,11 @@ public class RegressionFamily : IRegressionFamily {
         public const CvScheme string = "label-stratified, seeded tiebreak, seed = repeat"
         public const CoverageMethod string = "quantiles from one seeded half, coverage on the other, both ways"
 
-        public prop Alphas []float64 -> []float64{0.01, 0.1, 1.0, 10.0, 100.0, 1000.0}
-        public prop KernelAlphas []float64 -> []float64{0.01, 0.1, 1.0, 10.0}
-        public prop Gammas []float64 -> []float64{0.5, 1.0, 2.0, 4.0}
-        public prop InputScales []float64 -> []float64{0.03, 0.1, 0.3}
-        public prop InputNames []string -> []string{"log_words", "log_chars"}
+        public prop Alphas[]float64 -> []float64{0.01, 0.1, 1.0, 10.0, 100.0, 1000.0}
+        public prop KernelAlphas[]float64 -> []float64{0.01, 0.1, 1.0, 10.0}
+        public prop Gammas[]float64 -> []float64{0.5, 1.0, 2.0, 4.0}
+        public prop InputScales[]float64 -> []float64{0.03, 0.1, 0.3}
+        public prop InputNames[]string -> []string{"log_words", "log_chars"}
 
         public func Load(manifest JsonObject, basePath string) RegressionFamily {
             if Js.Str(manifest["objective"]) != "regress" {
@@ -384,7 +402,7 @@ public class RegressionFamily : IRegressionFamily {
             if Js.Str(manifest["checksum"]) != h.Checksum() || Js.Str(manifest["head_scalars_sha256"]) != Hashing.Sha256Hex(h.ScalarsJson()) {
                 throw InvalidDataException("Regression family checksum mismatch")
             }
-            return RegressionFamily(name, VectorTag.Parse(manifest["tag"]), h, report.DeepClone().AsObject())
+            return RegressionFamily(name, FamilyFormats.StoredTag(manifest["tag"]), h, report.DeepClone().AsObject())
         }
 
         private func Optional(found Dictionary[string, []float64], key string) []?float64 {
@@ -398,6 +416,7 @@ public class RegressionFamily : IRegressionFamily {
         public func InputFeatures(texts []string, names []string) [][]float64 {
             let r = [texts.Length][]float64
             for i in 0 ... texts.Length {
+                OperationScope.Check()
                 r[i] = [names.Length]float64
             }
             for j in 0 ... names.Length {
@@ -439,6 +458,7 @@ public class RegressionFamily : IRegressionFamily {
         public func Design(vectors [][]float64, extra [][]float64, mean []float64, sd []float64, scale float64) [][]float64 {
             let r = [vectors.Length][]float64
             for i in 0 ... vectors.Length {
+                OperationScope.Check()
                 let d = vectors[i].Length
                 r[i] = [d + mean.Length]float64
                 Array.Copy(vectors[i], r[i], d)
@@ -522,13 +542,166 @@ public class RegressionFamily : IRegressionFamily {
         }
 
         // Closed-form ridge with an unpenalised intercept: centre X and y, solve (Xc'Xc + alpha I) w = Xc'yc.
-        public func FitRidge(x [][]float64, y []float64, alpha float64) ([]float64, float64) {
-            let (xMean, yMean, gram, rhs) = Centered(x, y)
-            let coef = SolveRidge(gram, rhs, xMean.Length, alpha)
+        public func FitRidge(x [][]float64, y []float64, alpha float64, cancellationToken CancellationToken = default(CancellationToken)) ([]float64, float64) {
+            using let operation = OperationScope.Enter(cancellationToken)
+            if !Double.IsFinite(alpha) || alpha <= 0 {
+                throw ContractError("family_grid", "Ridge alpha must be finite and positive")
+            }
+            let primal = x[0].Length <= x.Length
+            let (xMean, yMean, gram, rhs) = Centered(x, y, primal)
+            let coef = if primal {
+                SolveRidge(gram, rhs, xMean.Length, alpha)
+            } else {
+                DualRidge(x, y, xMean, yMean, alpha)
+            }
             return (coef, RidgeIntercept(xMean, yMean, coef))
         }
 
-        private func RidgeIntercept(xMean []float64, yMean float64, coef []float64) float64 -> yMean - VectorMath.Dot64(xMean, coef)
+        private func DualRidge(x[][]float64, y[]float64, mean[]float64, yMean float64, alpha float64)[]float64 {
+            let n = x.Length
+            let d = mean.Length
+            let centered = [n][]float64
+            let rhs = [n]float64
+            for i in 0 ... n {
+                OperationScope.Check()
+                centered[i] = [d]float64
+                rhs[i] = y[i] - yMean
+                for j in 0 ... d {
+                    centered[i][j] = x[i][j] - mean[j]
+                }
+            }
+            let kernel = [n * n]float64
+            var trace = 0.0
+            for i in 0 ... n {
+                OperationScope.Check()
+                for j in 0 ... i + 1 {
+                    let value = VectorMath.Dot64(centered[i], centered[j])
+                    kernel[i * n + j] = value
+                    kernel[j * n + i] = value
+                }
+                trace += kernel[i * n + i]
+            }
+            // Normal equations lose the small penalty (and amplify null-space roundoff) at this scale.
+            if WeakRidgePenalty(alpha, trace) {
+                return RowSvdRidge(centered, rhs, alpha, trace)
+            }
+            for i in 0 ... n {
+                kernel[i * n + i] += alpha
+            }
+            var dual[]float64 = []float64{}
+            try {
+                dual = Linalg.CholeskySolve(kernel, rhs, n)
+            } catch (e InvalidOperationException) {
+                return RowSvdRidge(centered, rhs, alpha, trace)
+            }
+            for value in dual {
+                if !Double.IsFinite(value) {
+                    return RowSvdRidge(centered, rhs, alpha, trace)
+                }
+            }
+            let coef = [d]float64
+            for i in 0 ... n {
+                OperationScope.Check()
+                for j in 0 ... d {
+                    coef[j] += centered[i][j] * dual[i]
+                }
+            }
+            return coef
+        }
+
+        private func WeakRidgePenalty(alpha float64, trace float64) bool -> alpha <= Math.Sqrt(
+            2.220446049250313e-16
+        ) * trace
+
+        // One-sided Jacobi SVD of Xc^T, rotating its columns (our rows) and yc together.
+        // Apply sigma/(sigma^2 + alpha) directly, without forming a nearly singular dual inverse.
+        private func RowSvdRidge(rows[][]float64, target[]float64, alpha float64, trace float64)[]float64 {
+            let rankSquared = OrthogonalizeRidgeRows(rows, target, trace)
+            return SolveOrthogonalRidgeRows(rows, target, alpha, rankSquared)
+        }
+
+        private func OrthogonalizeRidgeRows(rows[][]float64, target[]float64, trace float64) float64 {
+            let n = rows.Length
+            let d = rows[0].Length
+            let eps = 2.220446049250313e-16
+            let tolerance = eps * float64(Math.Max(n, d))
+            let rankSquared = trace * tolerance * tolerance
+            var converged = false
+            for sweep in 0 ... 64 {
+                var changed = false
+                for p in 0 ... n {
+                    for q in p + 1 ... n {
+                        OperationScope.Check()
+                        let aa = VectorMath.Dot64(rows[p], rows[p])
+                        let bb = VectorMath.Dot64(rows[q], rows[q])
+                        if aa <= rankSquared || bb <= rankSquared {
+                            continue
+                        }
+                        let ab = VectorMath.Dot64(rows[p], rows[q])
+                        if Math.Abs(ab) <= 8 * eps * Math.Sqrt(aa) * Math.Sqrt(bb) {
+                            continue
+                        }
+                        let tau = (bb - aa) / (2 * ab)
+                        let magnitude = Math.Abs(tau)
+                        let t = if magnitude > 1 {
+                            Math.CopySign(1 / magnitude, tau) / (1 + Math.Sqrt(1 + 1 / (magnitude * magnitude)))
+                        } else {
+                            Math.CopySign(1.0, tau) / (magnitude + Math.Sqrt(1 + tau * tau))
+                        }
+                        let c = 1 / Math.Sqrt(1 + t * t)
+                        let s = c * t
+                        for j in 0 ... d {
+                            let a = rows[p][j]
+                            let b = rows[q][j]
+                            rows[p][j] = c * a - s * b
+                            rows[q][j] = s * a + c * b
+                        }
+                        let a = target[p]
+                        let b = target[q]
+                        target[p] = c * a - s * b
+                        target[q] = s * a + c * b
+                        changed = true
+                    }
+                }
+                if !changed {
+                    converged = true
+                    break
+                }
+            }
+            if !converged {
+                throw InvalidOperationException("Ridge SVD did not converge")
+            }
+            return rankSquared
+        }
+
+        private func SolveOrthogonalRidgeRows(
+            rows[][]float64,
+            target[]float64,
+            alpha float64,
+            rankSquared float64
+        )[]float64 {
+            let n = rows.Length
+            let d = rows[0].Length
+            let coef = [d]float64
+            for i in 0 ... n {
+                OperationScope.Check()
+                let squared = VectorMath.Dot64(rows[i], rows[i])
+                // Discard only numerically unresolved singular directions, not small positive ridge penalties.
+                if squared <= rankSquared {
+                    continue
+                }
+                let gain = target[i] / (squared + alpha)
+                for j in 0 ... d {
+                    coef[j] += rows[i][j] * gain
+                }
+            }
+            return coef
+        }
+
+        private func RidgeIntercept(xMean[]float64, yMean float64, coef[]float64) float64 -> yMean - VectorMath.Dot64(
+            xMean,
+            coef
+        )
 
         private func SolveRidge(gram []float64, rhs []float64, d int32, alpha float64) []float64 {
             let a = [gram.Length]float64
@@ -540,11 +713,12 @@ public class RegressionFamily : IRegressionFamily {
         }
 
         // Column means, target mean, Xc'Xc (row-major d×d) and Xc'yc.
-        private func Centered(x [][]float64, y []float64) ([]float64, float64, []float64, []float64) {
+        private func Centered(x [][]float64, y []float64, includeGram bool = true) ([]float64, float64, []float64, []float64) {
             let n = x.Length
             let d = x[0].Length
             let xMean = [d]float64
             for row in x {
+                OperationScope.Check()
                 for j in 0 ... d {
                     xMean[j] += row[j]
                 }
@@ -553,10 +727,14 @@ public class RegressionFamily : IRegressionFamily {
                 xMean[j] /= float64(n)
             }
             let yMean = Prob.Mean(y)
+            if !includeGram {
+                return (xMean, yMean, []float64{}, []float64{})
+            }
             let gram = [d * d]float64
             let rhs = [d]float64
             let c = [d]float64
             for i in 0 ... n {
+                OperationScope.Check()
                 for j in 0 ... d {
                     c[j] = x[i][j] - xMean[j]
                 }
@@ -581,9 +759,10 @@ public class RegressionFamily : IRegressionFamily {
             return (xMean, yMean, gram, rhs)
         }
 
-        public func Predict(coef []float64, intercept float64, x [][]float64) []float64 {
+        public func Predict(coef[]float64, intercept float64, x[][]float64)[]float64 {
             let r = [x.Length]float64
             for i in 0 ... x.Length {
+                OperationScope.Check()
                 r[i] = VectorMath.Dot64(x[i], coef) + intercept
             }
             return r
@@ -597,6 +776,10 @@ public class RegressionFamily : IRegressionFamily {
             }
             let r = [a.Length][]float64
             for i in 0 ... a.Length {
+                if i == 1 {
+                    OperationProbe.Reach("kernel")
+                }
+                OperationScope.Check()
                 let aa = VectorMath.Dot64(a[i], a[i])
                 r[i] = [b.Length]float64
                 for j in 0 ... b.Length {
@@ -607,16 +790,28 @@ public class RegressionFamily : IRegressionFamily {
         }
 
         // RBF kernel ridge on a centred target: dual weights solve (K + alpha I) a = y - mean(y).
-        public func FitKernel(x [][]float64, y []float64, alpha float64, gamma float64) ([]float64, float64) {
+        public func FitKernel(x [][]float64, y []float64, alpha float64, gamma float64, cancellationToken CancellationToken = default(CancellationToken)) ([]float64, float64) {
+            using let operation = OperationScope.Enter(cancellationToken)
+            if x.Length > 512 {
+                throw ContractError("family_examples", "kernel_ridge supports at most 512 examples", 413)
+            }
+            if !Double.IsFinite(alpha) || alpha <= 0 || !Double.IsFinite(gamma) || gamma <= 0 {
+                throw ContractError("family_grid", "Kernel alpha and gamma must be finite and positive")
+            }
             return SolveKernel(Rbf(x, x, gamma), y, alpha)
         }
 
         private func SolveKernel(k [][]float64, y []float64, alpha float64) ([]float64, float64) {
             let n = y.Length
             let mu = Prob.Mean(y)
-            let a = [n * n]float64
+            let cells = int64(n) * int64(n)
+            if cells > int64(Array.MaxLength) {
+                throw ContractError("family_examples", "Kernel exceeds the array limit", 413)
+            }
+            let a = [int32(cells)]float64
             let rhs = [n]float64
             for i in 0 ... n {
+                OperationScope.Check()
                 Array.Copy(k[i], 0, a, i * n, n)
                 a[i * n + i] += alpha
                 rhs[i] = y[i] - mu
@@ -709,6 +904,7 @@ public class RegressionFamily : IRegressionFamily {
             let b = half[(half.Length / 2)..]
             var hits = 0
             for pass in 0 ... 2 {
+                OperationScope.Check()
                 let fitRows = if pass == 0 {
                     a
                 } else {
@@ -732,8 +928,9 @@ public class RegressionFamily : IRegressionFamily {
         }
 
         // Mean over repeats of out-of-fold RMSE per alpha; returns (best alpha, table, mean out-of-fold predictions).
-        // One eigen-decomposition per training fold serves every alpha (equivalent to Venn's SVD shortcut).
-        public func ChooseAlpha(x [][]float64, y []float64, folds int32 = 5, repeats int32 = 3, alphas []?float64 = nil) (float64, []float64, []float64) {
+        // One decomposition per training fold serves every alpha (equivalent to Venn's SVD shortcut).
+        public func ChooseAlpha(x [][]float64, y []float64, folds int32 = 5, repeats int32 = 3, alphas []?float64 = nil, cancellationToken CancellationToken = default(CancellationToken)) (float64, []float64, []float64) {
+            using let operation = OperationScope.Enter(cancellationToken)
             let grid = alphas ?? Alphas
             let n = y.Length
             let oof = [grid.Length][][]float64
@@ -744,7 +941,9 @@ public class RegressionFamily : IRegressionFamily {
                 }
             }
             for repeat in 0 ... repeats {
+                OperationScope.Check()
                 for fold in StratifiedFolds(y, folds, int64(repeat)) {
+                    OperationScope.Check()
                     let train = FamilyArrays.SetDiff(FamilyArrays.Range(n), fold)
                     let predictions = FoldPredictions(FamilyArrays.Rows(x, train), FamilyArrays.Pick64(y, train), FamilyArrays.Rows(x, fold), grid)
                     for a in 0 ... grid.Length {
@@ -772,6 +971,7 @@ public class RegressionFamily : IRegressionFamily {
         private func MeanOverRepeats(rows [][]float64) []float64 {
             let r = [rows[0].Length]float64
             for row in rows {
+                OperationScope.Check()
                 for i in 0 ... r.Length {
                     r[i] += row[i]
                 }
@@ -784,21 +984,22 @@ public class RegressionFamily : IRegressionFamily {
 
         // Ridge predictions on `test` for every alpha from one spectral decomposition of the centred training rows
         // (primal d×d Gram when d ≤ m, otherwise the m×m kernel).
-        private func FoldPredictions(train [][]float64, y []float64, test [][]float64, alphas []float64) [][]float64 {
+        private func FoldPredictions(train[][]float64, y[]float64, test[][]float64, alphas[]float64)[][]float64 {
             let m = train.Length
             let d = train[0].Length
-            let (xMean, yMean, gram, xty) = Centered(train, y)
+            let (xMean, yMean, gram, xty) = Centered(train, y, d <= m)
             let tc = [test.Length][]float64
             for t in 0 ... test.Length {
+                OperationScope.Check()
                 tc[t] = [d]float64
                 for j in 0 ... d {
                     tc[t][j] = test[t][j] - xMean[j]
                 }
             }
             var size = d
-            var values []float64 = []float64{}
-            var vectors []float64 = []float64{}
-            var r []float64 = []float64{}
+            var values[]float64 = []float64{}
+            var vectors[]float64 = []float64{}
+            var r[]float64 = []float64{}
             // projected[t][j]: the test row in the eigenbasis.
             let projected = [test.Length][]float64
             if d <= m {
@@ -814,6 +1015,10 @@ public class RegressionFamily : IRegressionFamily {
                     r[j] = s
                 }
                 for t in 0 ... test.Length {
+                    if t == 1 {
+                        OperationProbe.Reach("ridge")
+                    }
+                    OperationScope.Check()
                     projected[t] = [d]float64
                     for i in 0 ... d {
                         let v = tc[t][i]
@@ -830,18 +1035,39 @@ public class RegressionFamily : IRegressionFamily {
                 size = m
                 let xc = [m][]float64
                 for i in 0 ... m {
+                    OperationScope.Check()
                     xc[i] = [d]float64
                     for j in 0 ... d {
                         xc[i][j] = train[i][j] - xMean[j]
                     }
                 }
                 let k = [m * m]float64
+                var trace = 0.0
                 for i in 0 ... m {
+                    OperationScope.Check()
                     for j in 0 ... i + 1 {
                         let v = VectorMath.Dot64(xc[i], xc[j])
                         k[i * m + j] = v
                         k[j * m + i] = v
                     }
+                    trace += k[i * m + i]
+                }
+                var smallestAlpha = Double.PositiveInfinity
+                for alpha in alphas {
+                    smallestAlpha = Math.Min(smallestAlpha, alpha)
+                }
+                if WeakRidgePenalty(smallestAlpha, trace) {
+                    let yc = [m]float64
+                    for i in 0 ... m {
+                        yc[i] = y[i] - yMean
+                    }
+                    let rankSquared = OrthogonalizeRidgeRows(xc, yc, trace)
+                    let stable = [alphas.Length][]float64
+                    for a in 0 ... alphas.Length {
+                        let coef = SolveOrthogonalRidgeRows(xc, yc, alphas[a], rankSquared)
+                        stable[a] = Predict(coef, RidgeIntercept(xMean, yMean, coef), test)
+                    }
+                    return stable
                 }
                 let (ev, evec) = Linalg.SymmetricEigen(k, m)
                 values = ev
@@ -855,6 +1081,7 @@ public class RegressionFamily : IRegressionFamily {
                     r[j] = s
                 }
                 for t in 0 ... test.Length {
+                    OperationScope.Check()
                     projected[t] = [m]float64
                     for i in 0 ... m {
                         let kt = VectorMath.Dot64(tc[t], xc[i])
@@ -881,7 +1108,8 @@ public class RegressionFamily : IRegressionFamily {
 
         // Joint choice of (input scale, alpha, gamma) by mean out-of-fold RMSE over repeats. Keys hold nil for an
         // unused scale or gamma. Returns (best key, keys, table, mean out-of-fold predictions).
-        public func ChooseExtended(vectors [][]float64, extra []?[]float64, y []float64, form string, folds int32 = 5, repeats int32 = 3, alphas []?float64 = nil, gammas []?float64 = nil, scales []?float64 = nil) ([]float64?, List[[]float64?], []float64, []float64) {
+        public func ChooseExtended(vectors [][]float64, extra []?[]float64, y []float64, form string, folds int32 = 5, repeats int32 = 3, alphas []?float64 = nil, gammas []?float64 = nil, scales []?float64 = nil, cancellationToken CancellationToken = default(CancellationToken)) ([]float64?, List[[]float64?], []float64, []float64) {
+            using let operation = OperationScope.Enter(cancellationToken)
             let kernel = form == "kernel_ridge"
             let alphaGrid = NonEmpty(alphas) ?? (if kernel {
                 KernelAlphas
@@ -900,6 +1128,7 @@ public class RegressionFamily : IRegressionFamily {
             }
             let keys = List[[]float64?]()
             for s in scaleGrid {
+                OperationScope.Check()
                 for a in alphaGrid {
                     for g in gammaGrid {
                         keys.Add([]float64?{s, a, g})
@@ -909,13 +1138,16 @@ public class RegressionFamily : IRegressionFamily {
             let n = y.Length
             let oof = [keys.Count][][]float64
             for key in 0 ... keys.Count {
+                OperationScope.Check()
                 oof[key] = [repeats][]float64
                 for r in 0 ... repeats {
                     oof[key][r] = [n]float64
                 }
             }
             for repeat in 0 ... repeats {
+                OperationScope.Check()
                 for fold in StratifiedFolds(y, folds, int64(repeat)) {
+                    OperationScope.Check()
                     let train = FamilyArrays.SetDiff(FamilyArrays.Range(n), fold)
                     let yTrain = FamilyArrays.Pick64(y, train)
                     var mean []float64 = []float64{}
@@ -985,6 +1217,7 @@ public class RegressionFamily : IRegressionFamily {
         private func Nullables(values []float64) []float64? {
             let r = [values.Length]float64?
             for i in 0 ... values.Length {
+                OperationScope.Check()
                 r[i] = values[i]
             }
             return r
@@ -1012,7 +1245,8 @@ public class RegressionFamily : IRegressionFamily {
         // Fits and reports a regression family (Venn `register` for a plain ridge, `register_extended` for kernel
         // ridge or extra inputs, plus the registration checks of `_register_regression`). Rows are normalised to
         // unit length. `extra` holds one row of `inputNames` features per example (see InputFeatures).
-        public func Fit(name string, tag VectorTag, values [][]float64, y []float64, form string = "ridge", seed int64 = 0, split FamilySplit? = nil, folds int32 = 5, repeats int32 = 3, alphas []?float64 = nil, extra []?[]float64 = nil, inputNames []?string = nil, gammas []?float64 = nil, scales []?float64 = nil) RegressionFamily {
+        public func Fit(name string, tag VectorTag, values [][]float64, y []float64, form string = "ridge", seed int64 = 0, split FamilySplit? = nil, folds int32 = 5, repeats int32 = 3, alphas []?float64 = nil, extra []?[]float64 = nil, inputNames []?string = nil, gammas []?float64 = nil, scales []?float64 = nil, cancellationToken CancellationToken = default(CancellationToken)) RegressionFamily {
+            using let operation = OperationScope.Enter(cancellationToken)
             let started = Stopwatch.StartNew()
             if name.Length < 1 || name.Length > 128 {
                 throw ContractError("family_name", "Family name must contain 1..128 characters")
@@ -1030,6 +1264,45 @@ public class RegressionFamily : IRegressionFamily {
             if values.Length < 10 || values.Length > 1000000 {
                 throw ContractError("family_examples", "Register 10..1000000 examples")
             }
+            if form == "kernel_ridge" && values.Length > 512 {
+                throw ContractError("family_examples", "kernel_ridge supports at most 512 examples", 413)
+            }
+            for grid in[]([]?float64){alphas, gammas, scales} {
+                if let entries = grid {
+                    if entries.Length < 1 || entries.Length > 32 {
+                        throw ContractError("family_grid", "Regression grids must contain 1..32 finite positive values")
+                    }
+                    for entry in entries {
+                        if !Double.IsFinite(entry) || entry <= 0 {
+                            throw ContractError(
+                                "family_grid",
+                                "Regression grids must contain 1..32 finite positive values"
+                            )
+                        }
+                    }
+                }
+            }
+            let alphaCount = alphas?.Length ??
+                (
+                if form == "kernel_ridge" {
+                    KernelAlphas.Length
+                } else {
+                    Alphas.Length
+                }
+            )
+            let gammaCount = if form == "kernel_ridge" {
+                gammas?.Length ?? Gammas.Length
+            } else {
+                1
+            }
+            let scaleCount = if extra != nil {
+                scales?.Length ?? InputScales.Length
+            } else {
+                1
+            }
+            if int64(alphaCount) * int64(gammaCount) * int64(scaleCount) > 256 {
+                throw ContractError("family_grid", "Regression grids support at most 256 combined settings")
+            }
             if y.Length != values.Length || !FamilyArrays.FiniteRows(values, tag.Dimensions) {
                 throw ContractError("family_examples", "Rows must be finite single vectors with finite targets")
             }
@@ -1046,8 +1319,17 @@ public class RegressionFamily : IRegressionFamily {
                     throw ContractError("family_inputs", "Give one finite row of named inputs per example")
                 }
             }
-            if folds < 2 || repeats < 1 {
-                throw ContractError("family_cv", "cv needs at least two folds and one repeat")
+            if folds < 2 || folds > 20 || repeats < 1 || repeats > 10 {
+                throw ContractError("family_cv", "cv needs 2..20 folds and 1..10 repeats")
+            }
+            let settings = int64(alphaCount) * int64(gammaCount) * int64(scaleCount)
+            if settings * int64(folds) * int64(repeats) > 1024 ||
+                settings * int64(repeats) * int64(values.Length) > 32000000 {
+                throw ContractError(
+                    "family_cv",
+                    "cv exceeds the budget of 1024 fits or 32000000 prediction cells; reduce rows, grids or repeats",
+                    413
+                )
             }
             let x = FamilyArrays.UnitRows(values)
             let parts = split ?? DefaultSplit(y, seed)
@@ -1121,6 +1403,7 @@ public class RegressionFamily : IRegressionFamily {
                 report["inputs"] = Js.FromStrings(inputs)
                 let bySetting = JsonObject()
                 for i in 0 ... keys.Count {
+                    OperationScope.Check()
                     bySetting["[${PyJson(keys[i][0])}, ${PyJson(keys[i][1])}, ${PyJson(keys[i][2])}]"] = table[i]
                 }
                 report["cv_rmse_by_setting"] = bySetting

@@ -628,7 +628,7 @@ These were hit while writing Hyperplane. Recheck them when you upgrade the SDK.
 | Symptom | Workaround |
 | --- | --- |
 | Many `GS0157`/`GS0125`/`GS0130` errors ("Cannot find type", "Variable doesn't exist") in code that looks correct | An earlier parse error closed the class early. Fix the first non-cascade error (often `GS0005` or `GS0366`) and rebuild. |
-| `map`, `case` or `shared` used as a variable name | These are keywords. Rename the variable (for example `weightMap`, `item`). Using `map` gives `GS0366` and a cascade. |
+| `map`, `case`, `shared` or `open` used as a variable name | These are keywords. Rename the variable (for example `weightMap`, `item`, `openFailure`). Using `map` gives `GS0366` and a cascade. |
 | `if let x = F()` where `F` returns a non-nullable type (`GS0296`) | Use `let x = F()`, or add a `T?`-returning variant (for example `FindStore` next to `Store`). |
 | `guard x.TryGetValue(k, out let v) else { ... }` | `guard` only accepts `guard let`. Use `if x.TryGetValue(k, out let v) { ... }`; an out variable is only non-null inside a positive `if`. |
 | `Dictionary.GetValueOrDefault` on a class-valued dictionary is typed non-null, so `guard let` rejects it | Use `TryGetValue` in an `if`, or cast with `as` to a nullable type. |
@@ -641,6 +641,7 @@ These were hit while writing Hyperplane. Recheck them when you upgrade the SDK.
 | `Volatile.Read(ref x)` (`GS0235`) | The parameter is `in`: write `Volatile.Read(in x)`. |
 | Statement that starts with a nested indexer call, such as `a[b.c[i]].Add(i)` (`GS0124`) | Store the inner value in a temporary first: `let key = b.c[i]` then `a[key].Add(i)`. |
 | A lambda (closure) inside an interface default method body (`GS9998`, "Closure field 'self' has no emitted FieldDef") | Move the logic to a class or a `shared` helper. |
+| Adding a default interface overload with the same name as an abstract method causes existing implementers to fail with `GS0187` | Give the default method a distinct name (for example `AnswersWithCancellation`) to preserve existing implementations. |
 | A `data class` property named `Split` | It conflicts with member lookup in some call sites. Use another name (for example `Partition`). |
 | `JsonArray.Add(x)` with a non-`JsonNode` static type | Binds the generic `Add<T>`, which uses reflection: `IL2026`/`IL3050` warnings and a `NotSupportedException` under NativeAOT. Convert to `JsonNode?` first (Hyperplane uses `Js.Add(array, node)`). |
 | `Uri.TryCreate(value, kind, out let u)` where `u` is needed after the call | The out variable is only usable inside a positive `if`. Use `if Uri.TryCreate(...) { ... }`, or `try { Uri(value) } catch (e UriFormatException) { ... }`. |

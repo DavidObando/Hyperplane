@@ -8,7 +8,405 @@ import System.Text.Json.Nodes
 import Xunit
 
 public class OutcomeTests {
-    private func Tag(dims int32) VectorTag -> VectorTag("experimental:test", "0123456789abcdef0123456789abcdef01234567", "unit", dims)
+    @Fact
+    public func NeighborOrderingKeepsInsertionTiesAndPooledBaselinesStable() {
+        let store = InMemoryOutcomeStore(Tag(2))
+        store.Add("a-first", "a", []float32{0, 1}, 10)
+        store.Add("a-second", "a", []float32{0, -1}, 20)
+        store.Add("b-first", "b", []float32{0, 1}, 90)
+        store.Add("b-second", "b", []float32{-1, 0}, 80)
+        let states = [][]float32{[]float32{1, 0}}
+        let options = []string{"a", "b"}
+        let found = store.Search(states, options, 2, nil, false)
+        Assert.Equal("a-first", found["a"][0][0].Id)
+        Assert.Equal("a-second", found["a"][0][1].Id)
+        let policy = OutcomeHeads.ComputeMemoryPolicy(store, states, options, 2)
+        Assert.Equal(15.0, policy.Baseline[0])
+        Assert.Equal(15.0, policy.Utilities[0][0])
+        Assert.Equal(85.0, policy.Utilities[0][1])
+        Assert.Equal(1, policy.Greedy[0])
+    }
+
+    @Fact
+    public func ExactMatchingHonorsFiltersAcrossDuplicateFingerprints() {
+        let store = InMemoryOutcomeStore(Tag(2))
+        store.Add("dev", "a", []float32{1, 0}, 1, Js.Parse("{\"env\":\"dev\"}")!!.AsObject())
+        store.Add("prod", "a", []float32{1, 0}, 2, Js.Parse("{\"env\":\"prod\"}")!!.AsObject())
+        store.Add("far", "a", []float32{0, 1}, 3, Js.Parse("{\"env\":\"prod\"}")!!.AsObject())
+        let result = store.Search([][]float32{[]float32{1, 0}}, []string{"a"}, 2, Js.Parse("{\"env\":\"prod\"}")!!.AsObject(), true)
+        Assert.Single(result["a"][0])
+        Assert.Equal("prod", result["a"][0][0].Id)
+    }
+
+    @Fact
+    public func OutcomeHeadMatchesVennDigestPredictionsAndLossesAndLoadsLegacyAssets() {
+        let f = Fixture.Load("outcome_head.json")
+        let left = Fixture.Mat64(f["left"])
+        let right = Fixture.Mat64(f["right"])
+        let head = BilinearHead(left[0].Length, right[0].Length, left.Length)
+        for i in 0 ... left.Length {
+            Array.Copy(left[i], 0, head.Left, i * left[i].Length, left[i].Length)
+            Array.Copy(right[i], 0, head.Right, i * right[i].Length, right[i].Length)
+        }
+        head.Bias[0] = Js.Num(f["bias"])!!
+        Assert.Equal(Js.Str(f["digest"]), head.Digest())
+        let states = Fixture.Mat(f["states"])
+        let options = Fixture.Mat(f["options"])
+        let expected = Fixture.Mat64(f["logits"])
+        let actual = head.Predict(states, options)
+        let labels = [states.Length]int32
+        let rows = [states.Length]int32
+        for i in 0 ... states.Length {
+            Fixture.Close(expected[i], actual[i], 1e-12)
+            labels[i] = Js.Int(f["labels"]!![i])!!
+            rows[i] = i
+        }
+        Assert.Equal(Js.Num(f["loss_u"])!!, OutcomeHeads.MeanLoss(head, states, labels, options, nil, rows), 12)
+        Assert.Equal(
+            Js.Num(f["loss_w"])!!,
+            OutcomeHeads.MeanLoss(head, states, labels, options, Fixture.Vec64(f["weights"]), rows),
+            12
+        )
+        let family = OutcomeHeadFamily(
+            head,
+            []string{"a", "b", "c", "d"},
+            options,
+            Tag(states[0].Length),
+            "bc",
+            "maximize",
+            JsonObject(),
+            JsonObject()
+        )
+        let directory = Fixture.TempDir()
+        family.Save(directory)
+        Assert.Equal(family.Sha256, OutcomeHeadFamily.Load(directory).Sha256)
+        let path = Path.Combine(directory, "family.json")
+        let manifest = Js.Parse(File.ReadAllText(path))!!.AsObject()
+        manifest.Remove("digest_algorithm")
+        manifest["sha256"] = Js.Clone(f["legacy_digest"])
+        File.WriteAllText(path, Js.Write(manifest))
+        Assert.Equal(family.Sha256, OutcomeHeadFamily.Load(directory).Sha256)
+        for checksum in[]string{Js.Str(f["legacy_digest"])!!, family.Sha256} {
+            manifest["sha256"] = checksum
+            for marker in[]string{"null", "123", "true", "{}", "[]", "\"unknown\""} {
+                manifest["digest_algorithm"] = Js.Parse(marker)
+                File.WriteAllText(path, Js.Write(manifest))
+                Assert.Throws[InvalidDataException](() -> OutcomeHeadFamily.Load(directory))
+            }
+        }
+        manifest["sha256"] = Js.Clone(f["legacy_digest"])
+        manifest["digest_algorithm"] = "venn-state-dict-f32-v1"
+        File.WriteAllText(path, Js.Write(manifest))
+        Assert.Throws[InvalidDataException](() -> OutcomeHeadFamily.Load(directory))
+        manifest.Remove("digest_algorithm")
+        manifest["sha256"] = String('0', 64)
+        File.WriteAllText(path, Js.Write(manifest))
+        Assert.Throws[InvalidDataException](() -> OutcomeHeadFamily.Load(directory))
+    }
+
+    @Fact
+    public func OutcomeTrainingRejectsNonfiniteDataAndReportsNumericalFailureClearly() {
+        let states = [][]float32{[]float32{1,0}, []float32{0,1}, []float32{1,1}}
+        let options = [][]float32{[]float32{1,0}, []float32{0,1}}
+        let records = OutcomeRecords(states, []int32{0,1,0}, []float64{1,2,3}, []int32{0,1,2})
+        let labels = []int32{0,1,0}
+        states[0][0] = Single.NaN
+        Assert.Equal("outcome_request", Assert.Throws[ContractError](() -> OutcomeHeads.Fit(records, labels, options)).Code)
+        states[0][0] = 1
+        Assert.Equal("outcome_request", Assert.Throws[ContractError](
+            () -> OutcomeHeads.Fit(records, labels, [][]float32{})).Code)
+        Assert.Equal("outcome_request", Assert.Throws[ContractError](
+            () -> OutcomeHeads.Fit(records, labels, options, []float64{1,Double.PositiveInfinity,1})).Code)
+        let initial = BilinearHead(2, 2, 2)
+        Array.Fill(initial.Left, Double.MaxValue)
+        Array.Fill(initial.Right, Double.MaxValue)
+        let error = Assert.Throws[ContractError](() -> OutcomeHeads.Fit(records, labels, options, warmStart: initial))
+        Assert.Equal("outcome_training", error.Code)
+    }
+
+    @Fact
+    public func NonfiniteOutcomePriorsAndFiltersAreRejected() {
+        let (store, tag) = Seeded()
+        let service = OutcomeService(1)
+        let handle = service.RegisterStore(store)
+        let qs = Question(handle, 2)
+        qs["pick"]!!["unsupported_value"] = Js.Parse("1e400")
+        Assert.Equal(
+            "outcome_request",
+            Assert.Throws[ContractError](() -> service.DecideBatch(State(tag, []float32{1, 0}), qs)).Code
+        )
+        qs["pick"]!!.AsObject().Remove("unsupported_value")
+        qs["pick"]!!["filters"] = Js.Parse("{\"value\":1e400}")
+        Assert.Equal(
+            "outcome_request",
+            Assert.Throws[ContractError](() -> service.DecideBatch(State(tag, []float32{1, 0}), qs)).Code
+        )
+    }
+
+    @Fact
+    public func HealthyFileStoresOpenWithoutWritesOrFileMutation() {
+        for populated in []bool{false, true} {
+            let dir = Fixture.TempDir()
+            let store = FileOutcomeStore.Open(dir, Tag(2))
+            if populated {
+                store.Add("café", "a", []float32{1, 0}, 2.0)
+            }
+            let vectorsPath = Path.Combine(dir, "vectors.f32")
+            let casesPath = Path.Combine(dir, "cases.jsonl")
+            if populated {
+                File.WriteAllText(casesPath, File.ReadAllText(casesPath).Replace("\n", "\r\n") + "\r\n")
+            }
+            let stamp = DateTime(2001, 2, 3, 4, 5, 6, DateTimeKind.Utc)
+            File.SetLastWriteTimeUtc(vectorsPath, stamp)
+            File.SetLastWriteTimeUtc(casesPath, stamp)
+            let vectorTime = File.GetLastWriteTimeUtc(vectorsPath)
+            let caseTime = File.GetLastWriteTimeUtc(casesPath)
+            let vectors = File.ReadAllBytes(vectorsPath)
+            let cases = File.ReadAllBytes(casesPath)
+            Directory.CreateDirectory(casesPath + ".pending")
+            using let heldVectors = FileStream(vectorsPath, FileMode.Open, FileAccess.Read, FileShare.Read)
+            using let heldCases = FileStream(casesPath, FileMode.Open, FileAccess.Read, FileShare.Read)
+            File.SetAttributes(vectorsPath, FileAttributes.ReadOnly)
+            File.SetAttributes(casesPath, FileAttributes.ReadOnly)
+            let directoryMode = if OperatingSystem.IsWindows() {
+                UnixFileMode.None
+            } else {
+                File.GetUnixFileMode(dir)
+            }
+            if !OperatingSystem.IsWindows() {
+                File.SetUnixFileMode(dir, UnixFileMode.UserRead | UnixFileMode.UserExecute)
+            }
+            try {
+                let reopened = FileOutcomeStore.Open(dir)
+                Assert.Equal(if populated { 1 } else { 0 }, reopened.Count)
+                let found = reopened.Search([][]float32{[]float32{1, 0}}, []string{"a"}, 1, nil, false)
+                if populated {
+                    Assert.Equal("café", found["a"][0][0].Id)
+                } else {
+                    Assert.Empty(found["a"][0])
+                }
+                Assert.Equal(vectors, File.ReadAllBytes(vectorsPath))
+                Assert.Equal(cases, File.ReadAllBytes(casesPath))
+                Assert.Equal(vectorTime, File.GetLastWriteTimeUtc(vectorsPath))
+                Assert.Equal(caseTime, File.GetLastWriteTimeUtc(casesPath))
+            } finally {
+                if !OperatingSystem.IsWindows() {
+                    File.SetUnixFileMode(dir, directoryMode)
+                }
+                File.SetAttributes(vectorsPath, FileAttributes.Normal)
+                File.SetAttributes(casesPath, FileAttributes.Normal)
+            }
+        }
+    }
+
+    @Fact
+    public func LegacyEmptyStoresOpenReadOnlyWithoutCreatingDataFilesAndCanAppendLater() {
+        let dir = Fixture.TempDir()
+        let created = FileOutcomeStore.Open(dir, Tag(2))
+        let vectors = Path.Combine(dir, "vectors.f32")
+        let cases = Path.Combine(dir, "cases.jsonl")
+        Assert.Equal(0L, FileInfo(vectors).Length)
+        Assert.Equal(0L, FileInfo(cases).Length)
+        File.Delete(vectors)
+        File.Delete(cases)
+        let manifest = Path.Combine(dir, "store.json")
+        let original = File.ReadAllBytes(manifest)
+        let mode = if OperatingSystem.IsWindows() {
+            UnixFileMode.None
+        } else {
+            File.GetUnixFileMode(dir)
+        }
+        File.SetAttributes(manifest, FileAttributes.ReadOnly)
+        if !OperatingSystem.IsWindows() {
+            File.SetUnixFileMode(dir, UnixFileMode.UserRead | UnixFileMode.UserExecute)
+        }
+        try {
+            let reopened = FileOutcomeStore.Open(dir)
+            Assert.Equal(0, reopened.Count)
+            Assert.Empty(reopened.Search([][]float32{[]float32{1, 0}}, []string{"a"}, 1, nil, false)["a"][0])
+            Assert.False(File.Exists(vectors))
+            Assert.False(File.Exists(cases))
+            Assert.Equal(original, File.ReadAllBytes(manifest))
+        } finally {
+            if !OperatingSystem.IsWindows() {
+                File.SetUnixFileMode(dir, mode)
+            }
+            File.SetAttributes(manifest, FileAttributes.Normal)
+        }
+        let writable = FileOutcomeStore.Open(dir)
+        writable.Add("first", "a", []float32{0, 1}, 2)
+        Assert.Equal(1, FileOutcomeStore.Open(dir).Count)
+        Assert.Equal("first", writable.Search([][]float32{[]float32{0, 1}}, []string{"a"}, 1, nil, true)["a"][0][0].Id)
+    }
+
+    @Fact
+    public func TornCasesAreRepairedWithoutRewritingHealthyVectors() {
+        let dir = Fixture.TempDir()
+        let store = FileOutcomeStore.Open(dir, Tag(2))
+        store.Add("café", "a", []float32{1, 0}, 2.0)
+        let vectorsPath = Path.Combine(dir, "vectors.f32")
+        let casesPath = Path.Combine(dir, "cases.jsonl")
+        let vectors = File.ReadAllBytes(vectorsPath)
+        let cases = File.ReadAllText(casesPath)
+        File.AppendAllText(casesPath, "{\"id\":\"torn")
+        using let held = FileStream(vectorsPath, FileMode.Open, FileAccess.Read, FileShare.Read)
+        File.SetAttributes(vectorsPath, FileAttributes.ReadOnly)
+        try {
+            let reopened = FileOutcomeStore.Open(dir)
+            Assert.Equal(1, reopened.Count)
+            Assert.Equal(vectors, File.ReadAllBytes(vectorsPath))
+            Assert.Equal(cases, File.ReadAllText(casesPath))
+            Assert.Equal("café", reopened.Search([][]float32{[]float32{1, 0}}, []string{"a"}, 1, nil, false)["a"][0][0].Id)
+        } finally {
+            File.SetAttributes(vectorsPath, FileAttributes.Normal)
+        }
+    }
+
+    @Fact
+    public func FileStoreRepairsTornAppendsAndCanAppendAgain() {
+        for mode in[]string{"extra-vectors", "partial-case", "short-vectors", "vectors-only"} {
+            let dir = Fixture.TempDir()
+            let store = FileOutcomeStore.Open(dir, Tag(2))
+            store.Add("first", "a", []float32{1, 0}, 2.0)
+            store.Add("second", "a", []float32{0, 1}, 4.0)
+            let vectorsPath = Path.Combine(dir, "vectors.f32")
+            let casesPath = Path.Combine(dir, "cases.jsonl")
+            if mode == "extra-vectors" || mode == "partial-case" {
+                let bytes = File.ReadAllBytes(vectorsPath)
+                let extra = [bytes.Length + 11]byte
+                Array.Copy(bytes, extra, bytes.Length)
+                File.WriteAllBytes(vectorsPath, extra)
+            }
+            if mode == "partial-case" {
+                File.AppendAllText(casesPath, "{\"id\":\"torn")
+            } else if mode == "short-vectors" {
+                File.WriteAllBytes(vectorsPath, File.ReadAllBytes(vectorsPath)[.. 11])
+            } else if mode == "vectors-only" {
+                File.Delete(casesPath)
+            }
+            let expected = if mode == "vectors-only" {
+                0
+            } else if mode == "short-vectors" {
+                1
+            } else {
+                2
+            }
+            let reopened = FileOutcomeStore.Open(dir)
+            Assert.Equal(expected, reopened.Count)
+            Assert.Equal(int64(expected * 8), FileInfo(vectorsPath).Length)
+            Assert.Equal(expected, File.ReadAllLines(casesPath).Length)
+            reopened.Add("next", "b", []float32{1, 1}, 9.0)
+            let again = FileOutcomeStore.Open(dir)
+            Assert.Equal(expected + 1, again.Count)
+            let found = again.Search([][]float32{[]float32{1, 1}}, []string{"b"}, 1, nil, false)
+            Assert.Equal("next", found["b"][0][0].Id)
+        }
+    }
+
+    @Fact
+    public func FileStoreRollsBackPartialWritesAndFlushFailuresInAppendMode() {
+        for file in []string{"vectors.f32", "cases.jsonl"} {
+            for flush in []bool{false, true} {
+                let dir = Fixture.TempDir()
+                let store = FileOutcomeStore.Open(dir, Tag(2))
+                store.Add("first", "a", []float32{1, 0}, 2.0)
+                let vectorsPath = Path.Combine(dir, "vectors.f32")
+                let casesPath = Path.Combine(dir, "cases.jsonl")
+                let beforeVectors = File.ReadAllBytes(vectorsPath)
+                let beforeCases = File.ReadAllBytes(casesPath)
+                let failure = IOException("injected append failure")
+                let error = Assert.Throws[IOException](() -> store.AddWithStreams(
+                    "failed", "b", []float32{0, 1}, 4.0, nil,
+                    path -> {
+                        if Path.GetFileName(path) == file {
+                            return FaultingAppendStream(path, failure, flush)
+                        }
+                        return FileStream(path, FileMode.Append, FileAccess.Write)
+                    }))
+                Assert.Same(failure, error)
+                Assert.Equal(1, store.Count)
+                Assert.Equal(beforeVectors, File.ReadAllBytes(vectorsPath))
+                Assert.Equal(beforeCases, File.ReadAllBytes(casesPath))
+                let reopened = FileOutcomeStore.Open(dir)
+                Assert.Equal(1, reopened.Count)
+                reopened.Add("next", "b", []float32{0, 1}, 6.0)
+                Assert.Equal(2, FileOutcomeStore.Open(dir).Count)
+            }
+        }
+    }
+
+    @Fact
+    public func FailedAppendRollbackPoisonsWritesAndReopenRepairsTheConsistentPrefix() {
+        for failedFile in[]string{"vectors.f32", "cases.jsonl"} {
+            let dir = Fixture.TempDir()
+            let store = FileOutcomeStore.Open(dir, Tag(2))
+            store.Add("first", "a", []float32{1, 0}, 2)
+            let casesPath = Path.Combine(dir, "cases.jsonl")
+            let originalCases = File.ReadAllBytes(casesPath)
+            let appendFailure = IOException("original partial append failure")
+            let rollbackFailure = IOException("injected vector rollback failure")
+            let streams = List[FaultingAppendStream]()
+            let error = Assert.Throws[AggregateException](
+                () -> store.AddWithStreams(
+                    "failed",
+                    "b",
+                    []float32{0, 1},
+                    4,
+                    nil,
+                    path -> {
+                        let stream = FaultingAppendStream(path, appendFailure, false)
+                        stream.FailOnWrite = Path.GetFileName(path) == failedFile
+                        if Path.GetFileName(path) == "vectors.f32" {
+                            stream.RollbackFailure = rollbackFailure
+                        }
+                        streams.Add(stream)
+                        return stream
+                    }
+                )
+            )
+            Assert.Same(appendFailure, error.InnerExceptions[0])
+            Assert.Same(rollbackFailure, error.InnerExceptions[1])
+            Assert.Contains("original partial append failure", error.ToString())
+            Assert.Equal(1, streams[0].RollbackCalls)
+            Assert.Equal(1, streams[1].RollbackCalls)
+            Assert.Equal(originalCases, File.ReadAllBytes(casesPath))
+            Assert.Equal(1, store.Count)
+            let length = FileInfo(Path.Combine(dir, "vectors.f32")).Length
+            let refused = Assert.Throws[InvalidOperationException](() -> store.Add("later", "b", []float32{1, 1}, 6))
+            Assert.Same(error, refused.InnerException)
+            Assert.Equal(length, FileInfo(Path.Combine(dir, "vectors.f32")).Length)
+            Assert.Equal(1, store.Count)
+            let recovered = FileOutcomeStore.Open(dir)
+            Assert.Equal(1, recovered.Count)
+            Assert.Equal(8L, FileInfo(Path.Combine(dir, "vectors.f32")).Length)
+            recovered.Add("acknowledged", "b", []float32{1, 1}, 8)
+            let again = FileOutcomeStore.Open(dir)
+            Assert.Equal(2, again.Count)
+            Assert.Equal(
+                "acknowledged",
+                again.Search([][]float32{[]float32{1, 1}}, []string{"b"}, 1, nil, true)["b"][0][0].Id
+            )
+            Assert.Equal([]float32{1, 1}, again.Export()["b"].Vectors[0])
+        }
+    }
+
+    @Fact
+    public func FileStoreDoesNotPublishFailedDiskAppendToMemory() {
+        let dir = Fixture.TempDir()
+        let store = FileOutcomeStore.Open(dir, Tag(2))
+        store.Add("first", "a", []float32{1, 0}, 2.0)
+        using let held = FileStream(Path.Combine(dir, "cases.jsonl"), FileMode.Open, FileAccess.Read, FileShare.None)
+        Assert.ThrowsAny[IOException](() -> store.Add("failed", "b", []float32{0, 1}, 4.0))
+        Assert.Equal(1, store.Count)
+        Assert.Equal(8L, FileInfo(Path.Combine(dir, "vectors.f32")).Length)
+    }
+
+    private func Tag(dims int32) VectorTag -> VectorTag(
+        "experimental:test",
+        "0123456789abcdef0123456789abcdef01234567",
+        "unit",
+        dims
+    )
 
     private func State(tag VectorTag, v []float32) JsonArray {
         let s = JsonObject()
@@ -149,6 +547,28 @@ public class OutcomeTests {
         Assert.Equal(384, counts[0])
         Assert.Equal(128, counts[1])
         Assert.Equal(128, counts[2])
+    }
+
+    @Fact
+    public func SingleOptionOutcomeFamiliesTrainAndAnswerWithZeroCrossEntropy() {
+        let tag = Tag(2)
+        let store = InMemoryOutcomeStore(tag)
+        for i in 0 ... 400 {
+            store.Add("c$i", "only", []float32{1, float32(i % 3)}, 2.0)
+        }
+        let service = OutcomeService(1)
+        let handle = service.RegisterStore(store)
+        for objective in []string{"bc", "awr"} {
+            let summary = service.RegisterFamily(objective, handle, []string{"only"}, objective: objective,
+                rank: 2, maxEpochs: 1)
+            let losses = summary["report"]!!["losses"]!!
+            for split in []string{"train", "early_stop", "report"} {
+                Assert.Equal(0.0, Js.Num(losses[split])!!)
+            }
+            let questions = Js.Parse("{\"p\":{\"type\":\"nearest_outcome\",\"family\":\"$objective\"}}")!!.AsObject()
+            let response = service.DecideBatch(State(tag, []float32{1, 0}), questions)
+            Assert.Equal("only", Js.Str(response["results"]!![0]!!["answers"]!!["p"]!!["answer"]))
+        }
     }
 
     @Fact

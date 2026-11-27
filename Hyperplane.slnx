@@ -21,6 +21,7 @@
   </Folder>
   <Folder Name="/test/">
     <Project Path="test/Hyperplane.AotSmoke/Hyperplane.AotSmoke.csproj" Type="C#" />
+    <Project Path="test/Hyperplane.ServerConcurrency/Hyperplane.ServerConcurrency.csproj" Type="C#" />
     <Project Path="test/Hyperplane.Tests/Hyperplane.Tests.gsproj" Type="C#" />
   </Folder>
 </Solution>

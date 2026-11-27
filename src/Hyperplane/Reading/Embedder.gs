@@ -3,6 +3,7 @@ package Hyperplane
 import System
 import System.Collections.Generic
 import System.IO
+import System.Linq
 import System.Security.Cryptography
 import System.Text
 import System.Text.Json.Nodes
@@ -96,32 +97,64 @@ public class CachedEmbedder : IEmbedder {
     public prop Profile EmbedderProfile -> inner.Profile
 
     public func Embed(texts []string, cancellationToken CancellationToken = default(CancellationToken)) [][]float32 {
+        let (result, keys, missing, duplicates) = ReadBatch(texts, cancellationToken)
+        if missing.Length > 0 {
+            let pending = missing.Select(i -> texts[i]).ToArray()
+            FinishBatch(result, keys, missing, duplicates, inner.Embed(pending, cancellationToken), cancellationToken)
+        }
+        return result
+    }
+
+    public async func EmbedAsync(texts []string, cancellationToken CancellationToken = default(CancellationToken)) [][]float32 {
+        let (result, keys, missing, duplicates) = ReadBatch(texts, cancellationToken)
+        if missing.Length > 0 {
+            let pending = missing.Select(i -> texts[i]).ToArray()
+            let rows = await inner.EmbedAsync(pending, cancellationToken).ConfigureAwait(false)
+            FinishBatch(result, keys, missing, duplicates, rows, cancellationToken)
+        }
+        return result
+    }
+
+    private func ReadBatch(texts []string, cancellationToken CancellationToken) ([][]float32, []string, []int32, Dictionary[int32, int32]) {
+        cancellationToken.ThrowIfCancellationRequested()
         let result = [texts.Length][]float32
         let missingIdx = List[int32]()
+        let first = Dictionary[string, int32]()
+        let duplicates = Dictionary[int32, int32]()
         let keys = [texts.Length]string
         for i in 0 ... texts.Length {
+            cancellationToken.ThrowIfCancellationRequested()
             keys[i] = EmbeddingKeys.Key(inner.Profile, texts[i])
             if let v = TryGet(keys[i]) {
                 result[i] = v
                 Interlocked.Increment(ref Hits)
+            } else if first.TryGetValue(keys[i], out let previous) {
+                duplicates[i] = previous
+                Interlocked.Increment(ref Hits)
             } else {
+                first[keys[i]] = i
                 missingIdx.Add(i)
             }
         }
-        if missingIdx.Count > 0 {
-            Interlocked.Add(ref Misses, int64(missingIdx.Count))
-            let pending = [missingIdx.Count]string
-            for j in 0 ... missingIdx.Count {
-                pending[j] = texts[missingIdx[j]]
-            }
-            let rows = inner.Embed(pending, cancellationToken)
-            for j in 0 ... missingIdx.Count {
-                let i = missingIdx[j]
-                result[i] = rows[j]
-                Put(keys[i], rows[j])
-            }
+        Interlocked.Add(ref Misses, int64(missingIdx.Count))
+        return (result, keys, missingIdx.ToArray(), duplicates)
+    }
+
+    private func FinishBatch(result [][]float32, keys []string, missing []int32, duplicates Dictionary[int32, int32],
+        rows [][]float32, cancellationToken CancellationToken) {
+        cancellationToken.ThrowIfCancellationRequested()
+        if rows.Length != missing.Length || !VectorMath.CheckRows(rows, Profile.Dimensions) {
+            throw ContractError("reader_rows", "The reader returned invalid embedding rows", 500)
         }
-        return result
+        for j in 0 ... missing.Length {
+            cancellationToken.ThrowIfCancellationRequested()
+            let i = missing[j]
+            result[i] = rows[j]
+            Put(keys[i], rows[j])
+        }
+        for duplicate in duplicates {
+            result[duplicate.Key] = result[duplicate.Value]
+        }
     }
 
     private func TryGet(key string) []?float32 {
@@ -186,6 +219,7 @@ public class DeterministicEmbedder : IEmbedder {
     public prop Profile EmbedderProfile -> profile
 
     public func Embed(texts []string, cancellationToken CancellationToken = default(CancellationToken)) [][]float32 {
+        cancellationToken.ThrowIfCancellationRequested()
         let rows = [texts.Length][]float32
         for i in 0 ... texts.Length {
             cancellationToken.ThrowIfCancellationRequested()

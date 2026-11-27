@@ -10,6 +10,7 @@ internal shared class FamilyArrays {
     public func Rows(values [][]float64, index []int32) [][]float64 {
         let r = [index.Length][]float64
         for i in 0 ... index.Length {
+            OperationScope.Check()
             r[i] = values[index[i]]
         }
         return r
@@ -18,6 +19,7 @@ internal shared class FamilyArrays {
     public func Pick(values []int32, index []int32) []int32 {
         let r = [index.Length]int32
         for i in 0 ... index.Length {
+            OperationScope.Check()
             r[i] = values[index[i]]
         }
         return r
@@ -26,6 +28,7 @@ internal shared class FamilyArrays {
     public func Pick64(values []float64, index []int32) []float64 {
         let r = [index.Length]float64
         for i in 0 ... index.Length {
+            OperationScope.Check()
             r[i] = values[index[i]]
         }
         return r
@@ -34,6 +37,7 @@ internal shared class FamilyArrays {
     public func PickStrings(values []string, index []int32) []string {
         let r = [index.Length]string
         for i in 0 ... index.Length {
+            OperationScope.Check()
             r[i] = values[index[i]]
         }
         return r
@@ -72,6 +76,7 @@ internal shared class FamilyArrays {
     public func Matrix64(rows [][]float64) JsonArray {
         let a = JsonArray()
         for row in rows {
+            OperationScope.Check()
             Js.Add(a, Js.FromVector64(row))
         }
         return a
@@ -81,6 +86,7 @@ internal shared class FamilyArrays {
     public func UnitRows(rows [][]float64) [][]float64 {
         let r = [rows.Length][]float64
         for i in 0 ... rows.Length {
+            OperationScope.Check()
             var s = 0.0
             for v in rows[i] {
                 s += v * v

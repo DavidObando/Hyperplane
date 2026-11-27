@@ -29,7 +29,7 @@ public shared class Fixture {
     public func Close(expected []float64, actual []float64, tolerance float64 = 1e-5) {
         Assert.Equal(expected.Length, actual.Length)
         for i in 0 ... expected.Length {
-            if Math.Abs(expected[i] - actual[i]) > tolerance * Math.Max(1.0, Math.Abs(expected[i])) {
+            if !Double.IsFinite(actual[i]) || Math.Abs(expected[i] - actual[i]) > tolerance * Math.Max(1.0, Math.Abs(expected[i])) {
                 Assert.Fail("Index $i: expected ${expected[i]}, actual ${actual[i]}")
             }
         }
@@ -44,7 +44,7 @@ public shared class Fixture {
                 return
             }
             let e = Js.Num(expected)!!
-            if Math.Abs(e - a) > tolerance * Math.Max(1.0, Math.Abs(e)) {
+            if !Double.IsFinite(a) || Math.Abs(e - a) > tolerance * Math.Max(1.0, Math.Abs(e)) {
                 Assert.Fail("$path: expected $e, actual $a")
             }
             return

@@ -5,14 +5,15 @@ import System.Collections.Generic
 import System.Diagnostics
 import System.IO
 import System.Text.Json.Nodes
+import System.Threading
 
 // Exported store cases flattened for fitting: float16-rounded state keys, stored option index, outcome and slice
 // (0 train, 1 early stop, 2 report).
-public data class OutcomeRecords(X [][]float32, Action []int32, Outcome []float64, Slice []int32)
+public data class OutcomeRecords(X[][]float32, Action[]int32, Outcome[]float64, Slice[]int32)
 
 // The store's own policy at each state: greedy option index, per-option utilities (NaN if unsupported) and the
 // mean outcome of the k nearest returned cases across all options (the AWR baseline).
-public data class MemoryPolicy(Greedy []int32, Utilities [][]float64, Baseline []float64)
+public data class MemoryPolicy(Greedy[]int32, Utilities[][]float64, Baseline[]float64)
 
 // Rank-r bilinear score per option: (L·x)·(R·o) + bias (Venn `BilinearHead`).
 public class BilinearHead {
@@ -20,10 +21,10 @@ public class BilinearHead {
     public let OptionDimensions int32
     public let Rank int32
     // Row-major [Rank, StateDimensions].
-    public let Left []float64
+    public let Left[]float64
     // Row-major [Rank, OptionDimensions].
-    public let Right []float64
-    public let Bias []float64
+    public let Right[]float64
+    public let Bias[]float64
 
     public init(stateDimensions int32, optionDimensions int32, rank int32 = 16, seed int64 = 0) {
         StateDimensions = stateDimensions
@@ -76,10 +77,11 @@ public class BilinearHead {
         return s
     }
 
-    public func Predict(x [][]float32, options [][]float32) [][]float64 {
+    public func Predict(x[][]float32, options[][]float32)[][]float64 {
         let v = OptionProjections(options)
         let r = [x.Length][]float64
         for i in 0 ... x.Length {
+            OperationScope.Check()
             r[i] = Scores(x[i], v)
         }
         return r
@@ -117,28 +119,43 @@ public class BilinearHead {
         }
     }
 
-    // SHA-256 of the float32 weights in state-dict order (left, right, bias).
+    // PyTorch state_dict visits direct parameters before child modules: bias, left.weight, right.weight.
     public func Digest() string {
         let rows = [3][]float32
-        rows[0] = VectorMath.ToFloat32(Left)
-        rows[1] = VectorMath.ToFloat32(Right)
-        rows[2] = []float32{float32(Bias[0])}
+        rows[0] = []float32{float32(Bias[0])}
+        rows[1] = VectorMath.ToFloat32(Left)
+        rows[2] = VectorMath.ToFloat32(Right)
         return Hashing.Sha256Hex(Hashing.Float32Bytes(rows))
+    }
+
+    internal func LegacyDigest() string {
+        return Hashing.Sha256Hex(Hashing.Float32Bytes(
+            [][]float32{VectorMath.ToFloat32(Left), VectorMath.ToFloat32(Right), []float32{float32(Bias[0])}}
+        ))
     }
 }
 
 // A compiled outcome head: answers nearest_outcome questions without a store lookup.
 public class OutcomeHeadFamily {
     public let Head BilinearHead
-    public let Options []string
-    public let OptionVectors [][]float32
+    public let Options[]string
+    public let OptionVectors[][]float32
     public let Tag VectorTag
     public let Objective string
     public let Goal string
     public let MemoryQuestion JsonObject
     public let Report JsonObject
 
-    public init(head BilinearHead, options []string, optionVectors [][]float32, tag VectorTag, objective string, goal string, memoryQuestion JsonObject, report JsonObject) {
+    public init(
+        head BilinearHead,
+        options[]string,
+        optionVectors[][]float32,
+        tag VectorTag,
+        objective string,
+        goal string,
+        memoryQuestion JsonObject,
+        report JsonObject
+    ) {
         Head = head
         Options = options
         OptionVectors = optionVectors
@@ -151,7 +168,7 @@ public class OutcomeHeadFamily {
 
     public prop Sha256 string -> Head.Digest()
 
-    public func Predict(vectors [][]float32) [][]float64 -> Head.Predict(vectors, OptionVectors)
+    public func Predict(vectors[][]float32)[][]float64 -> Head.Predict(vectors, OptionVectors)
 
     // Writes `family.json` and `weights.safetensors` into `directory`.
     public func Save(directory string) {
@@ -168,6 +185,7 @@ public class OutcomeHeadFamily {
         o["memory_question"] = MemoryQuestion.DeepClone()
         o["report"] = Report.DeepClone()
         o["sha256"] = Sha256
+        o["digest_algorithm"] = "venn-state-dict-f32-v1"
         File.WriteAllText(Path.Combine(directory, "family.json"), Js.Write(o, true, true) + "\n")
     }
 
@@ -180,9 +198,21 @@ public class OutcomeHeadFamily {
             for i in 0 ... options.Length {
                 options[i] = Js.Str(arr[i])!!
             }
-            let family = OutcomeHeadFamily(head, options, Js.Matrix(o["option_vectors"])!!, VectorTag.Parse(o["tag"]),
-                Js.Str(o["objective"])!!, Js.Str(o["goal"])!!, Js.Obj(o["memory_question"])!!, Js.Obj(o["report"])!!)
-            if Js.Str(o["sha256"]) != family.Sha256 {
+            let family = OutcomeHeadFamily(
+                head,
+                options,
+                Js.Matrix(o["option_vectors"])!!,
+                VectorTag.Parse(o["tag"]),
+                Js.Str(o["objective"])!!,
+                Js.Str(o["goal"])!!,
+                Js.Obj(o["memory_question"])!!,
+                Js.Obj(o["report"])!!
+            )
+            let algorithm = Js.Str(Js.Get(o, "digest_algorithm"))
+            let marked = o.ContainsKey("digest_algorithm")
+            let digest = Js.Str(o["sha256"])
+            let legacy = !marked && digest == head.LegacyDigest()
+            if (marked && algorithm != "venn-state-dict-f32-v1") || (digest != family.Sha256 && !legacy) {
                 throw InvalidDataException("Outcome family checksum mismatch")
             }
             return family
@@ -218,8 +248,9 @@ public shared class OutcomeHeads {
         return r
     }
 
-    public func RecordsFromStore(store IOutcomeStore, options []string, seed int64 = 0) OutcomeRecords {
-        let exported = store.Export()
+    public func RecordsFromStore(store IOutcomeStore, options []string, seed int64 = 0, cancellationToken CancellationToken = default(CancellationToken)) OutcomeRecords {
+        using let operation = OperationScope.Enter(cancellationToken)
+        let exported = store.ExportWithCancellation(OperationScope.Token)
         let xs = List[[]float32]()
         let actions = List[int32]()
         let outcomes = List[float64]()
@@ -234,6 +265,7 @@ public shared class OutcomeHeads {
                 throw ContractError("outcome_request", "Exported cases must be finite vectors with one outcome each")
             }
             for i in 0 ... cases.Vectors.Length {
+                OperationScope.Check()
                 let key = [cases.Vectors[i].Length]float32
                 for j in 0 ... key.Length {
                     key[j] = float32(Half(cases.Vectors[i][j]))
@@ -248,6 +280,7 @@ public shared class OutcomeHeads {
             splits.AddRange(ChunkSplit(cases.Vectors.Length, seed * 7 + int64(index)))
             var begin = 0
             while begin < cases.Vectors.Length {
+                OperationScope.Check()
                 sizes.Add(Math.Min(Chunk, cases.Vectors.Length - begin))
                 begin += Chunk
             }
@@ -269,7 +302,8 @@ public shared class OutcomeHeads {
         return OutcomeRecords(xs.ToArray(), actions.ToArray(), outcomes.ToArray(), split)
     }
 
-    public func ComputeMemoryPolicy(store IOutcomeStore, x [][]float32, options []string, k int32 = 11, exactMatch bool = false, unsupportedValue float64? = nil, goal string = "maximize", batch int32 = 1024) MemoryPolicy {
+    public func ComputeMemoryPolicy(store IOutcomeStore, x [][]float32, options []string, k int32 = 11, exactMatch bool = false, unsupportedValue float64? = nil, goal string = "maximize", batch int32 = 1024, cancellationToken CancellationToken = default(CancellationToken)) MemoryPolicy {
+        using let operation = OperationScope.Enter(cancellationToken)
         let sign = if goal == "maximize" {
             1.0
         } else {
@@ -280,21 +314,25 @@ public shared class OutcomeHeads {
         let baseline = [x.Length]float64
         var begin = 0
         while begin < x.Length {
+            OperationScope.Check()
             let count = Math.Min(batch, x.Length - begin)
             let block = [count][]float32
             Array.Copy(x, begin, block, 0, count)
-            let found = store.Search(block, options, k, nil, exactMatch)
+            let found = store.SearchWithCancellation(block, options, k, nil, exactMatch, OperationScope.Token)
             for row in 0 ... count {
+                OperationScope.Check()
                 let pool = List[KeyValuePair[float64, float64]]()
                 let u = [options.Length]float64
                 var best = Double.NegativeInfinity
                 var bestIndex = -1
                 for index in 0 ... options.Length {
+                    OperationScope.Check()
                     let evidence = found[options[index]][row]
                     var mean float64? = nil
                     if evidence.Length > 0 {
                         var acc = 0.0
                         for e in evidence {
+                            OperationScope.Check()
                             acc += e.Outcome
                             pool.Add(KeyValuePair[float64, float64](e.Distance, e.Outcome))
                         }
@@ -318,8 +356,15 @@ public shared class OutcomeHeads {
                     let take = Math.Min(k, pool.Count)
                     var acc = 0.0
                     for _ in 0 ... take {
+                        OperationScope.Check()
                         var pick = -1
                         for i in 0 ... pool.Count {
+                            if (i & 255) == 0 {
+                                if i == 256 {
+                                    OperationProbe.Reach("pooled")
+                                }
+                                OperationScope.Check()
+                            }
                             if !used[i] && (pick < 0 || pool[i].Key < pool[pick].Key) {
                                 pick = i
                             }
@@ -332,6 +377,7 @@ public shared class OutcomeHeads {
             }
             begin += count
         }
+        OperationScope.Check()
         return MemoryPolicy(greedy, utilities, baseline)
     }
 
@@ -339,6 +385,9 @@ public shared class OutcomeHeads {
     public func AdvantageWeights(outcomes []float64, baseline []float64, split []int32, goal string = "maximize", clip float64 = 20.0) ([]float64, float64) {
         let train = List[float64]()
         for i in 0 ... outcomes.Length {
+            if (i & 255) == 0 {
+                OperationScope.Check()
+            }
             if split[i] == 0 {
                 train.Add(outcomes[i])
             }
@@ -354,6 +403,9 @@ public shared class OutcomeHeads {
         }
         let w = [outcomes.Length]float64
         for i in 0 ... w.Length {
+            if (i & 255) == 0 {
+                OperationScope.Check()
+            }
             w[i] = float64(float32(Math.Min(Math.Exp(sign * (outcomes[i] - baseline[i]) / tau), clip)))
         }
         return (w, tau)
@@ -361,12 +413,20 @@ public shared class OutcomeHeads {
 
     // Fits a bilinear head by (weighted) cross-entropy on `labels` with AdamW, early stopping on slice 1.
     public func Fit(records OutcomeRecords, labels []int32, optionVectors [][]float32, weights []?float64 = nil, seed int64 = 0, rank int32 = 16,
-        maxEpochs int32 = 20, patience int32 = 3, batch int32 = 4096, lr float64 = 1e-3, weightDecay float64 = 0.01, warmStart BilinearHead? = nil) (BilinearHead, JsonObject) {
+        maxEpochs int32 = 20, patience int32 = 3, batch int32 = 4096, lr float64 = 1e-3, weightDecay float64 = 0.01, warmStart BilinearHead? = nil, cancellationToken CancellationToken = default(CancellationToken)) (BilinearHead, JsonObject) {
+        using let operation = OperationScope.Enter(cancellationToken)
+        ValidateTraining(records, labels, optionVectors, weights, rank, batch, patience, lr, weightDecay)
+        if let initial = warmStart {
+            if initial.StateDimensions != records.X[0].Length || initial.OptionDimensions != optionVectors[0].Length {
+                throw ContractError("outcome_request", "Warm-start dimensions must match training states and options")
+            }
+        }
         let slices = List[List[int32]]()
         for _ in 0 ... 3 {
             slices.Add(List[int32]())
         }
         for i in 0 ... records.Slice.Length {
+            OperationScope.Check()
             let bucket = slices[records.Slice[i]]
             bucket.Add(i)
         }
@@ -391,10 +451,12 @@ public shared class OutcomeHeads {
         var epochs = 0
         let history = JsonArray()
         for epoch in 0 ... maxEpochs {
+            OperationScope.Check()
             let order = slices[0].ToArray()
             rng.Shuffle[int32](order)
             var begin = 0
             while begin < order.Length {
+                OperationScope.Check()
                 let count = Math.Min(batch, order.Length - begin)
                 let rows = [count]int32
                 Array.Copy(order, begin, rows, 0, count)
@@ -403,6 +465,9 @@ public shared class OutcomeHeads {
                 begin += count
             }
             let early = MeanLoss(head, records.X, labels, optionVectors, weights, slices[1].ToArray())
+            if !Double.IsFinite(early) {
+                throw ContractError("outcome_training", "Outcome training produced a non-finite early-stop loss", 422)
+            }
             Js.Add(history, JsonValue.Create(early))
             epochs = epoch + 1
             if early < best - 1e-6 {
@@ -416,7 +481,9 @@ public shared class OutcomeHeads {
                 }
             }
         }
-        let fitted = bestState!!
+        guard let fitted = bestState else {
+            throw ContractError("outcome_training", "Outcome training produced no finite model", 422)
+        }
         let losses = JsonObject()
         let names = []string{"train", "early_stop", "report"}
         for s in 0 ... 3 {
@@ -461,12 +528,45 @@ public shared class OutcomeHeads {
         return (fitted, report)
     }
 
+    private func ValidateTraining(records OutcomeRecords, labels []int32, optionVectors [][]float32, weights []?float64,
+        rank int32, batch int32, patience int32, lr float64, weightDecay float64) {
+        if records.X.Length == 0 || labels.Length != records.X.Length || records.Action.Length != labels.Length ||
+            records.Outcome.Length != labels.Length || records.Slice.Length != labels.Length || optionVectors.Length == 0 ||
+            rank < 1 || rank > 256 || batch < 1 || patience < 1 || !Double.IsFinite(lr) || lr <= 0 ||
+            !Double.IsFinite(weightDecay) || weightDecay < 0 {
+            throw ContractError("outcome_request", "Invalid outcome training dimensions or optimizer settings")
+        }
+        if !VectorMath.CheckRows(records.X, records.X[0].Length) ||
+            !VectorMath.CheckRows(optionVectors, optionVectors[0].Length) {
+            throw ContractError("outcome_request", "Outcome training requires consistent finite vectors")
+        }
+        if let w = weights {
+            if w.Length != labels.Length {
+                throw ContractError("outcome_request", "Provide one finite nonnegative weight per example")
+            }
+        }
+        for i in 0 ... labels.Length {
+            OperationScope.Check()
+            if labels[i] < 0 || labels[i] >= optionVectors.Length || records.Action[i] < 0 ||
+                records.Action[i] >= optionVectors.Length || records.Slice[i] < 0 || records.Slice[i] > 2 ||
+                !Double.IsFinite(records.Outcome[i]) {
+                throw ContractError("outcome_request", "Invalid training labels, outcomes or split slices")
+            }
+            if let w = weights {
+                if !Double.IsFinite(w[i]) || w[i] < 0 {
+                    throw ContractError("outcome_request", "Provide one finite nonnegative weight per example")
+                }
+            }
+        }
+    }
+
     // Weighted mean cross-entropy over `rows` (Σ w·CE / Σ w; unit weights without `weights`).
     public func MeanLoss(head BilinearHead, x [][]float32, labels []int32, optionVectors [][]float32, weights []?float64, rows []int32) float64 {
         let v = head.OptionProjections(optionVectors)
         var total = 0.0
         var count = 0.0
         for i in rows {
+            OperationScope.Check()
             let w = if let ws = weights {
                 ws[i]
             } else {
@@ -493,6 +593,7 @@ public shared class OutcomeHeads {
         }
         var norm = 0.0
         for i in rows {
+            OperationScope.Check()
             norm += if let ws = weights {
                 ws[i]
             } else {
@@ -501,12 +602,16 @@ public shared class OutcomeHeads {
         }
         norm = Math.Max(norm, 1e-9)
         for i in rows {
+            OperationScope.Check()
             let w = if let ws = weights {
                 ws[i]
             } else {
                 1.0
             }
             let u = head.Project(head.Left, ds, x[i])
+            if i == rows[0] {
+                OperationProbe.Reach("outcome")
+            }
             let s = [k]float64
             for o in 0 ... k {
                 s[o] = VectorMath.Dot64(u, v[o]) + head.Bias[0]

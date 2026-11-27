@@ -1,13 +1,16 @@
 package Hyperplane
 
 import System
+import System.Threading
 
 // Dense linear algebra on row-major float64 arrays.
 public shared class Linalg {
     // Solves A x = b for symmetric positive-definite A (n x n, row-major) by Cholesky factorization.
-    public func CholeskySolve(a []float64, b []float64, n int32) []float64 {
+    public func CholeskySolve(a []float64, b []float64, n int32, cancellationToken CancellationToken = default(CancellationToken)) []float64 {
+        using let operation = OperationScope.Enter(cancellationToken)
         let l = [n * n]float64
         for i in 0 ... n {
+            OperationScope.Check()
             for j in 0 ... i + 1 {
                 var s = a[i * n + j]
                 for k in 0 ... j {
@@ -34,6 +37,7 @@ public shared class Linalg {
         let x = [n]float64
         var i = n - 1
         while i >= 0 {
+            OperationScope.Check()
             var s = y[i]
             for k in i + 1 ... n {
                 s -= l[k * n + i] * x[k]
@@ -46,7 +50,8 @@ public shared class Linalg {
 
     // Eigen-decomposition of a symmetric matrix: A = V diag(values) V^T, with eigenvectors in the columns of V
     // (row-major n x n). Householder tridiagonalization followed by the implicit QL algorithm (JAMA tred2/tql2).
-    public func SymmetricEigen(a []float64, n int32) ([]float64, []float64) {
+    public func SymmetricEigen(a []float64, n int32, cancellationToken CancellationToken = default(CancellationToken)) ([]float64, []float64) {
+        using let operation = OperationScope.Enter(cancellationToken)
         let v = [n * n]float64
         Array.Copy(a, v, n * n)
         let d = [n]float64
@@ -58,10 +63,12 @@ public shared class Linalg {
 
     private func Tred2(v []float64, d []float64, e []float64, n int32) {
         for j in 0 ... n {
+            OperationScope.Check()
             d[j] = v[(n - 1) * n + j]
         }
         var i = n - 1
         while i > 0 {
+            OperationScope.Check()
             var scale = 0.0
             var h = 0.0
             for k in 0 ... i {
@@ -123,6 +130,7 @@ public shared class Linalg {
             i -= 1
         }
         for i2 in 0 ... n - 1 {
+            OperationScope.Check()
             v[(n - 1) * n + i2] = v[i2 * n + i2]
             v[i2 * n + i2] = 1.0
             let h = d[i2 + 1]
@@ -161,6 +169,7 @@ public shared class Linalg {
         var tst1 = 0.0
         let eps = Math.Pow(2.0, -52.0)
         for l in 0 ... n {
+            OperationScope.Check()
             tst1 = Math.Max(tst1, Math.Abs(d[l]) + Math.Abs(e[l]))
             var m = l
             while m < n {
@@ -175,6 +184,7 @@ public shared class Linalg {
             if m > l {
                 var iter = 0
                 while true {
+                    OperationScope.Check()
                     iter += 1
                     var g = d[l]
                     var p = (d[l + 1] - g) / (2.0 * e[l])
@@ -248,6 +258,7 @@ public shared class Linalg {
     public func MulTransposed(a []float64, m int32, k int32, b []float64, n int32) []float64 {
         let c = [m * n]float64
         for i in 0 ... m {
+            OperationScope.Check()
             for j in 0 ... n {
                 var s = 0.0
                 let ai = i * k

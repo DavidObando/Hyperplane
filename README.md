@@ -97,11 +97,27 @@ outcome stores and family training.
    cosine over a temperature, and predicts a `none` logit with a small MLP over `[state; question]`.
 3. **Outcome learning.** Write back what happened (`outcome`) for each `(state, option)`; later decisions
    average the outcomes of the nearest cases per option, with `min_support`, a `goal` and epsilon-greedy
-   propensities for off-policy evaluation.
+   propensities for use by external off-policy evaluators. IPS/SNIPS/ESS estimation itself is not implemented.
 4. **Families.** When you have labels or outcomes, fit a family. Hyperplane trains without PyTorch, using
    hand-written gradients, L-BFGS and AdamW in float64, and persists weights with SHA-256 checks.
 
 Read [`docs/DESIGN.md`](docs/DESIGN.md) for the math and [`docs/adr`](docs/adr) for the decisions behind it.
+
+### Operational bounds and recovery
+
+- `PopulationShift` and `SetMembership` accept at most **512 rows**, including index-backed states; larger
+  states return `413 / space_rows`. Population shift allows 512 rows per population.
+- Regression kernel ridge is limited to **512 examples**. Regression CV accepts integer folds **2..20**,
+  repeats **1..10**, and grids of **1..32 finite positive values**, subject to combined work/memory budgets.
+  See [library limits](src/Hyperplane/README.md#families).
+- Inline prepared questions use a **1024-entry bounded cache**; explicitly registered questions are retained.
+- Calibration replacement is atomic. Invalid calibrations and family manifests are preserved/quarantined
+  rather than blocking startup. File outcome stores durably append before publishing in memory and recover
+  the shorter consistent prefix after a torn write.
+- Text inputs contain 1..32768 UTF-16 code units; reader outputs must be finite, nonzero and dimensionally valid.
+- Long-running decision, embedding, streaming and family-fit APIs accept cancellation tokens. Numerical loops
+  cooperate with cancellation; canceled training does not publish a family. See
+  [cancellation semantics](src/Hyperplane/README.md#cancellation).
 
 ## Venn or Cider?
 

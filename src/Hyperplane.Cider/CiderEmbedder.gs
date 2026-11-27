@@ -43,16 +43,12 @@ public class CiderEmbedder : IEmbedder, IDisposable {
         public func FromGguf(modelOrPath string, assertVenn1 bool = false, promptPrefix string? = nil,
                              promptName string? = nil, profileId string? = nil,
                              pooling EmbeddingPooling = EmbeddingPooling.Auto, nGpuLayers int32 = -1,
-                             nCtx uint32 = 2048U, modelsRoot string? = nil) CiderEmbedder {
+                             nCtx uint32 = 2048U, modelsRoot string? = nil, truncateToContext bool = true) CiderEmbedder {
+            let opts = EmbeddingOptions()
+            opts.Pooling = pooling
+            opts.TruncateToContext = truncateToContext
             let llama = LlamaEmbedder(modelOrPath, nGpuLayers: nGpuLayers, nCtx: nCtx, nBatch: nCtx, modelsRoot: modelsRoot)
-            try {
-                let opts = EmbeddingOptions()
-                opts.Pooling = pooling
-                return CiderEmbedder(llama, nil, assertVenn1, promptPrefix, promptName, profileId, opts, true)
-            } catch (Exception) {
-                llama.Dispose()
-                rethrow
-            }
+            return CiderEmbedder(llama, nil, assertVenn1, promptPrefix, promptName, profileId, opts, true)
         }
 
         // Derives the honest experimental profile for vectors with this provenance: id
@@ -60,7 +56,7 @@ public class CiderEmbedder : IEmbedder, IDisposable {
         // reader = the Cider model id, revision = the first 40 hex digits of the model's SHA-256 digest (or of the
         // SHA-256 of a non-hex digest), and the given prompt name.
         public func DeriveProfile(provenance EmbeddingProvenance, prompt string = "none", profileId string? = nil) EmbedderProfile {
-            if provenance.Dimensions < 1 {
+            if provenance.Dimensions < 1 || provenance.Dimensions > 16384 {
                 throw ArgumentException("The backend reported invalid embedding dimensions (${provenance.Dimensions})", "provenance")
             }
             let digest = provenance.ModelHash.Trim().ToLowerInvariant()
@@ -120,8 +116,8 @@ public class CiderEmbedder : IEmbedder, IDisposable {
                     dash = true
                 }
             }
-            let slug = sb.ToString().Trim('-')
-            return if slug.Length > 0 {
+            let slug = sb.ToString().Trim('-', '.')
+            return if Regex.IsMatch(slug, "[a-z0-9]") {
                 slug
             } else {
                 "model"
@@ -146,33 +142,47 @@ public class CiderEmbedder : IEmbedder, IDisposable {
                 options EmbeddingOptions? = nil, ownsBackend bool = false) {
         this.backend = backend
         this.ownsBackend = ownsBackend
-        venn1 = assertVenn1
-        let opts = options?.Clone() ?? EmbeddingOptions()
-        opts.Normalize = true
-        this.options = opts
-        let p = promptPrefix ?? (if assertVenn1 {
-            Venn1PromptPrefix
-        } else {
-            ""
-        })
-        prefix = p
-        let prov = provenance ?? Probe(backend, opts, p)
-        this.provenance = prov
-        if assertVenn1 {
-            if profileId != nil {
-                throw ArgumentException("profileId cannot be combined with assertVenn1", "profileId")
-            }
-            if prov.Dimensions != Venn1.Dimensions {
-                throw ArgumentException("venn-1 vectors have ${Venn1.Dimensions} dimensions but the backend produces ${prov.Dimensions}", "assertVenn1")
-            }
-            profile = Venn1.Profile
-        } else {
-            let name = promptName ?? (if p.Length == 0 {
-                "none"
+        try {
+            venn1 = assertVenn1
+            let opts = options?.Clone() ?? EmbeddingOptions()
+            opts.Normalize = true
+            this.options = opts
+            let p = promptPrefix ?? (if assertVenn1 {
+                Venn1PromptPrefix
             } else {
-                p
+                ""
             })
-            profile = DeriveProfile(prov, name, profileId)
+            prefix = p
+            let prov = provenance ?? Probe(backend, opts, p)
+            if prov.Pooling == EmbeddingPooling.Auto {
+                throw ArgumentException("Provenance must report a resolved pooling mode; omit it to probe the backend", "provenance")
+            }
+            if String.IsNullOrWhiteSpace(prov.ModelHash) {
+                throw ArgumentException("Provenance must identify immutable model weights with a nonempty digest", "provenance")
+            }
+            this.provenance = prov
+            if assertVenn1 {
+                if p != Venn1PromptPrefix || (promptName != nil && promptName != "Classification") {
+                    throw ArgumentException("assertVenn1 requires the Classification prompt name and exact Venn1PromptPrefix", "assertVenn1")
+                }
+                if profileId != nil {
+                    throw ArgumentException("profileId cannot be combined with assertVenn1", "profileId")
+                }
+                if prov.Dimensions != Venn1.Dimensions {
+                    throw ArgumentException("venn-1 vectors have ${Venn1.Dimensions} dimensions but the backend produces ${prov.Dimensions}", "assertVenn1")
+                }
+                profile = Venn1.Profile
+            } else {
+                let name = promptName ?? (if p.Length == 0 {
+                    "none"
+                } else {
+                    p
+                })
+                profile = DeriveProfile(prov, name, profileId)
+            }
+        } catch {
+            Dispose()
+            rethrow
         }
     }
 
@@ -189,19 +199,34 @@ public class CiderEmbedder : IEmbedder, IDisposable {
     public prop AssertsVenn1 bool -> venn1
 
     public func Embed(texts []string, cancellationToken CancellationToken = default(CancellationToken)) [][]float32 {
+        EnsureNotDisposed()
+        cancellationToken.ThrowIfCancellationRequested()
         if texts.Length == 0 {
             return [0][]float32
         }
-        EnsureNotDisposed()
-        return Finish(texts.Length, backend.Embed(Inputs(texts), options.Clone(), cancellationToken))
+        var result EmbeddingBatchResult
+        try {
+            result = backend.Embed(Inputs(texts), options.Clone(), cancellationToken)
+        } catch (e StateTooLargeException) {
+            throw ContractError("reader_context", "Text exceeds the reader context; enable truncation or shorten it")
+        }
+        cancellationToken.ThrowIfCancellationRequested()
+        return Finish(texts.Length, result)
     }
 
     public async func EmbedAsync(texts []string, cancellationToken CancellationToken = default(CancellationToken)) [][]float32 {
+        EnsureNotDisposed()
+        cancellationToken.ThrowIfCancellationRequested()
         if texts.Length == 0 {
             return [0][]float32
         }
-        EnsureNotDisposed()
-        let result = await backend.EmbedAsync(Inputs(texts), options.Clone(), cancellationToken).ConfigureAwait(false)
+        var result EmbeddingBatchResult
+        try {
+            result = await backend.EmbedAsync(Inputs(texts), options.Clone(), cancellationToken).ConfigureAwait(false)
+        } catch (e StateTooLargeException) {
+            throw ContractError("reader_context", "Text exceeds the reader context; enable truncation or shorten it")
+        }
+        cancellationToken.ThrowIfCancellationRequested()
         return Finish(texts.Length, result)
     }
 
@@ -237,6 +262,12 @@ public class CiderEmbedder : IEmbedder, IDisposable {
             let row = result.Embeddings[i]
             if row.Length != profile.Dimensions {
                 throw ContractError("reader_dimensions", "The Cider backend returned a ${row.Length}-dimensional vector; the profile expects ${profile.Dimensions}", 500)
+            }
+            if !VectorMath.IsFinite(row) {
+                throw ContractError("non_finite_vector", "The Cider backend returned a non-finite vector", 500)
+            }
+            if VectorMath.Norm(row) <= 1e-12 {
+                throw ContractError("zero_vector", "The Cider backend returned a zero vector", 500)
             }
             rows[i] = VectorMath.Normalize(row)
         }

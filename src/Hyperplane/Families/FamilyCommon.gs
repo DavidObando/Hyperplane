@@ -3,6 +3,7 @@ package Hyperplane
 import System
 import System.Collections.Generic
 import System.Linq
+import System.Threading
 import System.Text.Json.Nodes
 
 // A persisted, registered family. `Save` writes weight files beside `basePath` (a path without extension) and
@@ -43,6 +44,12 @@ public interface IRegressionFamily : IFamily {
     prop TextOnly bool { get }
     // One answer per row: {score, interval, interval_level, calibrated, source}.
     func Answers(values [][]float32, texts []?string) []JsonObject;
+    func AnswersWithCancellation(values [][]float32, texts []?string, cancellationToken CancellationToken) []JsonObject {
+        using let operation = OperationScope.Enter(cancellationToken)
+        let rows = Answers(values, texts)
+        OperationScope.Check()
+        return rows
+    }
 }
 
 // Train/selection/report row indices.
@@ -103,6 +110,7 @@ public shared class FamilyMath {
             positions = GroupPositions(g)
         }
         for r in 0 ... repeats {
+            OperationScope.Check()
             let selected = List[int32]()
             if let pos = positions {
                 for _ in 0 ... pos.Count {
@@ -128,6 +136,7 @@ public shared class FamilyMath {
     public func GroupPositions(groups []string) List[[]int32] {
         let byGroup = SortedDictionary[string, List[int32]](StringComparer.Ordinal)
         for i in 0 ... groups.Length {
+            OperationScope.Check()
             if !byGroup.ContainsKey(groups[i]) {
                 byGroup[groups[i]] = List[int32]()
             }
@@ -216,6 +225,7 @@ public shared class FamilyMath {
             }
             let order = OrderBy(firstLabel, tiebreak)
             for f in 0 ... k {
+                OperationScope.Check()
                 let rows = List[int32]()
                 var i = f
                 while i < order.Length {
@@ -229,10 +239,12 @@ public shared class FamilyMath {
         }
         let tiebreak = [labels.Length]float64
         for i in 0 ... labels.Length {
+            OperationScope.Check()
             tiebreak[i] = rng.NextDouble()
         }
         let order = OrderBy(labels, tiebreak)
         for f in 0 ... k {
+            OperationScope.Check()
             let rows = List[int32]()
             var i = f
             while i < order.Length {
@@ -349,6 +361,7 @@ public shared class FamilyMath {
     public func Probabilities(logits [][]float64, temperature float64) [][]float64 {
         let r = [logits.Length][]float64
         for i in 0 ... logits.Length {
+            OperationScope.Check()
             r[i] = Prob.Softmax(logits[i], temperature)
         }
         return r

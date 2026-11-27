@@ -41,12 +41,64 @@ Vectors from any other reader must use an `experimental:` profile and a fitted f
 question is an `instructions_vec`. `DecisionsApi.Decide(service, request)` accepts the Decisions API wire
 format (`model`, `state`, `questions` of `choice`/`score`/`noul` with text `criteria`) and needs a reader.
 
+`PopulationShift` and `SetMembership` are capped at 512 state rows even for `index_ref` states
+(`413 / space_rows`); population shift allows 512 rows in each population. Bandwidth must be positive
+and finite. `NearestReference` scores references once and sorts evidence (not quadratic), retaining the
+index's 1,000,000-row limit.
+Inline regression responses also stop at 512 rows **before scoring**; use `/index-apply` for larger responses
+(`413 / stream_required`).
+
+Inline prepared scorers have a 1024-entry cache with simple capacity eviction. Registered `question_ref`
+handles are stored separately and survive cache eviction. `PreparedCount` reports cache residency;
+`PrewarmCount` is the cumulative number of constructed scorers, including rebuilds after eviction.
+Embedding and fitting run outside registry locks. Answers use a per-question family/scorer snapshot, so
+an in-flight answer can finish with the old family after a replacement or deletion. Reader calls are
+serialized separately to support readers that are not thread-safe.
+Text inputs contain 1..32768 UTF-16 code units (`text_length`). Every embedder's outputs are checked for row
+count, dimensions, finite coordinates and nonzero norm before use or publication.
+`CachedEmbedder` deduplicates misses within each batch and forwards its async path to the inner `EmbedAsync`;
+`Misses` counts unique backend rows and `Hits` includes reuse within a batch.
+
+## Cancellation
+
+Optional trailing `CancellationToken` parameters preserve existing calls on `DecisionService` embedding,
+vector/index/question/calibration registration, decisions, family training/commit/delete, and index streams;
+`DecisionsApi.Decide`, `OutcomeService.RegisterFamily`/`DecideBatch`, family `Fit` methods, space operations,
+temperature fitting, L-BFGS and dense solves also accept tokens.
+Tokens flow through nested helpers, parallel CV workers, epochs, batches and optimizer/line-search iterations.
+Outcome training also checks during builtin neighbor search/sorting, post-search evidence aggregation and
+pooled-baseline selection, rather than only between search batches. Distance ties retain insertion order.
+Cancellation throws `OperationCanceledException`, including while waiting for the reader or store locks.
+Stream tokens remain effective during enumeration, without leaking cancellation into unrelated caller work.
+
+Training and weight staging precede publication. A canceled or failed stage is cleaned up and leaves the old
+manifest, family and registered questions unchanged. The manifest switch and registry update are one short
+commit: if that switch wins a cancellation race, publication finishes normally. Durable outcome appends
+likewise finish their disk-and-memory publication once begun rather than leaving a half-append.
+App-owned adapters can override `IRegressionFamily.AnswersWithCancellation` and
+`IOutcomeStore.SearchWithCancellation`/`ExportWithCancellation`. Their defaults preserve existing adapters
+and check before/after calls; custom blocking work must cooperate with the supplied token to stop promptly.
+
 ## Outcome stores
 
 Register an `IOutcomeStore` with `service.Outcomes.RegisterStore(store)`, then call
 `service.DecideBatch(states, questions)` with `nearest_outcome` questions to get per-option means, counts,
 spreads and evidence IDs from the nearest historical cases, with `min_support`, `goal` (`max`/`min`) and
 epsilon-greedy propensities. Write outcomes back with `IWritableOutcomeStore.Add`.
+The optional Venn `offpolicy.estimate_logged_policy` IPS/SNIPS/ESS evaluator is not implemented.
+
+`FileOutcomeStore.Add` validates and durably flushes both vector and case appends **before** publishing
+to memory after both streams close successfully. Failed writes leave memory unchanged. Incomplete rollback
+or stream-disposal failures disable further writes until reopen. Combined errors retain the original append
+failure first, followed by rollback errors and then disposal errors; both streams are always offered cleanup.
+A close failure after durable flush can leave a complete but unacknowledged case that survives reopening.
+On reopen, recovery retains complete newline-terminated
+JSON cases with complete corresponding vector rows, truncates unmatched trailing data (including partial
+JSON lines and partial vector rows), and repairs inconsistent files before accepting appends. Healthy existing
+stores, including legacy empty stores with only `store.json`, open without creating, rewriting or truncating
+data files, so read/search does not require write access;
+creating stores, appending and torn-write recovery still require the appropriate write permissions. A crash before the
+first case record simply recovers an empty store. Use only one writer instance/process per directory.
 
 ## Families
 
@@ -58,7 +110,48 @@ epsilon-greedy propensities. Write outcomes back with `IWritableOutcomeStore.Add
   `{"objective": "regress", "from_store": "<index or outcome-store handle>", "target"?: "<partition>"}`, with
   optional `"form": "ridge" | "kernel_ridge"`, `"alphas"`, `"cv"`.
 
+Regression limits apply both to `RegressionFamily.Fit` and to request registration:
+
+- Ridge: 10..1,000,000 examples; kernel ridge: 10..512 examples (including store-backed training), with
+  `413 / family_examples` for an oversized kernel fit.
+- CV folds: integer 2..20; repeats: integer 1..10. Invalid/fractional values return `422 / family_cv`,
+  never silently fall back to defaults.
+- Each alpha/gamma/input-scale grid: 1..32 finite positive values, with at most 256 combined settings
+  (`422 / family_grid`). Request registration and the library accept `alphas`, `gammas` and `scales`;
+  gamma applies to kernel ridge and scale applies to extra input features.
+- Combined CV budget: `settings × folds × repeats <= 1024` fits and
+  `settings × repeats × examples <= 32,000,000` prediction cells (`413 / family_cv`).
+  Defaults are unchanged; larger explicit configurations must reduce another dimension of the budget.
+
 Questions then name the family (`"family": "<name>"`). Compiled outcome heads are trained with
 `service.Outcomes.RegisterFamily(name, fromStore, options, ...)`.
+Outcome-head registration accepts 1..256 options; single-option fitting has valid zero cross entropy.
+
+With a service `home`, calibrations use same-directory temporary files and atomic replacement. Invalid
+calibration files and individual family manifests/weights are ignored on startup, with diagnostics on
+stderr and the original manifest/file renamed to a unique `*.invalid` path when possible (otherwise
+preserved in place). Transient family I/O/permission failures instead leave the manifest unchanged and skip
+that family for this startup, allowing a later startup to retry it. Incompatible reader profiles, revisions
+or dimensions, unavailable registered profiles/custom loaders, and missing or incompatible legacy residual
+fallback heads likewise preserve the manifest for a later compatible startup. Stored residual heads remain
+self-contained. Custom loaders should throw `FamilyCompatibilityException` for configuration mismatches
+and `InvalidDataException` for confirmed corruption; a generic `ContractError` alone does not trigger quarantine.
+Healthy families still load.
+Previously quarantined manifests are not automatically reinstated; validate them before restoring their
+original `.json` names.
+Family deletion removes disk state before the registry.
+Weight staging, question rebinding and calibration serialization occur outside the registry lock; only the
+atomic file switch and corresponding registry publication hold it. Concurrent question registration causes
+rebinding to retry before publication, never a partially switched generation.
+Use one live `DecisionService` per `home`: writer locks and in-memory registries are instance-local.
+Standalone `FamilyStore` callers must externally serialize access to a directory, including across instances;
+it provides atomic file replacement, not shared-directory transactions or registry synchronization.
+
+Outcome-head digests now use Venn/PyTorch order: float32 `bias`, `left.weight`, `right.weight`. New assets mark
+`digest_algorithm: "venn-state-dict-f32-v1"` and verify that digest. Unmarked Hyperplane 0.1.3 assets still
+verify against their original left/right/bias digest and load without modification; resaving writes the
+canonical digest. `Sha256` reports the canonical digest even after loading a legacy asset.
+Only a missing `digest_algorithm` permits legacy verification; explicit null, non-string or unknown markers
+are rejected, even when the checksum otherwise matches.
 
 See the repository's [DESIGN.md](https://github.com/DavidObando/Hyperplane/blob/main/docs/DESIGN.md) for the math.

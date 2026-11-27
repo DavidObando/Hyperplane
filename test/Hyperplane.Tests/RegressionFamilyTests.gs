@@ -8,7 +8,203 @@ import System.Text.Json.Nodes
 import Xunit
 
 public class RegressionFamilyTests {
-    private func Tag(dims int32) VectorTag -> VectorTag("experimental:test", "0123456789abcdef0123456789abcdef01234567", "unit", dims)
+    @Fact
+    public func SubnormalRidgePenaltiesKeepZeroRankFitsFiniteWithTheMeanIntercept() {
+        let x = [][]float64{[]float64{1, 0, 0}, []float64{1, 0, 0}}
+        for alpha in[]float64{1e-320, Double.Epsilon} {
+            for y in[][]float64{[]float64{1, -1}, []float64{4, 2}} {
+                let (coef, intercept) = RegressionFamily.FitRidge(x, y, alpha)
+                Fixture.Close([]float64{0, 0, 0}, coef, 0)
+                Assert.Equal(Prob.Mean(y), intercept)
+                Fixture.Close([]float64{intercept, intercept}, RegressionFamily.Predict(coef, intercept, x), 0)
+            }
+        }
+    }
+
+    @Fact
+    public func TinyRidgePenaltiesRemainFiniteForCenteredSingularDualKernels() {
+        let (minimal, minimalIntercept) = RegressionFamily.FitRidge(
+            [][]float64{[]float64{1, 0, 0}, []float64{-1, 0, 0}},
+            []float64{1, -1},
+            1e-16
+        )
+        Fixture.Close([]float64{1, 0, 0}, minimal, 1e-12)
+        Assert.Equal(0.0, minimalIntercept, 12)
+        let u = []float64{-3, -1, 1, 3}
+        let noise = []float64{1, -1, -1, 1}
+        let x = [4][]float64
+        let y = [4]float64
+        for i in 0 ... 4 {
+            x[i] = [4096]float64
+            x[i][0] = u[i]
+            x[i][1] = 2 * u[i]
+            x[i][2] = -u[i]
+            y[i] = 5 + 2 * u[i] + noise[i]
+        }
+        for alpha in[]float64{1e-16, 1e-12, 0.5} {
+            let (coef, intercept) = RegressionFamily.FitRidge(x, y, alpha)
+            let expected = [4096]float64
+            expected[0] = 40 / (120 + alpha)
+            expected[1] = 80 / (120 + alpha)
+            expected[2] = -40 / (120 + alpha)
+            Fixture.Close(expected, coef, 1e-9)
+            Assert.Equal(5.0, intercept, 10)
+        }
+    }
+
+    @Fact
+    public func TinyRidgePenaltyRetainsResolvedSmallSingularDirections() {
+        let delta = 1e-8
+        let x = [][]float64{
+            []float64{1, delta, 0, 0, 0},
+            []float64{-1, delta, 0, 0, 0},
+            []float64{1, -delta, 0, 0, 0},
+            []float64{-1, -delta, 0, 0, 0}
+        }
+        let y = []float64{1 + delta, -1 + delta, 1 - delta, -1 - delta}
+        for alpha in[]float64{1e-16, 1e-18} {
+            let (coef, intercept) = RegressionFamily.FitRidge(x, y, alpha)
+            let small = 4 * delta * delta / (4 * delta * delta + alpha)
+            Fixture.Close([]float64{4 / (4 + alpha), small, 0, 0, 0}, coef, 1e-7)
+            Assert.Equal(0.0, intercept, 10)
+        }
+    }
+
+    @Fact
+    public func RankDeficientWideRidgeMatchesAnalyticCoefficientsAndDirectCrossValidation() {
+        let basis = [][]float64{[]float64{1, 2, -1}, []float64{2, -1, 0}, []float64{-1, -2, -5}}
+        let x = [8][]float64
+        let y = [8]float64
+        for i in 0 ... 8 {
+            let a = if i % 2 == 0 {
+                1.0
+            } else {
+                -1.0
+            }
+            let b = if (i / 2) % 2 == 0 {
+                1.0
+            } else {
+                -1.0
+            }
+            let c = if i < 4 {
+                1.0
+            } else {
+                -1.0
+            }
+            x[i] = [64]float64
+            for j in 0 ... 3 {
+                x[i][j] = a * basis[0][j] + 0.2 * b * basis[1][j] + 0.05 * c * basis[2][j]
+            }
+            y[i] = 2 + 3 * a - 2 * b + c + 0.7 * a * b
+        }
+        for alpha in[]float64{1e-16, 1e-12, 0.5} {
+            let (coef, intercept) = RegressionFamily.FitRidge(x, y, alpha)
+            let expected = [64]float64
+            for j in 0 ... 3 {
+                expected[j] = 24 * basis[0][j] / (48 + alpha) - 3.2 * basis[1][j] / (1.6 + alpha) +
+                    0.4 * basis[2][j] / (0.6 + alpha)
+            }
+            Fixture.Close(expected, coef, 1e-9)
+            Assert.Equal(2.0, intercept, 10)
+            let (_, table, oof) = RegressionFamily.ChooseAlpha(x, y, 4, 1, []float64{alpha})
+            let direct = [y.Length]float64
+            for fold in RegressionFamily.StratifiedFolds(y, 4, 0) {
+                let train = FamilyArrays.SetDiff(FamilyArrays.Range(y.Length), fold)
+                let (w, bias) = RegressionFamily.FitRidge(
+                    FamilyArrays.Rows(x, train),
+                    FamilyArrays.Pick64(y, train),
+                    alpha
+                )
+                for i in fold {
+                    direct[i] = VectorMath.Dot64(x[i], w) + bias
+                }
+            }
+            Fixture.Close(direct, oof, 1e-8)
+            Assert.Equal(RegressionFamily.Rmse(y, direct), table[0], 8)
+        }
+    }
+
+    @Fact
+    public func WideRidgeUsesDualStorageWithoutChangingPredictionsOrCrossValidation() {
+        let (small, y) = Synthetic(30, 2, 39)
+        let wide = [small.Length][]float64
+        for i in 0 ... wide.Length {
+            wide[i] = [4096]float64
+            Array.Copy(small[i], wide[i], small[i].Length)
+        }
+        let (expected, intercept) = RegressionFamily.FitRidge(small, y, 0.5)
+        let (_, _, expectedOof) = RegressionFamily.ChooseAlpha(small, y, 2, 1, []float64{0.5})
+        let allocated = GC.GetAllocatedBytesForCurrentThread()
+        let (actual, actualIntercept) = RegressionFamily.FitRidge(wide, y, 0.5)
+        let (_, _, actualOof) = RegressionFamily.ChooseAlpha(wide, y, 2, 1, []float64{0.5})
+        let bytes = GC.GetAllocatedBytesForCurrentThread() - allocated
+        Assert.True(bytes < 32000000L, "Wide ridge allocated an unnecessary d-by-d Gram matrix ($bytes bytes)")
+        Fixture.Close(RegressionFamily.Predict(expected, intercept, small), RegressionFamily.Predict(actual, actualIntercept, wide), 1e-10)
+        Fixture.Close(expectedOof, actualOof, 1e-10)
+    }
+
+    @Fact
+    public func TrainingRejectsUnboundedKernelCvAndGrids() {
+        let (large, largeY) = Synthetic(513, 2, 1)
+        let error = Assert.Throws[ContractError](
+            () -> RegressionFamily.Fit("large", Tag(2), large, largeY, "kernel_ridge")
+        )
+        Assert.Equal("family_examples", error.Code)
+        Assert.Equal(413, error.Status)
+        let (x, y) = Synthetic(30, 2, 1)
+        for folds in[]int32{1, 21} {
+            Assert.Equal(
+                "family_cv",
+                Assert.Throws[ContractError](() -> RegressionFamily.Fit("cv", Tag(2), x, y, folds: folds)).Code
+            )
+        }
+        for repeats in[]int32{0, 11} {
+            Assert.Equal(
+                "family_cv",
+                Assert.Throws[ContractError](() -> RegressionFamily.Fit("cv", Tag(2), x, y, repeats: repeats)).Code
+            )
+        }
+        let budget = Assert.Throws[ContractError](
+            () -> RegressionFamily.Fit("budget", Tag(2), x, y, folds: 20, repeats: 10)
+        )
+        Assert.Equal("family_cv", budget.Code)
+        Assert.Equal(413, budget.Status)
+        for grid in[][]float64{[33]float64, []float64{}, []float64{Double.PositiveInfinity}, []float64{-1}} {
+            Assert.Equal(
+                "family_grid",
+                Assert.Throws[ContractError](() -> RegressionFamily.Fit("grid", Tag(2), x, y, alphas: grid)).Code
+            )
+        }
+        Assert.Equal(
+            "family_grid",
+            Assert.Throws[ContractError](
+                () -> RegressionFamily.Fit("grid", Tag(2), x, y, "kernel_ridge", gammas: []float64{Double.NaN})
+            )
+                .Code
+        )
+        Assert.Equal(
+            "family_grid",
+            Assert.Throws[ContractError](() -> RegressionFamily.Fit("grid", Tag(2), x, y, scales: [33]float64)).Code
+        )
+        let many = [32]float64
+        let widths = [9]float64
+        Array.Fill(many, 1.0)
+        Array.Fill(widths, 1.0)
+        Assert.Equal(
+            "family_grid",
+            Assert.Throws[ContractError](
+                () -> RegressionFamily.Fit("grid", Tag(2), x, y, "kernel_ridge", alphas: many, gammas: widths)
+            )
+                .Code
+        )
+    }
+
+    private func Tag(dims int32) VectorTag -> VectorTag(
+        "experimental:test",
+        "0123456789abcdef0123456789abcdef01234567",
+        "unit",
+        dims
+    )
 
     private func Strings(node JsonNode?) []string {
         let a = Js.Arr(node)!!
@@ -100,9 +296,9 @@ public class RegressionFamilyTests {
 
     @Fact
     public func ChooseAlphaMatchesDirectRidgeInBothSpectralForms() {
-        for d in []int32{4, 30} {
+        for d in[]int32{4, 30} {
             let (x, y) = Synthetic(24, d, int64(d))
-            let alphas = []float64{0.1, 1.0, 10.0}
+            let alphas = []float64{1e-16, 0.1, 1.0, 10.0}
             let (_, table, oof) = RegressionFamily.ChooseAlpha(x, y, 4, 2, alphas)
             let expected = [alphas.Length]float64
             let lastOof = [y.Length]float64

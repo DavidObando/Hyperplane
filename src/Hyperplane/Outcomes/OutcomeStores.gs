@@ -3,36 +3,62 @@ package Hyperplane
 import System
 import System.Collections.Generic
 import System.IO
+import System.Runtime.ExceptionServices
 import System.Security.Cryptography
 import System.Text
 import System.Text.Json
 import System.Text.Json.Nodes
+import System.Threading
 
 // One stored case returned by an outcome store search.
 public data class Evidence(Id string, Outcome float64, Distance float64)
 
 // Every stored case of one option, for compiling outcome heads.
-public data class OptionCases(Vectors [][]float32, Outcomes []float64)
+public data class OptionCases(Vectors[][]float32, Outcomes[]float64)
 
 // An app-owned store of (state vector, option, outcome) cases (Venn outcome adapter contract).
 public interface IOutcomeStore {
-    prop Tag VectorTag { get; }
+    prop Tag VectorTag {
+        get;
+    }
     // Human-readable consistency statement, e.g. "immediate in-process".
-    prop ReadAfterWrite string { get; }
+    prop ReadAfterWrite string {
+        get;
+    }
     // Distance reported in evidence, e.g. "squared_l2".
-    prop Distance string { get; }
+    prop Distance string {
+        get;
+    }
 
     // Per option, one list per query of up to k nearest cases. Filters are scalar equality predicates on
     // app-owned metadata, applied before the k-NN (never as a post-filter). With exactMatch, a stored case whose
     // float16 key equals the query is returned alone at distance 0.
-    func Search(queries [][]float32, options []string, k int32, filters JsonObject?, exactMatch bool) Dictionary[string, [][]Evidence];
+    func Search(queries[][]float32, options[]string, k int32, filters JsonObject?, exactMatch bool) Dictionary[
+        string,
+        [][]Evidence
+    ];
+
+    func SearchWithCancellation(queries [][]float32, options []string, k int32, filters JsonObject?, exactMatch bool,
+        cancellationToken CancellationToken) Dictionary[string, [][]Evidence] {
+        using let operation = OperationScope.Enter(cancellationToken)
+        let result = Search(queries, options, k, filters, exactMatch)
+        OperationScope.Check()
+        return result
+    }
 
     // Every stored case per option.
     func Export() Dictionary[string, OptionCases];
+
+    func ExportWithCancellation(cancellationToken CancellationToken) Dictionary[string, OptionCases] {
+        using let operation = OperationScope.Enter(cancellationToken)
+        let result = Export()
+        OperationScope.Check()
+        return result
+    }
 }
 
 public interface IWritableOutcomeStore : IOutcomeStore {
-    func Add(id string, option string, vector []float32, outcome float64, metadata JsonObject? = nil);
+    func Add(id string, option string, vector[]float32, outcome float64, metadata JsonObject? = nil);
 }
 
 // Brute-force exact store with per-option partitions and squared-L2 distance (Venn `FaissOutcomeAdapter` analogue).
@@ -43,7 +69,7 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
         public let Vectors List[[]float32] = List[[]float32]()
         public let Outcomes List[float64] = List[float64]()
         public let Metadata List[JsonObject?] = List[JsonObject?]()
-        public let Exact Dictionary[string, int32] = Dictionary[string, int32]()
+        public let Exact Dictionary[string, List[int32]] = Dictionary[string, List[int32]]()
     }
 
     private let partitions Dictionary[string, Partition] = Dictionary[string, Partition]()
@@ -71,16 +97,8 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
         }
     }
 
-    public func Add(id string, option string, vector []float32, outcome float64, metadata JsonObject? = nil) {
-        if id.Length == 0 || option.Length == 0 || option == "none" {
-            throw ContractError("outcome_case", "Cases need an ID and an option other than none")
-        }
-        if vector.Length != tag.Dimensions || !VectorMath.IsFinite(vector) || VectorMath.Norm(vector) <= 1e-12 {
-            throw ContractError("outcome_case", "Case vectors must be finite, nonzero and match the store tag")
-        }
-        if !Double.IsFinite(outcome) {
-            throw ContractError("outcome_case", "Outcomes must be finite")
-        }
+    public func Add(id string, option string, vector[]float32, outcome float64, metadata JsonObject? = nil) {
+        ValidateCase(tag, id, option, vector, outcome)
         let copy = [vector.Length]float32
         Array.Copy(vector, copy, vector.Length)
         lock gate {
@@ -91,93 +109,140 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
                 order.Add(option)
             }
             let part = p!!
-            part.Exact.TryAdd(Fingerprint(copy), part.Ids.Count)
+            let fingerprint = Fingerprint(copy)
+            if !part.Exact.ContainsKey(fingerprint) {
+                part.Exact[fingerprint] = List[int32]()
+            }
+            part.Exact[fingerprint].Add(part.Ids.Count)
             part.Ids.Add(id)
             part.Vectors.Add(copy)
             part.Outcomes.Add(outcome)
-            part.Metadata.Add(if let m = metadata {
-                m.DeepClone().AsObject()
-            } else {
-                nil
-            })
+            part.Metadata.Add(
+                if let m = metadata {
+                    m.DeepClone().AsObject()
+                } else {
+                    nil
+                }
+            )
         }
     }
 
     public func Export() Dictionary[string, OptionCases] {
         let result = Dictionary[string, OptionCases]()
-        lock gate {
-            for option in order {
-                let p = partitions[option]
-                result[option] = OptionCases(p.Vectors.ToArray(), p.Outcomes.ToArray())
-            }
+        using let reader = OperationScope.Acquire(gate)
+        for option in order {
+            OperationScope.Check()
+            let p = partitions[option]
+            result[option] = OptionCases(p.Vectors.ToArray(), p.Outcomes.ToArray())
         }
         return result
     }
 
-    public func Search(queries [][]float32, options []string, k int32, filters JsonObject?, exactMatch bool) Dictionary[string, [][]Evidence] {
+    public func Search(queries[][]float32, options[]string, k int32, filters JsonObject?, exactMatch bool) Dictionary[
+        string,
+        [][]Evidence
+    ] {
+        OperationScope.Check()
         let result = Dictionary[string, [][]Evidence]()
-        lock gate {
-            for option in options {
-                let rows = [queries.Length][]Evidence
-                for r in 0 ... rows.Length {
-                    rows[r] = []Evidence{}
+        using let reader = OperationScope.Acquire(gate)
+        for option in options {
+            OperationScope.Check()
+            let rows = [queries.Length][]Evidence
+            for r in 0 ... rows.Length {
+                if (r & 255) == 0 {
+                    OperationScope.Check()
                 }
-                result[option] = rows
-                let p = partitions.GetValueOrDefault(option)
-                if p == nil {
-                    continue
+                rows[r] = []Evidence{}
+            }
+            result[option] = rows
+            let p = partitions.GetValueOrDefault(option)
+            if p == nil {
+                continue
+            }
+            let eligible = List[int32]()
+            for i in 0 ... p.Ids.Count {
+                OperationScope.Check()
+                if Matches(p.Metadata[i], filters) {
+                    eligible.Add(i)
                 }
-                let eligible = List[int32]()
-                for i in 0 ... p.Ids.Count {
-                    if Matches(p.Metadata[i], filters) {
-                        eligible.Add(i)
-                    }
-                }
-                if eligible.Count == 0 {
-                    continue
-                }
-                let count = Math.Min(k, eligible.Count)
-                for r in 0 ... queries.Length {
-                    let q = queries[r]
-                    if exactMatch {
-                        if p.Exact.TryGetValue(Fingerprint(q), out let pos) {
-                            if eligible.Contains(pos) {
+            }
+            if eligible.Count == 0 {
+                continue
+            }
+            let count = Math.Min(k, eligible.Count)
+            for r in 0 ... queries.Length {
+                OperationScope.Check()
+                let q = queries[r]
+                if exactMatch {
+                    if p.Exact.TryGetValue(Fingerprint(q), out let exactRows) {
+                        for pos in exactRows {
+                            OperationScope.Check()
+                            if Matches(p.Metadata[pos], filters) {
                                 rows[r] = []Evidence{Evidence(p.Ids[pos], p.Outcomes[pos], 0.0)}
-                                continue
+                                break
                             }
                         }
+                        if rows[r].Length == 1 {
+                            continue
+                        }
                     }
-                    let distances = [eligible.Count]float64
-                    let positions = [eligible.Count]int32
-                    for e in 0 ... eligible.Count {
-                        positions[e] = eligible[e]
-                        distances[e] = Math.Max(0.0, VectorMath.SquaredDistance(q, p.Vectors[eligible[e]]))
+                }
+                let distances = [eligible.Count]float64
+                let positions = [eligible.Count]int32
+                for e in 0 ... eligible.Count {
+                    if e == 1 {
+                        OperationProbe.Reach("builtin-search")
                     }
-                    let idx = [eligible.Count]int32
-                    for e in 0 ... idx.Length {
-                        idx[e] = e
+                    OperationScope.Check()
+                    positions[e] = eligible[e]
+                    distances[e] = Math.Max(0.0, VectorMath.SquaredDistance(q, p.Vectors[eligible[e]]))
+                }
+                let idx = [eligible.Count]int32
+                for e in 0 ... idx.Length {
+                    if (e & 255) == 0 {
+                        OperationScope.Check()
                     }
-                    Array.Sort(idx, (a, b) -> {
+                    idx[e] = e
+                }
+                OutcomeNeighborOrder.Sort(
+                    idx,
+                    (a, b) -> {
                         let c = distances[a].CompareTo(distances[b])
                         return if c != 0 {
                             c
                         } else {
                             positions[a].CompareTo(positions[b])
                         }
-                    })
-                    let evidence = [count]Evidence
-                    for e in 0 ... count {
-                        let pos = positions[idx[e]]
-                        evidence[e] = Evidence(p.Ids[pos], p.Outcomes[pos], distances[idx[e]])
                     }
-                    rows[r] = evidence
+                )
+                let evidence = [count]Evidence
+                for e in 0 ... count {
+                    if (e & 255) == 0 {
+                        OperationScope.Check()
+                    }
+                    let pos = positions[idx[e]]
+                    evidence[e] = Evidence(p.Ids[pos], p.Outcomes[pos], distances[idx[e]])
                 }
+                rows[r] = evidence
             }
         }
+        OperationScope.Check()
         return result
     }
 
     shared {
+        internal func ValidateCase(tag VectorTag, id string, option string, vector[]float32, outcome float64) {
+            if id.Length == 0 || option.Length == 0 || option == "none" {
+                throw ContractError("outcome_case", "Cases need an ID and an option other than none")
+            }
+            if vector.Length != tag.Dimensions || !VectorMath.IsFinite(vector) || VectorMath.Norm(vector) <= 1e-12 {
+                throw ContractError("outcome_case", "Case vectors must be finite, nonzero and match the store tag")
+            }
+            if !Double.IsFinite(outcome) {
+                throw ContractError("outcome_case", "Outcomes must be finite")
+            }
+        }
+
         // SHA-256 of the float16 key of a vector (exact-match lookups).
         public func Fingerprint(vector []float32) string {
             let bytes = [vector.Length * 2]byte
@@ -236,6 +301,7 @@ public class FileOutcomeStore : IWritableOutcomeStore {
     private let memory InMemoryOutcomeStore
     private let directory string
     private let gate Object = Object()
+    private var writeFailure Exception? = nil
 
     private init(directory string, tag VectorTag) {
         this.directory = directory
@@ -247,8 +313,9 @@ public class FileOutcomeStore : IWritableOutcomeStore {
         public func Open(directory string, tag VectorTag? = nil) FileOutcomeStore {
             Directory.CreateDirectory(directory)
             let meta = Path.Combine(directory, "store.json")
+            let existing = File.Exists(meta)
             var storeTag VectorTag
-            if File.Exists(meta) {
+            if existing {
                 storeTag = VectorTag.Parse(Js.Get(JsonNode.Parse(File.ReadAllText(meta))!!.AsObject(), "tag"))
                 if let t = tag {
                     storeTag.Check(t)
@@ -264,67 +331,210 @@ public class FileOutcomeStore : IWritableOutcomeStore {
                 File.WriteAllText(meta, Js.Write(o, true, true) + "\n")
             }
             let store = FileOutcomeStore(directory, storeTag)
-            store.Load()
+            store.Load(!existing)
             return store
         }
     }
 
     public prop Tag VectorTag -> memory.Tag
-    public prop ReadAfterWrite string -> "immediate in-process; durable after append"
+    public prop ReadAfterWrite string -> "immediate in-process; durable after both append flushes; recovery keeps the consistent prefix"
     public prop Distance string -> "squared_l2"
     public prop Count int32 -> memory.Count
 
-    private func Load() {
+    private func Load(initialize bool) {
         let casesPath = Path.Combine(directory, "cases.jsonl")
         let vectorsPath = Path.Combine(directory, "vectors.f32")
-        if !File.Exists(casesPath) {
+        let casesExist = File.Exists(casesPath)
+        let vectorsExist = File.Exists(vectorsPath)
+        if !initialize && !casesExist && !vectorsExist {
             return
         }
-        let lines = File.ReadAllLines(casesPath)
-        let bytes = File.ReadAllBytes(vectorsPath)
+        let text = if casesExist {
+            File.ReadAllText(casesPath)
+        } else {
+            ""
+        }
+        let bytes = if vectorsExist {
+            File.ReadAllBytes(vectorsPath)
+        } else {
+            []byte{}
+        }
         let d = memory.Tag.Dimensions
-        var count = 0
-        for line in lines {
-            if line.Trim().Length > 0 {
-                count += 1
-            }
-        }
-        if bytes.Length != count * d * 4 {
-            throw InvalidDataException("Outcome store vectors and cases disagree")
-        }
+        let rowBytes = int64(d) * 4L
+        let available = int64(bytes.Length) / rowBytes
+        var position = 0
         var row = 0
-        for line in lines {
+        while position < text.Length {
+            let end = text.IndexOf('\n', position)
+            if end < 0 {
+                break
+            }
+            let line = text.Substring(position, end - position)
             if line.Trim().Length == 0 {
+                position = end + 1
                 continue
             }
-            let o = JsonNode.Parse(line)!!.AsObject()
+            if int64(row) >= available {
+                break
+            }
+            var o JsonObject
+            try {
+                o = JsonNode.Parse(line)!!.AsObject()
+            } catch (e JsonException) {
+                break
+            }
             let v = [d]float32
             Buffer.BlockCopy(bytes, row * d * 4, v, 0, d * 4)
-            memory.Add(Js.Str(o["id"])!!, Js.Str(o["option"])!!, v, Js.Num(o["outcome"])!!, Js.Obj(Js.Get(o, "metadata")))
+            memory.Add(
+                Js.Str(o["id"])!!,
+                Js.Str(o["option"])!!,
+                v,
+                Js.Num(o["outcome"])!!,
+                Js.Obj(Js.Get(o, "metadata"))
+            )
             row += 1
+            position = end + 1
+        }
+        // Healthy stores require no writes; only repair the unmatched tails or missing files.
+        let vectorLength = int64(row) * rowBytes
+        if !vectorsExist || int64(bytes.Length) != vectorLength {
+            using let vectors = FileStream(vectorsPath, FileMode.OpenOrCreate, FileAccess.Write)
+            vectors.SetLength(vectorLength)
+            vectors.Flush(true)
+        }
+        if !casesExist || position != text.Length {
+            let repaired = Encoding.UTF8.GetBytes(text.Substring(0, position))
+            let pending = casesPath + ".pending"
+            try {
+                WriteCases(pending, repaired)
+                File.Move(pending, casesPath, true)
+            } finally {
+                File.Delete(pending)
+            }
         }
     }
 
-    public func Add(id string, option string, vector []float32, outcome float64, metadata JsonObject? = nil) {
+    private func WriteCases(path string, bytes[]byte) {
+        using let output = FileStream(path, FileMode.Create, FileAccess.Write)
+        output.Write(bytes, 0, bytes.Length)
+        output.Flush(true)
+    }
+
+    public func Add(id string, option string, vector[]float32, outcome float64, metadata JsonObject? = nil) {
+        AddWithStreams(
+            id,
+            option,
+            vector,
+            outcome,
+            metadata,
+            path -> FileStream(path, FileMode.Append, FileAccess.Write)
+        )
+    }
+
+    internal func AddWithStreams(
+        id string,
+        option string,
+        vector[]float32,
+        outcome float64,
+        metadata JsonObject?,
+        openAppend Func[string, FileStream]
+    ) {
         lock gate {
-            memory.Add(id, option, vector, outcome, metadata)
+            if let failure = writeFailure {
+                throw InvalidOperationException(
+                    "Outcome store writes are disabled after append cleanup failed; repair/reopen the store",
+                    failure
+                )
+            }
+            let snapshot = [vector.Length]float32
+            Array.Copy(vector, snapshot, vector.Length)
+            InMemoryOutcomeStore.ValidateCase(Tag, id, option, snapshot, outcome)
+            let storedMetadata = metadata?.DeepClone() as JsonObject
             let o = JsonObject()
             o["id"] = id
             o["option"] = option
             o["outcome"] = outcome
-            if let m = metadata {
+            if let m = storedMetadata {
                 o["metadata"] = m.DeepClone()
             }
-            let bytes = [vector.Length * 4]byte
-            Buffer.BlockCopy(vector, 0, bytes, 0, bytes.Length)
-            using let vectors = FileStream(Path.Combine(directory, "vectors.f32"), FileMode.Append, FileAccess.Write)
-            vectors.Write(bytes, 0, bytes.Length)
-            vectors.Flush(true)
-            File.AppendAllText(Path.Combine(directory, "cases.jsonl"), Js.Write(o, true) + "\n")
+            let bytes = [snapshot.Length * 4]byte
+            Buffer.BlockCopy(snapshot, 0, bytes, 0, bytes.Length)
+            let record = Encoding.UTF8.GetBytes(Js.Write(o, true) + "\n")
+            var vectorStream FileStream? = nil
+            var caseStream FileStream? = nil
+            let failures = List[Exception]()
+            var unusable = false
+            try {
+                let vectors = openAppend(Path.Combine(directory, "vectors.f32"))
+                vectorStream = vectors
+                let cases = openAppend(Path.Combine(directory, "cases.jsonl"))
+                caseStream = cases
+                let vectorLength = vectors.Length
+                let caseLength = cases.Length
+                try {
+                    vectors.Write(bytes, 0, bytes.Length)
+                    vectors.Flush(true)
+                    cases.Write(record, 0, record.Length)
+                    cases.Flush(true)
+                } catch (e Exception) {
+                    failures.Add(e)
+                    try {
+                        vectors.SetLength(vectorLength)
+                        vectors.Flush(true)
+                    } catch (rollback Exception) {
+                        unusable = true
+                        failures.Add(rollback)
+                    }
+                    try {
+                        cases.SetLength(caseLength)
+                        cases.Flush(true)
+                    } catch (rollback Exception) {
+                        unusable = true
+                        failures.Add(rollback)
+                    }
+                }
+            } catch (e Exception) {
+                failures.Add(e)
+            } finally {
+                if let stream = caseStream {
+                    try {
+                        stream.Dispose()
+                    } catch (e Exception) {
+                        unusable = true
+                        failures.Add(e)
+                    }
+                }
+                if let stream = vectorStream {
+                    try {
+                        stream.Dispose()
+                    } catch (e Exception) {
+                        unusable = true
+                        failures.Add(e)
+                    }
+                }
+            }
+            if failures.Count > 0 {
+                let failure Exception = if failures.Count == 1 {
+                    failures[0]
+                } else {
+                    AggregateException(
+                        "Outcome store append/cleanup failed; see original, rollback and disposal errors",
+                        failures
+                    )
+                }
+                if unusable {
+                    writeFailure = failure
+                }
+                ExceptionDispatchInfo.Capture(failure).Throw()
+            }
+            memory.Add(id, option, snapshot, outcome, storedMetadata)
         }
     }
 
-    public func Search(queries [][]float32, options []string, k int32, filters JsonObject?, exactMatch bool) Dictionary[string, [][]Evidence] {
+    public func Search(queries[][]float32, options[]string, k int32, filters JsonObject?, exactMatch bool) Dictionary[
+        string,
+        [][]Evidence
+    ] {
         return memory.Search(queries, options, k, filters, exactMatch)
     }
 

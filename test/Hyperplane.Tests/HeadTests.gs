@@ -3,9 +3,72 @@ package Hyperplane.Tests
 import Hyperplane
 import System
 import System.IO
+import System.Text.Json.Nodes
 import Xunit
 
 public class HeadTests {
+    @Fact
+    public func RealVenn1NativeAndDecisionsApiMatchGoldenAnswersWhenAvailable() {
+        let directory = Environment.GetEnvironmentVariable("HYPERPLANE_VENN1_DIR")
+        if directory == nil || !File.Exists(Path.Combine(directory!!, "universal.safetensors")) {
+            return
+        }
+        let bundle = HeadBundle.Load(directory!!)
+        let fixture = Fixture.Load("venn1_decisions.json")
+        let labels = []string{"alpha","beta","gamma","delta","epsilon"}
+        let vectors = fixture["options"]!!.AsArray()
+        let options = JsonArray()
+        let table = JsonObject()
+        table["q"] = Js.Clone(fixture["question"])
+        let criteria = JsonObject()
+        let levels = JsonArray()
+        for i in 0 ... labels.Length {
+            let option = JsonObject()
+            option["label"] = labels[i]
+            option["vector"] = Js.Clone(vectors[i])
+            Js.Add(options, option)
+            table["opt-$i"] = Js.Clone(vectors[i])
+            criteria[labels[i]] = "opt-$i"
+            Js.Add(levels, "opt-$i")
+        }
+        criteria["none"] = nil
+        let service = DecisionService(bundle, TableEmbedder(table, 768))
+        let questions = JsonObject()
+        for item in fixture["answers"]!!.AsObject() {
+            let question = JsonObject()
+            question["type"] = if item.Key.StartsWith("choice") { "Choice" } else if item.Key.StartsWith("score") { "Score" } else { "Noul" }
+            question["instructions_vec"] = Js.Clone(fixture["question"])
+            question["options"] = Js.Clone(options)
+            if item.Key == "score_custom" { question["scores"] = Js.Parse("[-2,-0.5,0,1.5,4]") }
+            if item.Key == "choice_thr" { question["threshold"] = 0.99 }
+            if item.Key == "noul_thr" { question["threshold"] = 0.25 }
+            questions[item.Key] = question
+        }
+        let state = JsonObject()
+        state["vector"] = Js.Clone(fixture["state"])
+        let request = JsonObject()
+        request["state"] = state
+        request["questions"] = questions
+        let answers = service.Decide(request)["answers"]!!.AsObject()
+        for item in fixture["answers"]!!.AsObject() {
+            Fixture.JsonClose(item.Value, answers[item.Key], []string{}, tolerance: 1e-6)
+        }
+        let apiQuestions = JsonObject()
+        apiQuestions["choice"] = Js.Parse("{\"type\":\"choice\",\"instructions\":\"q\"}")
+        apiQuestions["choice"]!!["criteria"] = criteria
+        apiQuestions["score"] = Js.Parse("{\"type\":\"score\",\"instructions\":\"q\"}")
+        apiQuestions["score"]!!["criteria"] = levels
+        apiQuestions["noul"] = Js.Parse("{\"type\":\"noul\",\"instructions\":\"q\",\"criteria\":{\"false\":\"opt-0\",\"true\":\"opt-1\"}}")
+        let api = JsonObject()
+        api["model"] = "venn-1"
+        api["state"] = Js.Clone(state)
+        api["questions"] = apiQuestions
+        let actual = DecisionsApi.Decide(service, api)["answers"]!!.AsObject()
+        Fixture.JsonClose(fixture["answers"]!!["choice"]!!["probabilities"], actual["choice"]!!["probabilities"], []string{}, tolerance: 1e-6)
+        Assert.Equal(Js.Num(fixture["answers"]!!["score_default"]!!["expected_score"])!!, Js.Num(actual["score"]!!["score"])!!, 6)
+        Assert.Equal(Js.Num(fixture["api_noul_probability"])!!, Js.Num(actual["noul"]!!["noul"])!!, 6)
+    }
+
     private func TinyHead() CosineAbstentionHead -> CosineAbstentionHead.FromTensors(SafeTensors.Read(Fixture.Path("tiny_head.safetensors")))
 
     @Fact

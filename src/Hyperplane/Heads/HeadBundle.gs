@@ -1,6 +1,7 @@
 package Hyperplane
 
 import System
+import System.Threading
 import System.Collections.Generic
 import System.IO
 import System.Net.Http
@@ -162,9 +163,22 @@ public shared class HeadDownloader {
 // Post-hoc temperature scaling (Venn `fit_temperature`): minimize cross-entropy of logits / exp(clamp(log_t, -5, 5))
 // by L-BFGS from log_t = 0.
 public shared class TemperatureCalibration {
-    public func Fit(logits [][]float64, targets []int32) float64 {
+    public func Fit(logits [][]float64, targets []int32, cancellationToken CancellationToken = default(CancellationToken)) float64 {
+        using let operation = OperationScope.Enter(cancellationToken)
         if logits.Length != targets.Length || logits.Length == 0 {
             throw ArgumentException("Temperature fitting needs one target per logit row")
+        }
+        for r in 0 ... logits.Length {
+            OperationScope.Check()
+            let row = logits[r]
+            if targets[r] < 0 || targets[r] >= row.Length || !Double.IsFinite(row[targets[r]]) {
+                throw ArgumentException("Temperature targets must name finite, unmasked logits")
+            }
+            for value in row {
+                if Double.IsNaN(value) || Double.IsPositiveInfinity(value) {
+                    throw ArgumentException("Logits must be finite or negative-infinity masks")
+                }
+            }
         }
         let x = [1]float64
         let opt = Lbfgs()
@@ -179,6 +193,7 @@ public shared class TemperatureCalibration {
             var loss = 0.0
             var dLossDInvT = 0.0
             for r in 0 ... logits.Length {
+                OperationScope.Check()
                 let row = logits[r]
                 let scaled = [row.Length]float64
                 for i in 0 ... row.Length {
@@ -188,7 +203,10 @@ public shared class TemperatureCalibration {
                 loss += lse - scaled[targets[r]]
                 var expected = 0.0
                 for i in 0 ... row.Length {
-                    expected += Math.Exp(scaled[i] - lse) * row[i]
+                    let probability = Math.Exp(scaled[i] - lse)
+                    if probability > 0 {
+                        expected += probability * row[i]
+                    }
                 }
                 dLossDInvT += expected - row[targets[r]]
             }

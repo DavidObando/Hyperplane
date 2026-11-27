@@ -697,6 +697,7 @@ internal class ResidualContext {
         }
         let unit = [states.Length][]float32
         for i in 0 ... states.Length {
+            OperationScope.Check()
             unit[i] = VectorMath.Normalize(states[i])
         }
         States = unit
@@ -707,7 +708,10 @@ internal class ResidualContext {
             let u = Universal
             let n = states.Length
             let d = D
-            Parallel.For(0, n, (i int32) -> {
+            let cancellationOptions = ParallelOptions()
+            cancellationOptions.CancellationToken = OperationScope.Token
+            Parallel.For(0, n, cancellationOptions, (i int32) -> {
+                OperationScope.Check()
                 let s = VectorMath.ToFloat64(unit[i])
                 let t = [u.Hu]float64
                 u.StateTerm(s, t)
@@ -736,11 +740,13 @@ internal class ResidualContext {
         }
         var total = 0.0
         for i in start ... end {
+            OperationScope.Check()
             total += weights[i]
         }
         total = Math.Max(total, 1e-300)
         var loss = 0.0
         for i in start ... end {
+            OperationScope.Check()
             let row = e.Rows[i]
             let mask = e.Mask[i]
             let idx = e.Options[i]
@@ -885,7 +891,8 @@ public class ResidualChoiceFamily : IChoiceFamily {
         // out-of-fold logits) and reports calibration and the k=2 gain over the universal head. `vectors` are
         // single-vector states (unit-normalized here); `labels` index `labelNames`/`optionVectors`; `question` is the
         // family instructions vector. CV runs execute in parallel (each run is independently seeded).
-        public func Fit(name string, tag VectorTag, head CosineAbstentionHead, question []float32, vectors [][]float32, labels []int32, labelNames []string, optionVectors [][]float32, seed int64 = 0, split FamilySplit? = nil, groups []?string = nil, folds int32 = 5, maxEpochs int32 = 24, balanced bool = false, classWeights Dictionary[int32, float64]? = nil, patience int32 = 4) ResidualChoiceFamily {
+        public func Fit(name string, tag VectorTag, head CosineAbstentionHead, question []float32, vectors [][]float32, labels []int32, labelNames []string, optionVectors [][]float32, seed int64 = 0, split FamilySplit? = nil, groups []?string = nil, folds int32 = 5, maxEpochs int32 = 24, balanced bool = false, classWeights Dictionary[int32, float64]? = nil, patience int32 = 4, cancellationToken CancellationToken = default(CancellationToken)) ResidualChoiceFamily {
+            using let operation = OperationScope.Enter(cancellationToken)
             let watch = Stopwatch.StartNew()
             FamilyMath.CheckLabels(labelNames, "family_options")
             if labelNames.Length != optionVectors.Length || labelNames.Length < 2 {
@@ -903,6 +910,7 @@ public class ResidualChoiceFamily : IChoiceFamily {
                 throw ContractError("family_cv", "max_epochs must be positive")
             }
             for l in labels {
+                OperationScope.Check()
                 if l < 0 || l >= labelNames.Length {
                     throw ContractError("family_examples", "Example labels must index the family options")
                 }
@@ -912,6 +920,20 @@ public class ResidualChoiceFamily : IChoiceFamily {
             var selection = [0]int32
             var reportRows = [0]int32
             if let sp = split {
+                FamilyArrays.CheckSplit(sp, n)
+                if let g = groups {
+                    let owner = Dictionary[string, int32]()
+                    let slices = [][]int32{sp.Train, sp.Selection, sp.Report}
+                    for part in 0 ... slices.Length {
+                        for row in slices[part] {
+                            OperationScope.Check()
+                            if owner.TryGetValue(g[row], out let previous) && previous != part {
+                                throw ContractError("family_split", "A group may not span split slices")
+                            }
+                            owner[g[row]] = part
+                        }
+                    }
+                }
                 train = sp.Train
                 selection = sp.Selection
                 reportRows = sp.Report
@@ -924,6 +946,7 @@ public class ResidualChoiceFamily : IChoiceFamily {
                 }
             } else {
                 for i in 0 ... n {
+                    OperationScope.Check()
                     train[i] = i
                 }
             }
@@ -960,6 +983,7 @@ public class ResidualChoiceFamily : IChoiceFamily {
             let positions = FamilyMath.CvFolds(trainLabels, k, seed, trainGroups)
             let foldRows = [k][]int32
             for f in 0 ... k {
+                OperationScope.Check()
                 foldRows[f] = [positions[f].Length]int32
                 for i in 0 ... positions[f].Length {
                     foldRows[f][i] = train[positions[f][i]]
@@ -968,17 +992,22 @@ public class ResidualChoiceFamily : IChoiceFamily {
             let rng = Rng(seed)
             let foldValidation = [k]Episodes
             for f in 0 ... k {
+                OperationScope.Check()
                 foldValidation[f] = FamilyMath.SampleEpisodes(labels, foldRows[f], classes, foldRows[f].Length, rng)
             }
             let foldK2 = [k]Episodes
             for f in 0 ... k {
+                OperationScope.Check()
                 foldK2[f] = FamilyMath.SampleEpisodes(labels, foldRows[f], classes, foldRows[f].Length, rng, 2)
             }
             let decays = WeightDecays
             let taskCount = decays.Length * k
             let results = [taskCount]ResidualRun
             let sortedTrain = SortedRows(train)
-            Parallel.For(0, taskCount, (t int32) -> {
+            let cancellationOptions = ParallelOptions()
+            cancellationOptions.CancellationToken = OperationScope.Token
+            Parallel.For(0, taskCount, cancellationOptions, (t int32) -> {
+                OperationScope.Check()
                 let wd = decays[t / k]
                 let f = t % k
                 let rows = Without(sortedTrain, foldRows[f])
@@ -1110,6 +1139,7 @@ public class ResidualChoiceFamily : IChoiceFamily {
             }
             let draws = [500]float64
             for r in 0 ... 500 {
+                OperationScope.Check()
                 var acc = 0.0
                 for _ in 0 ... difference.Length {
                     acc += difference[rng.NextInt(difference.Length)]
@@ -1140,6 +1170,7 @@ public class ResidualChoiceFamily : IChoiceFamily {
             var best = Double.PositiveInfinity
             var bad = 0
             for _ in 0 ... epochs {
+                OperationScope.Check()
                 if let p = patience && bad >= p {
                     losses.Add(losses[losses.Count - 1])
                     logits.Add(logits[logits.Count - 1])
@@ -1153,6 +1184,10 @@ public class ResidualChoiceFamily : IChoiceFamily {
                 let ew = EpisodeWeights(weights, training)
                 var offset = 0
                 while offset < count {
+                    if offset == 128 {
+                        OperationProbe.Reach("residual")
+                    }
+                    OperationScope.Check()
                     let end = Math.Min(offset + 128, count)
                     for g in grads {
                         Array.Clear(g, 0, g.Length)
@@ -1201,6 +1236,7 @@ public class ResidualChoiceFamily : IChoiceFamily {
             let drop = HashSet[int32](remove)
             let r = List[int32]()
             for i in rows {
+                OperationScope.Check()
                 if !drop.Contains(i) {
                     r.Add(i)
                 }
@@ -1222,6 +1258,7 @@ public class ResidualChoiceFamily : IChoiceFamily {
             }
             let r = [rows.Length]string
             for i in 0 ... rows.Length {
+                OperationScope.Check()
                 r[i] = g[rows[i]]
             }
             return r
@@ -1283,7 +1320,8 @@ public class ResidualChoiceFamily : IChoiceFamily {
             }
             let scorer = ResidualChoiceScorer.FromTensors(tensors)
             var universal = head
-            if tensors.ContainsKey("universal.none.0.weight") {
+            let embedded = tensors.ContainsKey("universal.none.0.weight")
+            if embedded {
                 let u = Dictionary[string, SafeTensor]()
                 for kv in tensors {
                     if kv.Key.StartsWith("universal.", StringComparison.Ordinal) {
@@ -1295,14 +1333,24 @@ public class ResidualChoiceFamily : IChoiceFamily {
                 universal = CosineAbstentionHead.FromTensors(u)
             }
             guard let uh = universal else {
-                throw InvalidDataException("Residual family has no universal head")
+                throw FamilyCompatibilityException("Legacy residual family requires a compatible universal head")
+            }
+            if uh.Dimensions != scorer.Dimensions {
+                if embedded {
+                    throw InvalidDataException("Stored residual family and universal head dimensions disagree")
+                }
+                throw FamilyCompatibilityException("Configured universal head dimensions differ from the residual family")
+            }
+            let tag = FamilyFormats.StoredTag(manifest["tag"])
+            if tag.Dimensions != scorer.Dimensions {
+                throw InvalidDataException("Residual family tag and scorer dimensions disagree")
             }
             let labelArr = Js.Arr(manifest["labels"])!!
             let labels = [labelArr.Count]string
             for i in 0 ... labels.Length {
                 labels[i] = Js.Str(labelArr[i])!!
             }
-            return ResidualChoiceFamily(Js.Str(manifest["name"])!!, VectorTag.Parse(manifest["tag"]), scorer, uh,
+            return ResidualChoiceFamily(Js.Str(manifest["name"])!!, tag, scorer, uh,
                 Js.Vector(manifest["question"])!!, labels, Js.Matrix(manifest["options"])!!, Js.Num(manifest["temperature"])!!,
                 Js.Bool(manifest["calibrated"]) ?? false, Js.Bool(manifest["k2_fallback"]) ?? false,
                 Js.Obj(manifest["report"])?.DeepClone().AsObject() ?? JsonObject())
