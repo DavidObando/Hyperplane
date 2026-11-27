@@ -110,6 +110,17 @@ var cachedCider = new CachedEmbedder(cider);
 var ciderRows = cachedCider.EmbedWithInfo(new[] { "one", "two", "one" });
 Check("Cider unknown token info and cache", ciderRows.Length == 3 && ciderRows[0].Info == null &&
     ciderRows[0].Vector.SequenceEqual(ciderRows[2].Vector) && cachedCider.Hits == 1);
+var explicitPathRejected = false;
+try
+{
+    using var invalid = Hyperplane.Cider.CiderEmbedder.FromGguf(
+        "relative.gguf", device: Cider.Native.LlamaDeviceOptions.ExplicitCpu());
+}
+catch (ArgumentException)
+{
+    explicitPathRejected = true;
+}
+Check("Cider explicit factory", explicitPathRejected);
 
 // 3. Synthetic CosineAbstentionHead and a safetensors round trip.
 var head = new CosineAbstentionHead(0.0625, 0.125, Dims, 8);
