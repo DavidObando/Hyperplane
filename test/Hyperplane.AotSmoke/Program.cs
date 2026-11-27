@@ -268,12 +268,16 @@ var accuracy = predicted.Zip(y).Count(p => p.First == p.Second) / (double)y.Leng
 Line("linear.labels", string.Join(",", linear.Labels));
 Line("linear.train_accuracy", F(accuracy));
 Line("linear.weights.sha256", Hashing.Sha256Hex(Hashing.Float64Bytes(linear.W.SelectMany(r => r).Concat(linear.B).ToArray())));
+Line("linear.identity", linear.Identity ?? "<unavailable>");
+Line("linear.training.sha256", Js.Str(linear.Report["training_sha256"]) ?? "<unavailable>");
 Check("linear family separates clusters", accuracy == 1.0);
 
 var regression = RegressionFamily.Fit("price", familyTag, x, targets, "ridge", 0, null, 3);
 var prices = regression.Head.Predict(new[] { x[0], x[1], x[2] });
 Line("regression.form", regression.Form);
 Line("regression.checksum", regression.Head.Checksum());
+Line("regression.identity", regression.Identity ?? "<unavailable>");
+Line("regression.training.sha256", Js.Str(regression.Report["training_sha256"]) ?? "<unavailable>");
 Line("regression.predict", string.Join(",", prices.Select(F)));
 Check("regression recovers targets", Math.Abs(prices[2] - 20.0) < 2.0);
 

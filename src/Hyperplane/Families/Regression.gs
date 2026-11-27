@@ -184,6 +184,7 @@ public class RegressionFamily : IRegressionFamily {
     private let name string
     private let tag VectorTag
     private let report JsonObject
+    private var provenance string = "caller"
 
     public let Head RegressionHead
 
@@ -191,7 +192,7 @@ public class RegressionFamily : IRegressionFamily {
         this.name = name
         this.tag = tag
         this.Head = head
-        this.report = report
+        this.report = FamilyIdentity.UnverifiedReport(report)
     }
 
     public prop Name string -> name
@@ -199,6 +200,20 @@ public class RegressionFamily : IRegressionFamily {
     public prop Form string -> Head.Form
     public prop Tag VectorTag -> tag
     public prop Report JsonObject -> report
+    internal prop Provenance string -> provenance
+
+    internal func MarkFitted() {
+        provenance = "fitted"
+    }
+
+    internal func MarkLoaded() {
+        provenance = if FamilyIdentity.HasProvenance(report) {
+            "fitted"
+        } else {
+            "legacy"
+        }
+    }
+    public prop Identity string? -> FamilyIdentity.FromManifest(Manifest(nil), report)
     public prop TextOnly bool -> Head.Inputs.Length > 0
     public prop Inputs[]string -> Head.Inputs
 
@@ -239,6 +254,12 @@ public class RegressionFamily : IRegressionFamily {
 
     // Writes `<basePath>.regression.f64` (the head arrays as little-endian float64) and returns the manifest fields.
     public func Save(basePath string) JsonObject {
+        let manifest = Manifest(basePath)
+        FamilyIdentity.AddProvenance(manifest, this)
+        return manifest
+    }
+
+    private func Manifest(basePath string?) JsonObject {
         let arrays = JsonArray()
         let values = List[float64]()
         if Head.Extended {
@@ -270,12 +291,16 @@ public class RegressionFamily : IRegressionFamily {
             values.AddRange(Head.Coef!!)
             values.Add(Head.Intercept!!)
         }
-        let file = basePath + WeightsSuffix
         let weights = JsonObject()
-        weights["file"] = Path.GetFileName(file)
         weights["dtype"] = "float64-le"
         weights["arrays"] = arrays
-        weights["sha256"] = FamilyArrays.WriteFloat64(file, values.ToArray())
+        var sha = FamilyIdentity.Float64Sha(values.ToArray())
+        if let base = basePath {
+            let file = base + WeightsSuffix
+            weights["file"] = Path.GetFileName(file)
+            sha = FamilyArrays.WriteFloat64(file, values.ToArray())
+        }
+        weights["sha256"] = sha
         let o = JsonObject()
         o["format_version"] = 1
         o["name"] = name
@@ -402,7 +427,15 @@ public class RegressionFamily : IRegressionFamily {
             if Js.Str(manifest["checksum"]) != h.Checksum() || Js.Str(manifest["head_scalars_sha256"]) != Hashing.Sha256Hex(h.ScalarsJson()) {
                 throw InvalidDataException("Regression family checksum mismatch")
             }
-            return RegressionFamily(name, FamilyFormats.StoredTag(manifest["tag"]), h, report.DeepClone().AsObject())
+            let family = RegressionFamily(
+                name,
+                FamilyFormats.StoredTag(manifest["tag"]),
+                h,
+                report.DeepClone().AsObject()
+            )
+            FamilyIdentity.Verify(manifest, family)
+            family.MarkLoaded()
+            return family
         }
 
         private func Optional(found Dictionary[string, []float64], key string) []?float64 {
@@ -1360,6 +1393,9 @@ public class RegressionFamily : IRegressionFamily {
             let report = JsonObject()
             report["objective"] = "regress"
             report["form"] = form
+            report["seed"] = seed
+            report["training_sha256"] = FamilyIdentity.RegressionTraining(values, y, extra)
+            report["split_hashes"] = FamilyIdentity.SplitHashes(parts)
             var oof []float64 = []float64{}
             var coef []?float64 = nil
             var intercept float64? = nil
@@ -1493,7 +1529,10 @@ public class RegressionFamily : IRegressionFamily {
             let head = RegressionHead(form, extended, coef, intercept, kernelX, dual, mu, gamma, extraMean, extraSd, scale, inputs, offsets, calibrated)
             report["checksum"] = head.Checksum()
             report["seconds"] = started.Elapsed.TotalSeconds
-            return RegressionFamily(name, tag, head, report)
+            let family = RegressionFamily(name, tag, head, report)
+            FamilyIdentity.CopyProvenance(report, family.Report)
+            family.MarkFitted()
+            return family
         }
     }
 }

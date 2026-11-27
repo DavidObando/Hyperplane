@@ -856,6 +856,7 @@ public class ResidualChoiceFamily : IChoiceFamily {
     private let calibrated bool
     private let k2Fallback bool
     private let report JsonObject
+    private var provenance string = "caller"
 
     public init(name string, tag VectorTag, scorer ResidualChoiceScorer, universal CosineAbstentionHead, question []float32, labels []string, optionVectors [][]float32, temperature float64, calibrated bool, k2Fallback bool, report JsonObject) {
         this.name = name
@@ -868,7 +869,7 @@ public class ResidualChoiceFamily : IChoiceFamily {
         this.temperature = temperature
         this.calibrated = calibrated
         this.k2Fallback = k2Fallback
-        this.report = report
+        this.report = FamilyIdentity.UnverifiedReport(report)
     }
 
     public prop Name string -> name
@@ -876,6 +877,20 @@ public class ResidualChoiceFamily : IChoiceFamily {
     public prop Form string -> "residual"
     public prop Tag VectorTag -> tag
     public prop Report JsonObject -> report
+    internal prop Provenance string -> provenance
+
+    internal func MarkFitted() {
+        provenance = "fitted"
+    }
+
+    internal func MarkLoaded() {
+        provenance = if FamilyIdentity.HasProvenance(report) {
+            "fitted"
+        } else {
+            "legacy"
+        }
+    }
+    public prop Identity string? -> FamilyIdentity.FromManifest(Manifest(nil), report)
     public prop Labels []string -> labels
     public prop OptionVectors [][]float32 -> optionVectors
     public prop Temperature float64 -> temperature
@@ -1095,6 +1110,8 @@ public class ResidualChoiceFamily : IChoiceFamily {
             info["early_stopped"] = false
             info["scorer"] = model.Kind
             info["seed"] = seed
+            info["training_sha256"] = FamilyIdentity.ChoiceTraining32(vectors, labels, weights, groups)
+            info["split_hashes"] = FamilyIdentity.SplitHashes(FamilySplit(train, selection, reportRows))
             var learned []bool
             var baseline []bool
             if reportRows.Length > 0 {
@@ -1151,7 +1168,22 @@ public class ResidualChoiceFamily : IChoiceFamily {
             info["k2_fallback"] = gain[0] <= 0
             info["wall_seconds"] = watch.Elapsed.TotalSeconds
             let isCalibrated = Js.Bool(info["calibrated"]) ?? false
-            return ResidualChoiceFamily(name, tag, model, universal, Copy(question), Copy(labelNames), CopyRows(optionVectors), t, isCalibrated, gain[0] <= 0, info)
+            let family = ResidualChoiceFamily(
+                name,
+                tag,
+                model,
+                universal,
+                Copy(question),
+                Copy(labelNames),
+                CopyRows(optionVectors),
+                t,
+                isCalibrated,
+                gain[0] <= 0,
+                info
+            )
+            FamilyIdentity.CopyProvenance(info, family.Report)
+            family.MarkFitted()
+            return family
         }
 
         // Venn `_train`: AdamW(lr 1e-3) on `rows` with min(8192, max(2048, 2·rows)) fresh episodes per epoch in
@@ -1315,10 +1347,22 @@ public class ResidualChoiceFamily : IChoiceFamily {
             for key in names {
                 rows.Add(tensors[key].Data)
             }
-            if Js.Str(manifest["sha256"]) != Hashing.Sha256Hex(Hashing.Float32Bytes(rows.ToArray())) {
+            if Js.Str(manifest["sha256"]) != FamilyIdentity.Float32RowsSha(rows.ToArray()) {
                 throw InvalidDataException("Residual family checksum mismatch")
             }
             let scorer = ResidualChoiceScorer.FromTensors(tensors)
+            if let exactSha = Js.Str(manifest["scorer_f64_sha256"]) {
+                var count = 0
+                for p in scorer.Parameters {
+                    count += p.Length
+                }
+                let exact = FamilyArrays.ReadFloat64(basePath + ".residual.f64", count, exactSha)
+                var offset = 0
+                for p in scorer.Parameters {
+                    Array.Copy(exact, offset, p, 0, p.Length)
+                    offset += p.Length
+                }
+            }
             var universal = head
             let embedded = tensors.ContainsKey("universal.none.0.weight")
             if embedded {
@@ -1335,6 +1379,22 @@ public class ResidualChoiceFamily : IChoiceFamily {
             guard let uh = universal else {
                 throw FamilyCompatibilityException("Legacy residual family requires a compatible universal head")
             }
+            if !embedded &&
+                (manifest.ContainsKey("universal_temperature") || manifest.ContainsKey("universal_none_intercept")) {
+                throw InvalidDataException("Universal head parameters require embedded weights")
+            }
+            if let t = Js.Num(manifest["universal_temperature"]) {
+                if !(t > 0) || !Double.IsFinite(t) {
+                    throw InvalidDataException("Invalid universal temperature")
+                }
+                uh.Temperature = t
+            }
+            if let intercept = Js.Num(manifest["universal_none_intercept"]) {
+                if !Double.IsFinite(intercept) {
+                    throw InvalidDataException("Invalid universal intercept")
+                }
+                uh.NoneIntercept = intercept
+            }
             if uh.Dimensions != scorer.Dimensions {
                 if embedded {
                     throw InvalidDataException("Stored residual family and universal head dimensions disagree")
@@ -1350,10 +1410,17 @@ public class ResidualChoiceFamily : IChoiceFamily {
             for i in 0 ... labels.Length {
                 labels[i] = Js.Str(labelArr[i])!!
             }
-            return ResidualChoiceFamily(Js.Str(manifest["name"])!!, tag, scorer, uh,
+            let family = ResidualChoiceFamily(
+                Js.Str(manifest["name"])!!,
+                tag,
+                scorer,
+                uh,
                 Js.Vector(manifest["question"])!!, labels, Js.Matrix(manifest["options"])!!, Js.Num(manifest["temperature"])!!,
                 Js.Bool(manifest["calibrated"]) ?? false, Js.Bool(manifest["k2_fallback"]) ?? false,
                 Js.Obj(manifest["report"])?.DeepClone().AsObject() ?? JsonObject())
+            FamilyIdentity.Verify(manifest, family)
+            family.MarkLoaded()
+            return family
         }
     }
 
@@ -1374,19 +1441,33 @@ public class ResidualChoiceFamily : IChoiceFamily {
             for i in 0 ... rows.Length {
                 rows[i] = list[i].Data
             }
-            return Hashing.Sha256Hex(Hashing.Float32Bytes(rows))
+            return FamilyIdentity.Float32RowsSha(rows)
         }
     }
 
     // Writes `<basePath>.safetensors` and returns the manifest fields.
     public func Save(basePath string) JsonObject {
-        let path = basePath + ".safetensors"
-        if let dir = System.IO.Path.GetDirectoryName(path) {
-            if dir.Length > 0 {
-                Directory.CreateDirectory(dir)
-            }
+        let manifest = Manifest(basePath)
+        FamilyIdentity.AddProvenance(manifest, this)
+        return manifest
+    }
+
+    private func Manifest(basePath string?) JsonObject {
+        let exact = List[float64]()
+        for p in Scorer.Parameters {
+            exact.AddRange(p)
         }
-        SafeTensors.Write(path, Tensors())
+        let exactValues = exact.ToArray()
+        if let base = basePath {
+            let path = base + ".safetensors"
+            if let dir = System.IO.Path.GetDirectoryName(path) {
+                if dir.Length > 0 {
+                    Directory.CreateDirectory(dir)
+                }
+            }
+            SafeTensors.Write(path, Tensors())
+            FamilyArrays.WriteFloat64(base + ".residual.f64", exactValues)
+        }
         let o = JsonObject()
         o["format_version"] = 1
         o["name"] = name
@@ -1401,11 +1482,16 @@ public class ResidualChoiceFamily : IChoiceFamily {
         o["calibrated"] = calibrated
         o["k2_fallback"] = k2Fallback
         o["scorer"] = Scorer.Kind
+        o["scorer_f64_sha256"] = FamilyIdentity.Float64Sha(exactValues)
         o["dimensions"] = Scorer.Dimensions
         o["rank"] = Scorer.Rank
         o["hidden"] = Scorer.Hidden
         o["universal_class"] = "CosineAbstention"
-        o["weights"] = System.IO.Path.GetFileName(path)
+        o["universal_temperature"] = Universal.Temperature
+        o["universal_none_intercept"] = Universal.NoneIntercept
+        if let base = basePath {
+            o["weights"] = System.IO.Path.GetFileName(base + ".safetensors")
+        }
         o["sha256"] = Sha256
         o["report"] = report.DeepClone()
         return o

@@ -7,6 +7,115 @@ import System.Text.Json.Nodes
 import Xunit
 
 public class LinearFamilyTests {
+    @Fact
+    public func IdentityChangesWithSeedSplitWeightsAndOptions() {
+        let (x, y, options) = Clusters(12, 4)
+        let names = Names()
+        let baseline = LinearChoiceFamily.Fit(
+            "a",
+            Tag(8),
+            x,
+            y,
+            names,
+            options,
+            3,
+            nil,
+            nil,
+            3,
+            nil,
+            nil,
+            []float64{1.0}
+        )
+        let repeated = LinearChoiceFamily.Fit(
+            "b",
+            Tag(8),
+            x,
+            y,
+            names,
+            options,
+            3,
+            nil,
+            nil,
+            3,
+            nil,
+            nil,
+            []float64{1.0}
+        )
+        Assert.Equal(baseline.Identity, repeated.Identity)
+        let manual = LinearChoiceFamily(
+            "manual",
+            Tag(8),
+            names,
+            options,
+            baseline.W,
+            baseline.B,
+            baseline.Temperature,
+            baseline.Calibrated,
+            baseline.Report
+        )
+        Assert.Null(Js.Str(manual.Report["training_sha256"]))
+        Assert.NotEqual(baseline.Identity, manual.Identity)
+        let seeded = LinearChoiceFamily.Fit("a", Tag(8), x, y, names, options, 4, nil, nil, 3, nil, nil, []float64{1.0})
+        Assert.NotEqual(baseline.Identity, seeded.Identity)
+        let split = FamilyMath.SplitLabels(y, 3)
+        let partitioned = LinearChoiceFamily.Fit(
+            "a",
+            Tag(8),
+            x,
+            y,
+            names,
+            options,
+            3,
+            split,
+            nil,
+            3,
+            nil,
+            nil,
+            []float64{1.0}
+        )
+        Assert.NotEqual(baseline.Identity, partitioned.Identity)
+        let rowWeights = [x.Length]float64
+        Array.Fill(rowWeights, 1.0)
+        rowWeights[0] = 2.0
+        let weighted = LinearChoiceFamily.Fit(
+            "a",
+            Tag(8),
+            x,
+            y,
+            names,
+            options,
+            3,
+            nil,
+            nil,
+            3,
+            rowWeights,
+            nil,
+            []float64{1.0}
+        )
+        Assert.NotEqual(baseline.Identity, weighted.Identity)
+        let before = baseline.Identity
+        baseline.W[0][0] += 0.125
+        Assert.NotEqual(before, baseline.Identity)
+        let changedOption = LinearChoiceFamily.Fit(
+            "a",
+            Tag(8),
+            x,
+            y,
+            names,
+            options,
+            3,
+            nil,
+            nil,
+            3,
+            nil,
+            nil,
+            []float64{1.0}
+        )
+        let prior = changedOption.Identity
+        changedOption.OptionVectors[0][0] += 0.125f
+        Assert.NotEqual(prior, changedOption.Identity)
+    }
+
     private func Tag(dims int32) VectorTag -> VectorTag("experimental:test", "0123456789abcdef0123456789abcdef01234567", "unit", dims)
 
     private func Labels(node JsonNode?) []int32 {

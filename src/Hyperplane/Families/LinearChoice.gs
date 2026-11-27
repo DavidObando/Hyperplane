@@ -48,6 +48,7 @@ public class LinearChoiceFamily : IChoiceFamily {
     private let temperature float64
     private let calibrated bool
     private let report JsonObject
+    private var provenance string = "caller"
 
     // Row-major [classes][dimensions] float64 weights and the per-class intercept.
     public let W [][]float64
@@ -62,7 +63,7 @@ public class LinearChoiceFamily : IChoiceFamily {
         this.B = b
         this.temperature = temperature
         this.calibrated = calibrated
-        this.report = report
+        this.report = FamilyIdentity.UnverifiedReport(report)
     }
 
     public prop Name string -> name
@@ -70,6 +71,20 @@ public class LinearChoiceFamily : IChoiceFamily {
     public prop Form string -> "linear"
     public prop Tag VectorTag -> tag
     public prop Report JsonObject -> report
+    internal prop Provenance string -> provenance
+
+    internal func MarkFitted() {
+        provenance = "fitted"
+    }
+
+    internal func MarkLoaded() {
+        provenance = if FamilyIdentity.HasProvenance(report) {
+            "fitted"
+        } else {
+            "legacy"
+        }
+    }
+    public prop Identity string? -> FamilyIdentity.FromManifest(Manifest(nil), report)
     public prop Labels []string -> labels
     public prop OptionVectors [][]float32 -> optionVectors
     public prop Temperature float64 -> temperature
@@ -97,6 +112,12 @@ public class LinearChoiceFamily : IChoiceFamily {
 
     // Writes `<basePath>.linear.f64` (W row-major then b, little-endian float64) and returns the manifest fields.
     public func Save(basePath string) JsonObject {
+        let manifest = Manifest(basePath)
+        FamilyIdentity.AddProvenance(manifest, this)
+        return manifest
+    }
+
+    private func Manifest(basePath string?) JsonObject {
         let classes = W.Length
         let dims = W[0].Length
         let flat = [classes * dims + classes]float64
@@ -104,10 +125,13 @@ public class LinearChoiceFamily : IChoiceFamily {
             Array.Copy(W[k], 0, flat, k * dims, dims)
         }
         Array.Copy(B, 0, flat, classes * dims, classes)
-        let file = basePath + WeightsSuffix
-        let sha = FamilyArrays.WriteFloat64(file, flat)
+        var sha = FamilyIdentity.Float64Sha(flat)
         let weights = JsonObject()
-        weights["file"] = Path.GetFileName(file)
+        if let base = basePath {
+            let file = base + WeightsSuffix
+            sha = FamilyArrays.WriteFloat64(file, flat)
+            weights["file"] = Path.GetFileName(file)
+        }
         weights["dtype"] = "float64-le"
         weights["classes"] = classes
         weights["dimensions"] = dims
@@ -161,7 +185,20 @@ public class LinearChoiceFamily : IChoiceFamily {
             }
             let b = [classes]float64
             Array.Copy(flat, classes * dims, b, 0, classes)
-            return LinearChoiceFamily(name, FamilyFormats.StoredTag(manifest["tag"]), labels, options, w, b, temperature, calibrated, report.DeepClone().AsObject())
+            let family = LinearChoiceFamily(
+                name,
+                FamilyFormats.StoredTag(manifest["tag"]),
+                labels,
+                options,
+                w,
+                b,
+                temperature,
+                calibrated,
+                report.DeepClone().AsObject()
+            )
+            FamilyIdentity.Verify(manifest, family)
+            family.MarkLoaded()
+            return family
         }
 
         // Logits x·W' + b.
@@ -454,6 +491,8 @@ public class LinearChoiceFamily : IChoiceFamily {
             info["epochs"] = nil
             info["early_stopped"] = false
             info["seed"] = seed
+            info["training_sha256"] = FamilyIdentity.ChoiceTraining(vectors, labels, weights, groups)
+            info["split_hashes"] = FamilyIdentity.SplitHashes(parts)
             var isCalibrated = false
             if reportRows.Length > 0 {
                 let reportLabels = FamilyArrays.Pick(labels, reportRows)
@@ -478,7 +517,10 @@ public class LinearChoiceFamily : IChoiceFamily {
                 info["additional_report_items_needed"] = 500
             }
             info["wall_seconds"] = started.Elapsed.TotalSeconds
-            return LinearChoiceFamily(name, tag, labelNames, optionVectors, w, b, t, isCalibrated, info)
+            let family = LinearChoiceFamily(name, tag, labelNames, optionVectors, w, b, t, isCalibrated, info)
+            FamilyIdentity.CopyProvenance(info, family.Report)
+            family.MarkFitted()
+            return family
         }
     }
 }

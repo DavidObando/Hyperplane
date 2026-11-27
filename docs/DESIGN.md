@@ -138,6 +138,58 @@ snapshots, not work already in flight. Reader calls use a separate lock for non-
 Writers serialize with each other, but weight staging, question rebinding and calibration serialization are
 outside the registry lock. A question-version check retries rebinding after concurrent registration; only
 the manifest switch and registry publication hold the lock. Deletion uses the same publication discipline.
+
+### Family identity and lineage
+
+The built-in registered linear, residual, ridge and kernel-ridge families expose `IFamily.Identity`.
+Identity v1 is lowercase SHA-256 of UTF-8 compact `CanonicalJson` (ordinal object keys, Python-style finite
+number representation) with `identity_format: "hyperplane-family-identity-v1"`. The canonical object contains
+the inference manifest fields, including tag, ordered labels/options, model and head parameters, weight
+digests and shapes, temperature and flags, plus seed, `training_sha256` and `split_hashes`. It excludes the
+family name, report metrics, wall time, generation UUID, paths and redundant legacy checksums. Thus renaming
+or re-publishing the same model does not change its identity. Float weight digests use little-endian bytes.
+Exact residual scorer float64 parameters are also persisted in a companion `.residual.f64` file; the
+safetensors file remains available for compatibility. Residual universal-head scalar precision is persisted
+separately so reload uses the same inference parameters.
+
+`training_sha256` hashes a domain string and each ordered training row as framed canonical JSON: UTF-8 byte
+count in ASCII decimal, `:`, then the UTF-8 JSON bytes. The domain is
+`"hyperplane-family-training-v1"`. Choice rows contain vector, numeric label, effective row weight and optional
+group and original text when supplied; regression rows contain vector, target and optional extra features and
+original text. When choice option vectors or instructions are supplied as text, a framed context object
+also records those texts in the digest. Service registration hashes the actual input vectors before
+normalization. Direct
+`Fit` calls hash the supplied vectors. No raw rows or text are stored. Each split hash is SHA-256 of the UTF-8
+canonical JSON array of ordered row indices for `train`, `selection` or `report`. The identity and digests are
+stored in the manifest and checked on load. The digest is not a signature or proof that training occurred:
+data owners need the original inputs to recompute it, and low-entropy inputs may be guessable.
+
+Older manifests without identity/training digests remain usable. They get a model identity with unknown training
+provenance (`family_provenance: "legacy"`), not a fabricated training digest or lineage. Custom `IFamily`
+implementations default to a null identity and are labeled `custom`; caller-provided identities are not verified
+by the built-in loaders. Public built-in family constructors copy their supplied reports and do not accept
+training/split digests from them as verified fitting provenance; they are labeled `caller` until reloaded,
+when their unverified provenance is labeled `legacy`. The separately managed `OutcomeHeadFamily` is
+not part of this registry or identity protocol. Public model arrays and reports must not be mutated while a
+family is registered or being published.
+Numerical training can differ across runtime/platform implementations, so the format is portable but does not
+promise bit-identical trained weights across different numerical environments.
+
+Native family answers and index-stream rows include `family_identity`, `family_provenance`, `scorer_type` and
+`scorer_identity`; Decisions API answers put these in both `hyperplane` and `venn` metadata. For a two-option
+generic fallback, family identity still names the fitted family while scorer identity names the actual generic
+head and effective temperature. `DecisionService.FamilyHistory` exposes content-addressed `training_data`
+and `fitted_family` events; `FamilyLineageHead(name)` points to the latter, whose parent is a real training
+event containing the digest (not the digest misrepresented as an event ID). Events are appended only after
+successful publication. `EventHistory` is in-memory: startup reconstructs lineage for currently persisted
+verified families, not a durable history of superseded generations.
+
+New calibration records bind to the registered family identity and generic-head configuration. Replacing a
+family or generic head invalidates incompatible records; custom families use an ephemeral per-registration
+binding. Legacy numeric calibration records remain usable for generic names only, never for a registered family.
+Calibration fitting detects a family replacement during fitting. This is temperature binding, not Platt or
+threshold calibration.
+
 Confirmed invalid family manifests or failed weight validation quarantine only that family instead of
 blocking startup. Transient I/O/permission failures skip the family without renaming its manifest, so the
 next startup can retry after access is restored. Runtime reader/profile/revision/dimension mismatches,

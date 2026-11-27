@@ -1,7 +1,19 @@
 using System.Net.Sockets;
 using System.Text;
+using System.Text.Json.Nodes;
 using Hyperplane;
 using Hyperplane.Server;
+
+if (args is ["--family-identity", var manifestPath])
+{
+    var manifest = JsonNode.Parse(File.ReadAllText(manifestPath))!.AsObject();
+    var generation = manifest["generation"]!.GetValue<string>();
+    var tag = VectorTag.Parse(manifest["tag"]);
+    var head = HeadBundle.Heuristic(tag.Dimensions).Head;
+    var family = FamilyFormats.Load(manifest, Path.Combine(Path.GetDirectoryName(manifestPath)!, generation), head);
+    Console.WriteLine(family.Identity ?? "<unavailable>");
+    return;
+}
 
 if (args is ["--cancellation-probe", var probe])
 {

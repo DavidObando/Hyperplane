@@ -14,9 +14,14 @@ and never leave half-written state after a crash.
 
 - A service `home` holds `registry/calibrations.json` and `registry/families/`.
 - Each family is a JSON manifest named by the SHA-256 of the family name, plus a weights generation named
-  `<key>-<uuid>` (raw float64 arrays for linear and regression families, F32 safetensors for residual families).
+  `<key>-<uuid>` (raw float64 arrays for linear and regression families, F32 safetensors plus exact float64
+  scorer arrays for new residual families).
   The manifest's `generation` field points at the weights. Manifests record the SHA-256 of their weights; loads
   verify it and raise `InvalidDataException` on mismatch.
+- Built-in family manifests also bind the portable identity, training digest and split hashes. Legacy manifests
+  without these fields load without claiming training provenance. Calibration records bind to the family and
+  generic-head configuration; legacy numeric records apply only when no family is registered for the name.
+  The identity format and in-memory event lineage are described in [DESIGN](../DESIGN.md#family-identity-and-lineage).
 - Commits write the weights, then the manifest to a `.pending` file, atomically rename it, and finally delete the
   previous generation.
   Generation cleanup is best effort per file: an undeletable file does not prevent attempts on the others.

@@ -98,6 +98,9 @@ public class FamilyCompatibilityTests {
         let directory = Fixture.TempDir()
         let store = FamilyStore(directory)
         let manifest = store.Commit(Linear(VectorTag(Profile().Id, Profile().Revision, "text-classification", 2)))
+        manifest.Remove("identity")
+        manifest.Remove("training_sha256")
+        manifest.Remove("split_hashes")
         let id = "family-compatibility-" + Guid.NewGuid().ToString("N")
         manifest["tag"]!!["profile"] = id
         let path = Path.Combine(directory, store.Key("linear") + ".json")
@@ -230,6 +233,12 @@ public class FamilyCompatibilityTests {
             rows[i] = tensors[key].Data
         }
         manifest["sha256"] = Hashing.Sha256Hex(Hashing.Float32Bytes(rows))
+        manifest.Remove("identity")
+        manifest.Remove("training_sha256")
+        manifest.Remove("split_hashes")
+        manifest.Remove("scorer_f64_sha256")
+        manifest.Remove("universal_temperature")
+        manifest.Remove("universal_none_intercept")
         let path = Path.Combine(directory, store.Key("residual") + ".json")
         let original = Js.Write(manifest)
         File.WriteAllText(path, original)

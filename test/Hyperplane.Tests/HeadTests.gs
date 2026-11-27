@@ -51,7 +51,12 @@ public class HeadTests {
         request["questions"] = questions
         let answers = service.Decide(request)["answers"]!!.AsObject()
         for item in fixture["answers"]!!.AsObject() {
-            Fixture.JsonClose(item.Value, answers[item.Key], []string{}, tolerance: 1e-6)
+            Fixture.JsonClose(
+                item.Value,
+                answers[item.Key],
+                []string{"family_identity", "family_provenance", "scorer_type", "scorer_identity"},
+                tolerance: 1e-6
+            )
         }
         let apiQuestions = JsonObject()
         apiQuestions["choice"] = Js.Parse("{\"type\":\"choice\",\"instructions\":\"q\"}")

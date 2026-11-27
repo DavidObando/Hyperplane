@@ -38,6 +38,25 @@ public class BlockingOutcomeStore : IOutcomeStore {
 
 public class CancellationTests {
     @Fact
+    public func CustomFamilyDoesNotInventProvenanceOrReuseCalibrationOnReplacement() {
+        let service = Service()
+        service.CommitFamily(BlockingFamily(service.TextTag))
+        service.SetCalibration("blocking", "Choice", 2.0)
+        Assert.Equal(2.0, service.Calibration("blocking")!!)
+        let request = JsonObject()
+        request["state"] = Js.Parse("[1,0]")
+        let questions = JsonObject()
+        questions["q"] = Question()
+        request["questions"] = questions
+        let answer = service.Decide(request)["answers"]!!["q"]!!
+        Assert.True(Js.IsNull(answer["family_identity"]))
+        Assert.Equal("custom", Js.Str(answer["family_provenance"]))
+        Assert.Null(service.FamilyLineageHead("blocking"))
+        service.CommitFamily(BlockingFamily(service.TextTag))
+        Assert.Null(service.Calibration("blocking"))
+    }
+
+    @Fact
     public func StoreBackedTrainingAndSearchForwardCancellationWithoutPublishingAFamily() {
         let service = OutcomeService()
         let store = BlockingOutcomeStore()
