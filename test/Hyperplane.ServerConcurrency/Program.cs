@@ -5,6 +5,14 @@ using System.Text.Json.Nodes;
 using Hyperplane;
 using Hyperplane.Server;
 
+if (args is ["--reader-key", var backend])
+{
+    var device = backend == "vulkan" ? "Vulkan1" : "cpu";
+    var identity = new ReaderIdentity("0123456789abcdef", "last", 8, backend, device, 2048, 2048, "truncate", "query: ", true);
+    Console.WriteLine(EmbeddingKeys.ReaderKey(identity, "hello"));
+    return;
+}
+
 if (args is ["--cache-race-probe", var cacheDirectory])
 {
     CacheRaceProbe.Run(cacheDirectory);

@@ -31,7 +31,7 @@ internal static class CacheRaceProbe
                     Release(second);
                     Finished(second);
                 }
-                var row = new CachedEmbedder(new Reader("count"), directory: directory).EmbedWithInfo([text])[0];
+                var row = new CachedEmbedder(new Reader("count"), capacity: 65536, directory: directory, allowLegacyProfileKeys: true).EmbedWithInfo([text])[0];
                 if (row.Info?.Truncated != true || row.Info.TokenCount != null ||
                     !row.Vector.SequenceEqual(new float[] { 0, 1 }))
                     throw new InvalidOperationException($"lost warning or mismatched vector: {order}");
@@ -53,7 +53,7 @@ internal static class CacheRaceProbe
                 Release(right);
                 Finished(left);
                 Finished(right);
-                var row = new CachedEmbedder(new Reader("count"), directory: directory)
+                var row = new CachedEmbedder(new Reader("count"), capacity: 65536, directory: directory, allowLegacyProfileKeys: true)
                     .EmbedWithInfo(["same-slot"])[0];
                 var first = row.Info?.TokenCount == 23 && row.Vector.SequenceEqual(new float[] { 1, 0 });
                 var second = row.Info?.TokenCount == 45 && row.Vector.SequenceEqual(new float[] { 0, 1 });
@@ -71,7 +71,7 @@ internal static class CacheRaceProbe
             try
             {
                 Ready(writer);
-                var cache = new CachedEmbedder(new Reader("false"), directory: directory);
+                var cache = new CachedEmbedder(new Reader("false"), capacity: 65536, directory: directory, allowLegacyProfileKeys: true);
                 var initial = cache.EmbedWithInfo(["hot-false"])[0];
                 if (initial.Info?.Truncated != false || initial.Info.TokenCount != 12 ||
                     !initial.Vector.SequenceEqual(new float[] { 1, 0 }))
@@ -98,7 +98,7 @@ internal static class CacheRaceProbe
             Console.WriteLine("ready");
             if (Console.ReadLine() != "go") throw new InvalidOperationException("missing release");
         });
-        new CachedEmbedder(reader, directory: directory).EmbedWithInfo([text]);
+        new CachedEmbedder(reader, capacity: 65536, directory: directory, allowLegacyProfileKeys: true).EmbedWithInfo([text]);
     }
 
     private static Process Start(string directory, string mode, string text)

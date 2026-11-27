@@ -14,7 +14,7 @@ import Hyperplane.Cider
 // Loads a GGUF file (or a local Ollama model name) in-process; the embedder owns and disposes the model.
 using let reader = CiderEmbedder.FromGguf("/models/Qwen3-Embedding-0.6B-Q8_0.gguf")
 let service = DecisionService(embedder: reader) // heuristic head sized to the reader's dimensions
-Console.WriteLine(reader.Profile.Id)            // experimental:cider/qwen3-embedding-0.6b-q8_0/last
+Console.WriteLine(reader.Profile.Id)            // experimental:cider/<digest>/last
 ```
 
 For a specific backend and device, construct the native backend explicitly instead. For example, with a compatible
@@ -30,7 +30,8 @@ device.Backend = "vulkan"
 let options = EmbeddingOptions()
 options.TruncateToContext = true
 let backend = LlamaEmbedder("/models/embeddinggemma-2-BF16.gguf", nCtx: 2048U, nBatch: 2048U, device: device)
-using let reader = CiderEmbedder(backend, assertVenn1: true, options: options, ownsBackend: true)
+// The final argument asserts the nBatch used to construct the backend.
+using let reader = CiderEmbedder(backend, nil, true, nil, nil, nil, options, true, 2048)
 let vectors = reader.Embed([]string{"A short example."})
 ```
 
@@ -51,8 +52,8 @@ Vectors are only comparable within one profile. By default the profile is derive
 
 | Field | Value |
 | --- | --- |
-| `Id` | `experimental:cider/<model-slug>/<pooling>` (override with `profileId:`, which must start with `experimental:`) |
-| `Reader` | the Cider model id (GGUF path or model name) |
+| `Id` | `experimental:cider/<digest>/<pooling>` (override with `profileId:`, which must start with `experimental:`) |
+| `Reader` | `cider/<digest>`, independent of the model path or name |
 | `Revision` | first 40 hex digits of the model's SHA-256 digest (SHA-256 of the digest when it is not hex) |
 | `Dimensions` | the backend's embedding dimensions |
 | `Prompt` | `promptName:`, else the `promptPrefix:`, else `none` |
@@ -62,6 +63,32 @@ profile's dimensions (`ContractError` codes `reader_provenance`, `reader_rows`, 
 be finite and nonzero (`non_finite_vector`, `zero_vector`) and are returned L2-normalized. Explicit provenance
 must identify immutable model weights with a nonempty digest and a resolved pooling mode, not `Auto`;
 omit provenance to probe the backend. Derived profile dimensions are 1..16384.
+SHA-256 digests compare independent of hex case or an optional `sha256:` prefix; opaque digests compare
+as case-sensitive strings after trimming. Supplied native provenance is checked against the probe, whose
+actual provenance is retained. Generic backends with supplied provenance remain unprobed until embedding.
+
+The profile is not the actual reader. `ReaderIdentity` separately records the full model digest, resolved
+pooling, dimensions, actual native backend and device(s), GPU layer count, context, batch size, truncation,
+literal prompt prefix and special-token setting. For non-SHA-256 opaque backend digests the field is the
+SHA-256 of that opaque value. It never uses the model path. `assertVenn1` changes the asserted profile, not
+the identity, and does not establish parity with the PyTorch reader.
+
+`FromGguf` knows its batch size. With an explicitly constructed `LlamaEmbedder`, the nine-argument
+`CiderEmbedder` constructor accepts `nativeBatchSize` as a caller assertion matching the native `nBatch`.
+The original constructor leaves batch size unknown; Cider does not expose it. Other Cider backends and
+native default-device selection can also leave backend/device unknown. Unknown fields are null and
+`complete` is false, never inferred from an asserted profile. A supplied native provenance is probed and
+checked. Identity does not guarantee bit-identical output across driver or native-library versions.
+
+Text-fitted families persist the reader identity in their v3 identity and report; it describes only text
+embedded by the service, not caller-supplied vectors in mixed or vector-only training. This includes regression
+families fitted from text indexes; the index retains its original reader identity, and its handle binds that
+identity. App-owned outcome stores do not provide reader provenance. Native answers and index streams report
+the identity for embedded state, question, option or index text, including prepared question references;
+Decisions API answers put it in `hyperplane` and `venn`. Descriptive text alongside a supplied vector is not
+treated as embedded. Model metadata describes the configured reader even for vector input. Existing v1/v2 families remain readable; old
+families bound to path-based experimental profiles need their original profile or a refit. Serving does
+not enforce identity matching: compare the stored family reader with the active reader before using text.
 
 Both `Embed` and `EmbedAsync` forward cancellation tokens, check cancellation before/after backend work,
 and check disposal even for empty batches.
@@ -113,9 +140,12 @@ and coherent file visibility; network filesystems and concurrent writers from ol
 covered. Generic Cider backends declare that
 information is unavailable, so cached vectors do not trigger repeated refreshes. Other information-aware
 readers can return unknown for individual inputs; that result is remembered in memory, but a new cache
-instance may retry it because the on-disk entry cannot establish another reader's capabilities. Cache keys
-do not encode context size, truncation options or backend configuration: use a separate cache directory
-whenever those change, and do not share one with an older Hyperplane version.
+instance may retry it because the on-disk entry cannot establish another reader's capabilities.
+Complete reader identities use a separate, configuration-bound cache key; old profile-only entries are
+not reused. An incomplete or unavailable identity uses memory only by default. For legacy custom
+readers without an identity, the four-argument `CachedEmbedder` constructor can opt into old profile-only
+disk keys with `allowLegacyProfileKeys: true`, but the caller must isolate configurations and trust the
+profile. This opt-in never enables disk caching for an explicitly incomplete identity.
 
 The native integration test is opt-in: set `HYPERPLANE_TEST_GGUF` to a local embedding GGUF and run
 `dotnet test test/Hyperplane.Tests/Hyperplane.Tests.gsproj --filter FullyQualifiedName~CiderEmbedderTests`.

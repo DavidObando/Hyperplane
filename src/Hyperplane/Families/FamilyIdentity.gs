@@ -92,18 +92,24 @@ internal shared class FamilyIdentity {
             manifest["identity_format"] = "hyperplane-family-identity-v2"
             manifest["embedding_profile"] = Js.Clone(family.Report["embedding_profile"])
         }
+        if !Js.IsNull(family.Report["reader_identity"]) {
+            manifest["identity_format"] = "hyperplane-family-identity-v3"
+            manifest["reader_identity"] = Js.Clone(family.Report["reader_identity"])
+        }
     }
 
     public func RequireVerifiedProvenance(family IFamily, verifiedIdentity string?) {
         let training = !Js.IsNull(family.Report["training_sha256"]) || !Js.IsNull(family.Report["split_hashes"])
-        let embedding = !Js.IsNull(family.Report["embedding_profile"])
+        let embedding = !Js.IsNull(family.Report["embedding_profile"]) || !Js.IsNull(family.Report["reader_identity"])
         if !training && !embedding {
             return
         }
-        if verifiedIdentity == nil || verifiedIdentity != family.Identity ||
-            (training && !HasProvenance(family.Report)) || (embedding && !ValidEmbeddingProfile(family)) {
+        if verifiedIdentity == nil ||
+            verifiedIdentity != family.Identity ||
+            (training && !HasProvenance(family.Report)) ||
+            (embedding && !ValidEmbeddingProfile(family)) {
             throw InvalidOperationException(
-                "Family provenance no longer matches its parameters; refit or remove training_sha256, split_hashes and embedding_profile before saving"
+                "Family provenance no longer matches its parameters; refit or remove training_sha256, split_hashes, embedding_profile and reader_identity before saving"
             )
         }
     }
@@ -119,17 +125,26 @@ internal shared class FamilyIdentity {
     }
 
     private func ValidEmbeddingProfile(family IFamily) bool {
-        guard let profile = Js.Obj(family.Report["embedding_profile"]) else { return false }
-        return profile.Count == 5 && Js.Str(profile["id"]) == family.Tag.Profile &&
-            Js.Str(profile["revision"]) == family.Tag.Revision &&
-            Js.Int(profile["dimensions"]) == family.Tag.Dimensions &&
-            Js.Str(profile["reader"]) != nil && Js.Str(profile["prompt"]) != nil
+        guard let profile = Js.Obj(family.Report["embedding_profile"]) else {
+            return false
+        }
+        return profile.Count == 5 && Js.Str(profile["id"]) == family.Tag.Profile && Js.Str(
+            profile["revision"]
+        ) == family
+            .Tag
+            .Revision &&
+            Js.Int(profile["dimensions"]) == family.Tag.Dimensions && Js.Str(profile["reader"]) != nil && Js.Str(
+            profile["prompt"]
+        ) != nil
     }
 
     public func MatchesEmbeddingProfile(family IFamily, profile EmbedderProfile) bool {
-        if Js.IsNull(family.Report["embedding_profile"]) { return true }
-        return ValidEmbeddingProfile(family) &&
-            CanonicalJson.Serialize(family.Report["embedding_profile"]) == CanonicalJson.Serialize(EmbeddingProfile(profile))
+        if Js.IsNull(family.Report["embedding_profile"]) {
+            return true
+        }
+        return ValidEmbeddingProfile(family) && CanonicalJson.Serialize(
+            family.Report["embedding_profile"]
+        ) == CanonicalJson.Serialize(EmbeddingProfile(profile))
     }
 
     public func UnverifiedReport(report JsonObject) JsonObject {
@@ -137,6 +152,7 @@ internal shared class FamilyIdentity {
         result.Remove("training_sha256")
         result.Remove("split_hashes")
         result.Remove("embedding_profile")
+        result.Remove("reader_identity")
         return result
     }
 
@@ -144,6 +160,7 @@ internal shared class FamilyIdentity {
         target["training_sha256"] = Js.Clone(source["training_sha256"])
         target["split_hashes"] = Js.Clone(source["split_hashes"])
         target["embedding_profile"] = Js.Clone(source["embedding_profile"])
+        target["reader_identity"] = Js.Clone(source["reader_identity"])
     }
 
     public func HasProvenance(report JsonObject) bool {
@@ -173,14 +190,16 @@ internal shared class FamilyIdentity {
                 throw InvalidDataException("Invalid family identity")
             }
             let storedReport = Js.Obj(manifest["report"]) ?? JsonObject()
-            for key in[]string{"training_sha256", "split_hashes", "embedding_profile"} {
+            for key in[]string{"training_sha256", "split_hashes", "embedding_profile", "reader_identity"} {
                 if CanonicalJson.Serialize(manifest[key]) != CanonicalJson.Serialize(storedReport[key]) {
                     throw InvalidDataException("Family provenance mismatch")
                 }
             }
             CopyProvenance(storedReport, family.Report)
             if manifest.ContainsKey("identity_format") {
-                let expectedFormat = if Js.IsNull(family.Report["embedding_profile"]) {
+                let expectedFormat = if !Js.IsNull(family.Report["reader_identity"]) {
+                    "hyperplane-family-identity-v3"
+                } else if Js.IsNull(family.Report["embedding_profile"]) {
                     "hyperplane-family-identity-v1"
                 } else {
                     "hyperplane-family-identity-v2"
@@ -190,8 +209,18 @@ internal shared class FamilyIdentity {
                 }
             }
             if !Js.IsNull(family.Report["embedding_profile"]) &&
-                (Js.Str(manifest["identity_format"]) != "hyperplane-family-identity-v2" || !ValidEmbeddingProfile(family)) {
+                (
+                (
+                    Js.Str(manifest["identity_format"]) != "hyperplane-family-identity-v2" && Js.Str(
+                        manifest["identity_format"]
+                    ) != "hyperplane-family-identity-v3"
+                ) ||
+                    !ValidEmbeddingProfile(family)
+            ) {
                 throw InvalidDataException("Invalid family embedding profile")
+            }
+            if !Js.IsNull(family.Report["reader_identity"]) && Js.Obj(family.Report["reader_identity"]) == nil {
+                throw InvalidDataException("Invalid family reader identity")
             }
             if expected != family.Identity {
                 throw InvalidDataException("Family identity mismatch")
@@ -205,6 +234,7 @@ internal shared class FamilyIdentity {
             family.Report.Remove("training_sha256")
             family.Report.Remove("split_hashes")
             family.Report.Remove("embedding_profile")
+            family.Report.Remove("reader_identity")
         }
     }
 
@@ -313,11 +343,16 @@ internal shared class FamilyIdentity {
             content.Remove("weights")
         }
         content.Remove("embedding_profile")
+        content.Remove("reader_identity")
         if !Js.IsNull(report["embedding_profile"]) {
             content["identity_format"] = "hyperplane-family-identity-v2"
             content["embedding_profile"] = Js.Clone(report["embedding_profile"])
         } else {
             content["identity_format"] = "hyperplane-family-identity-v1"
+        }
+        if !Js.IsNull(report["reader_identity"]) {
+            content["identity_format"] = "hyperplane-family-identity-v3"
+            content["reader_identity"] = Js.Clone(report["reader_identity"])
         }
         content["training_sha256"] = Js.Clone(report["training_sha256"])
         content["split_hashes"] = Js.Clone(report["split_hashes"])

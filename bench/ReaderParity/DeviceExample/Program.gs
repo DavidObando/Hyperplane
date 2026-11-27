@@ -9,6 +9,6 @@ device.Backend = "vulkan"
 let options = EmbeddingOptions()
 options.TruncateToContext = true
 let backend = LlamaEmbedder(path, nCtx: 2048U, nBatch: 2048U, device: device)
-using let reader = CiderEmbedder(backend, assertVenn1: true, options: options, ownsBackend: true)
+using let reader = CiderEmbedder(backend, nil, true, nil, nil, nil, options, true, 2048)
 let vectors = reader.Embed([]string{"A short example."})
 Console.WriteLine("${reader.Profile.Id}: ${vectors.Length} vector(s), ${vectors[0].Length} dimensions")

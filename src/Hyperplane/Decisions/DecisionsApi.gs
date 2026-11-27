@@ -255,6 +255,7 @@ public shared class DecisionsApi {
         }
         let nativeQuestions = JsonObject()
         let mappings = Dictionary[string, DecisionMapping?]()
+        let embeddedQuestions = Dictionary[string, ReaderIdentity]()
         for kv in questions {
             let (translated, mapping) = TranslateQuestion(kv.Value)
             if mapping != nil {
@@ -270,6 +271,9 @@ public shared class DecisionsApi {
                         Js.Add(embedded, item)
                     }
                     translated["options"] = embedded
+                    if let identity = service.ActualReaderIdentity() {
+                        embeddedQuestions[kv.Key] = identity
+                    }
                 }
             }
             nativeQuestions[kv.Key] = translated
@@ -283,6 +287,9 @@ public shared class DecisionsApi {
         let raws = response["answers"]!!.AsObject()
         for kv in raws {
             let raw = kv.Value.AsObject()
+            if embeddedQuestions.TryGetValue(kv.Key, out let identity) {
+                raw["reader_identity"] = identity.ToJson()
+            }
             let mapping = mappings[kv.Key]
             let originalType = Js.Str(Js.Get(questions[kv.Key]!!.AsObject(), "type"))
             guard let m = mapping else {
@@ -305,7 +312,7 @@ public shared class DecisionsApi {
                 for key in[]string{"family_identity", "family_provenance", "scorer_type", "scorer_identity"} {
                     metadata[key] = Js.Clone(raw[key])
                 }
-                for key in[]string{"calibration_method", "calibration_threshold", "calibration_warning", "token_count", "truncated"} {
+                for key in[]string{"calibration_method", "calibration_threshold", "calibration_warning", "token_count", "truncated", "reader_identity"} {
                     if raw.ContainsKey(key) { metadata[key] = Js.Clone(raw[key]) }
                 }
                 result["hyperplane"] = metadata
@@ -377,7 +384,7 @@ public shared class DecisionsApi {
         for key in[]string{"family_identity", "family_provenance", "scorer_type", "scorer_identity"} {
             metadata[key] = Js.Clone(raw[key])
         }
-        for key in[]string{"calibration_method", "calibration_threshold", "calibration_warning", "token_count", "truncated"} {
+        for key in[]string{"calibration_method", "calibration_threshold", "calibration_warning", "token_count", "truncated", "reader_identity"} {
             if raw.ContainsKey(key) { metadata[key] = Js.Clone(raw[key]) }
         }
         if raw.ContainsKey("calibration_method") && m.Nulls.Length == 0 && none > 0 {

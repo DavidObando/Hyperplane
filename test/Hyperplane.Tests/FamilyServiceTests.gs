@@ -15,6 +15,40 @@ import Xunit
 // Family registration through DecisionService: JSON bodies, decide with `family`, persistence and deletion.
 public class FamilyServiceTests {
     @Fact
+    public func ChoiceFamilyBindsReaderOnlyWhenServiceEmbedsText() {
+        let reader = IdentifiedReader(ReaderIdentity("digest", "last", 8, "cpu", "cpu", 2048, 2048, "truncate", "", true))
+        let service = DecisionService(HeadBundle.Heuristic(8), reader)
+        let body = ChoiceBody("linear")
+        let vectors = service.RegisterFamily("vectors", body)
+        Assert.True(Js.IsNull(vectors["reader_identity"]))
+        let prepared = JsonObject()
+        prepared["type"] = "Choice"
+        prepared["family"] = "vectors"
+        prepared["instructions"] = "instructions"
+        prepared["options"] = Js.Clone(body["options"])
+        let handle = service.RegisterQuestion(prepared)
+        service.RegisterFamily("vectors", body)
+        let named = JsonObject()
+        named["q"] = Js.Parse("{\"question_ref\":\"$handle\"}")
+        let request = JsonObject()
+        request["state"] = Js.FromVector(Option(0))
+        request["questions"] = named
+        let rebound = service.Decide(request)["answers"]!!["q"]!!
+        Assert.Equal("cpu", Js.Str(rebound["reader_identity"]!!["backend"]))
+        body["examples"]!![0]!!["state"] = "text"
+        let text = service.RegisterFamily("text", body)
+        Assert.Equal("cpu", Js.Str(text["reader_identity"]!!["backend"]))
+        body["examples"]!![0]!!["state"] = Js.FromVector(Option(0))
+        body["instructions_vec"] = "instructions"
+        let questionText = service.RegisterFamily("question-text", body)
+        Assert.Equal("cpu", Js.Str(questionText["reader_identity"]!!["backend"]))
+        body["instructions_vec"] = Js.FromVector(Option(0))
+        body["options"]!![0]!!["vector"] = "option text"
+        let optionText = service.RegisterFamily("option-text", body)
+        Assert.Equal("cpu", Js.Str(optionText["reader_identity"]!!["backend"]))
+    }
+
+    @Fact
     public func DiagnosticsDescribeCommittedFallbackAndStreamSnapshots() {
         let home = Path.Combine(Directory.GetCurrentDirectory(), "diagnostics-" + Guid.NewGuid().ToString("N"))
         Directory.CreateDirectory(home)

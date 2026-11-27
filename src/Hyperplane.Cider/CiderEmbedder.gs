@@ -4,6 +4,7 @@ import Cider
 import Cider.Native
 import Hyperplane
 import System
+import System.Globalization
 import System.IO
 import System.Text
 import System.Text.RegularExpressions
@@ -14,14 +15,15 @@ import System.Threading.Tasks
 // `LlamaEmbedder` over a GGUF model). Every batch is checked against the backend's provenance (model digest,
 // pooling, dimensions), every row against the profile's dimensions, and rows are returned L2-normalized.
 //
-// By default the profile is honest: `experimental:cider/<model>/<pooling>` with a 40-hex revision taken from the
-// model's SHA-256 digest, so vectors are only comparable with vectors from the exact same weights and pooling.
+// The default profile is derived from the model digest and pooling. Actual runtime configuration is reported
+// separately as ReaderIdentity.
 // Thread-safe when the backend is.
-public class CiderEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IDisposable {
+public class CiderEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IReaderIdentity, IDisposable {
     private let backend IEmbeddingBackend
     private let options EmbeddingOptions
     private let profile EmbedderProfile
     private let provenance EmbeddingProvenance
+    private let identity ReaderIdentity
     private let prefix string
     private let venn1 bool
     private let ownsBackend bool
@@ -62,12 +64,26 @@ public class CiderEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IDis
                 nBatch: nCtx,
                 modelsRoot: modelsRoot
             )
-            return CiderEmbedder(llama, nil, assertVenn1, promptPrefix, promptName, profileId, opts, true)
+            return CiderEmbedder(
+                llama,
+                nil,
+                assertVenn1,
+                promptPrefix,
+                promptName,
+                profileId,
+                opts,
+                true,
+                if nCtx > 0U {
+                    int32(Math.Min(nCtx, uint32(Int32.MaxValue)))
+                } else {
+                    nil
+                }
+            )
         }
 
         // Derives the honest experimental profile for vectors with this provenance: id
-        // `experimental:cider/<model-slug>/<pooling>` (or `profileId`, which must start with `experimental:`),
-        // reader = the Cider model id, revision = the first 40 hex digits of the model's SHA-256 digest (or of the
+        // `experimental:cider/<digest>/<pooling>` (or `profileId`, which must start with `experimental:`),
+        // reader = `cider/<digest>`, revision = the first 40 hex digits of the model's SHA-256 digest (or of the
         // SHA-256 of a non-hex digest), and the given prompt name.
         public func DeriveProfile(
             provenance EmbeddingProvenance,
@@ -80,7 +96,7 @@ public class CiderEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IDis
                     "provenance"
                 )
             }
-            let digest = provenance.ModelHash.Trim().ToLowerInvariant()
+            let digest = Digest(provenance.ModelHash)
             if digest.Length == 0 {
                 throw ArgumentException(
                     "The backend reported no model digest; an experimental profile needs an immutable revision",
@@ -99,18 +115,14 @@ public class CiderEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IDis
                     "profileId"
                 )
             }
-            let reader = if provenance.ModelId.Length > 0 {
-                provenance.ModelId
-            } else {
-                "cider/unknown"
-            }
+            let reader = "cider/" + digest
             return EmbedderProfile(id, reader, revision, provenance.Dimensions, prompt)
         }
 
-        // `experimental:cider/<model-slug>/<pooling>`, truncated to the 128-character profile limit.
+        // `experimental:cider/<digest>/<pooling>`, truncated to the 128-character profile limit.
         public func DefaultProfileId(provenance EmbeddingProvenance) string {
             let pooling = "/" + EmbeddingMath.FormatPoolingWireName(provenance.Pooling)
-            var slug = Slug(provenance.ModelId)
+            var slug = Slug(Digest(provenance.ModelHash))
             let room = 128 - ProfilePrefix.Length - pooling.Length
             if slug.Length > room {
                 slug = slug.Substring(0, room).TrimEnd('-', '.')
@@ -120,6 +132,40 @@ public class CiderEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IDis
 
         private func Probe(backend IEmbeddingBackend, options EmbeddingOptions, prefix string) EmbeddingProvenance {
             return backend.Embed([]string{prefix + ProbeText}, options.Clone()).Provenance
+        }
+
+        private func Digest(value string) string {
+            if String.IsNullOrWhiteSpace(value) {
+                return ""
+            }
+            let raw = value.Trim()
+            if let digest = Sha256Digest(raw) {
+                return digest
+            }
+            return Hashing.Sha256Hex(raw)
+        }
+
+        private func Sha256Digest(value string) string? {
+            let lower = value.Trim().ToLowerInvariant()
+            if Regex.IsMatch(lower, "^[0-9a-f]{64}$") {
+                return lower
+            }
+            if Regex.IsMatch(lower, "^sha256:[0-9a-f]{64}$") {
+                return lower.Substring(7)
+            }
+            return nil
+        }
+
+        private func SameDigest(left string, right string) bool {
+            if String.IsNullOrWhiteSpace(left) || String.IsNullOrWhiteSpace(right) {
+                return false
+            }
+            let a = Sha256Digest(left)
+            let b = Sha256Digest(right)
+            if a != nil || b != nil {
+                return a != nil && b != nil && a == b
+            }
+            return String.Equals(left.Trim(), right.Trim(), StringComparison.Ordinal)
         }
 
         private func Slug(modelId string) string {
@@ -164,7 +210,7 @@ public class CiderEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IDis
     // `promptPrefix` is prepended to every text (default empty); `promptName` names it in the profile (default
     // "none" when there is no prefix, otherwise the prefix itself). `profileId` overrides the derived experimental
     // id. `options` are cloned; normalization is always requested. `ownsBackend` disposes the backend with this.
-    public init(
+    public convenience init(
         backend IEmbeddingBackend,
         provenance EmbeddingProvenance? = nil,
         assertVenn1 bool = false,
@@ -173,6 +219,20 @@ public class CiderEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IDis
         profileId string? = nil,
         options EmbeddingOptions? = nil,
         ownsBackend bool = false
+    ) {
+        init(backend, provenance, assertVenn1, promptPrefix, promptName, profileId, options, ownsBackend, nil)
+    }
+
+    public init(
+        backend IEmbeddingBackend,
+        provenance EmbeddingProvenance?,
+        assertVenn1 bool,
+        promptPrefix string?,
+        promptName string?,
+        profileId string?,
+        options EmbeddingOptions?,
+        ownsBackend bool,
+        nativeBatchSize int32?
     ) {
         this.backend = backend
         this.ownsBackend = ownsBackend
@@ -190,7 +250,26 @@ public class CiderEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IDis
                 }
             )
             prefix = p
-            let prov = provenance ?? Probe(backend, opts, p)
+            if nativeBatchSize != nil && (!(backend is LlamaEmbedder) || nativeBatchSize <= 0) {
+                throw ArgumentException(
+                    "nativeBatchSize must be positive and requires a LlamaEmbedder",
+                    "nativeBatchSize"
+                )
+            }
+            let probed = if provenance == nil || backend is LlamaEmbedder {
+                Probe(backend, opts, p)
+            } else {
+                nil
+            }
+            let asserted = provenance ?? probed!!
+            if let actual = probed, let supplied = provenance {
+                if !SameDigest(actual.ModelHash, supplied.ModelHash) ||
+                    actual.Pooling != supplied.Pooling ||
+                    actual.Dimensions != supplied.Dimensions {
+                    throw ArgumentException("Supplied provenance does not match the backend", "provenance")
+                }
+            }
+            let prov = probed ?? asserted
             if prov.Pooling == EmbeddingPooling.Auto {
                 throw ArgumentException(
                     "Provenance must report a resolved pooling mode; omit it to probe the backend",
@@ -204,6 +283,43 @@ public class CiderEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IDis
                 )
             }
             this.provenance = prov
+            var backendName string? = nil
+            var deviceName string? = nil
+            var context int32? = nil
+            if let llama = backend as LlamaEmbedder {
+                let placement = llama.Placement
+                context = llama.ContextWindowTokens
+                if !placement.UsesGpu {
+                    backendName = "cider-native-0.1.33/llama.cpp/cpu"
+                    deviceName = "cpu"
+                } else if placement.Devices.Length > 0 {
+                    let devices = StringBuilder()
+                    for device in placement.Devices {
+                        let label = device.BackendName + "/" + device.Name + "/" + device.Description
+                        devices.Append(label.Length.ToString(CultureInfo.InvariantCulture)).Append(":").Append(label)
+                    }
+                    backendName = "cider-native-0.1.33/llama.cpp/" + placement.BackendLabel
+                    deviceName = devices.ToString() + "/layers=" + llama.NGpuLayers.ToString(
+                        CultureInfo.InvariantCulture
+                    )
+                }
+            }
+            identity = ReaderIdentity(
+                Digest(prov.ModelHash),
+                EmbeddingMath.FormatPoolingWireName(prov.Pooling),
+                prov.Dimensions,
+                backendName,
+                deviceName,
+                context,
+                nativeBatchSize,
+                if opts.TruncateToContext {
+                    "truncate"
+                } else {
+                    "reject"
+                },
+                p,
+                opts.AddSpecialTokens
+            )
             if assertVenn1 {
                 if p != Venn1PromptPrefix || (promptName != nil && promptName != "Classification") {
                     throw ArgumentException(
@@ -239,6 +355,8 @@ public class CiderEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IDis
     }
 
     public prop Profile EmbedderProfile -> profile
+
+    public prop ReaderIdentity ReaderIdentity? -> identity
 
     // The Cider provenance every batch must match.
     public prop Provenance EmbeddingProvenance -> provenance
@@ -376,8 +494,13 @@ public class CiderEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IDis
     }
 
     private func Finish(count int32, result EmbeddingBatchResult)[][]float32 {
+        if let llama = backend as LlamaEmbedder, let context = identity.Context {
+            if llama.ContextWindowTokens != context {
+                throw ContractError("reader_provenance", "The reader context changed after initialization", 500)
+            }
+        }
         let got = result.Provenance
-        if got.ModelHash != provenance.ModelHash ||
+        if !SameDigest(got.ModelHash, provenance.ModelHash) ||
             got.Pooling != provenance.Pooling ||
             got.Dimensions != provenance.Dimensions {
             throw ContractError(
