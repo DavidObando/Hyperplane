@@ -20,12 +20,12 @@ public class BenchOptions {
     public var FitIterations int32 = 2
     public var Warmup int32 = 1
     public var Seed int64 = 7
-    public var Suites string = "geometric,head,family"
+    public var Suites string = "geometric,head,family,family-decide"
     public var ShowHelp bool = false
 
     shared {
         public let Usage string = "Usage: dotnet run --project bench/Hyperplane.Bench -c Release -- [options]\n"
-            + "  --suite LIST        Comma-separated suites: geometric, head, family (default: all)\n"
+            + "  --suite LIST        Comma-separated suites: geometric, head, family, family-decide (default: all)\n"
             + "  --quick             Small sizes and few iterations (smoke run)\n"
             + "  --dims N            Vector dimensions (default 768)\n"
             + "  --clusters N        Synthetic clusters (default 8)\n"

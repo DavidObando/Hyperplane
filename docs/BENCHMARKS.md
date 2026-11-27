@@ -21,6 +21,13 @@ synthetic data. Nothing is downloaded and no reader model is loaded, so the numb
     (≤ 512 rows) and NDJSON `StreamIndex` over a registered index.
   - `family`: `LinearChoiceFamily.Fit` (fixed C = 1 and the default 5-value C grid) and `RegressionFamily.Fit`
     (`ridge`, `kernel_ridge`), each with K-fold CV.
+  - `family-decide`: fit a linear choice family once (C = 1, seed 0, `--folds`), commit it to the service,
+    then time `DecisionService.Decide` with either an inline question or a registered `question_ref`. Setup,
+    fitting, registration and validation are outside the timed region. The harness verifies fitted provenance,
+    family identity and matching probabilities before timing, so it cannot silently measure the generic head.
+    Each call uses the same prebuilt JSON DOM with one vector state and one choice question; the timing includes
+    service resolution, scoring and response DOM construction, but excludes text embedding, wire parsing,
+    response serialization, networking and training. It is not a generic head or model accuracy benchmark.
 
 ## Running
 
@@ -28,15 +35,39 @@ synthetic data. Nothing is downloaded and no reader model is loaded, so the numb
 dotnet run --project bench/Hyperplane.Bench -c Release                 # full run, about 1 minute
 dotnet run --project bench/Hyperplane.Bench -c Release -- --quick      # small sizes, about 20 s
 dotnet run --project bench/Hyperplane.Bench -c Release -- --suite head --rows 4096 --iterations 10
+dotnet run --project bench/Hyperplane.Bench -c Release -- --suite family-decide --dims 48 --fit-rows 200 --fit-classes 2 --folds 3 --warmup 100 --iterations 1000 --seed 7
 dotnet run --project bench/Hyperplane.Bench -c Release -- --help       # all options
 ```
 
 Progress goes to stderr and the markdown report to stdout, so `> results.md` captures just the report.
-Options: `--suite geometric,head,family`, `--dims`, `--clusters`, `--refs`, `--members`, `--population`,
+Options: `--suite geometric,head,family,family-decide`, `--dims`, `--clusters`, `--refs`, `--members`, `--population`,
 `--permutations`, `--rows`, `--options`, `--hidden`, `--fit-rows`, `--fit-classes`, `--folds`, `--iterations`,
 `--fit-iterations`, `--warmup`, `--seed`.
 
 ## Results
+
+### Fitted-family decisions
+
+Measured independently from the older default run below on the same CPU/runtime: 13th Gen Intel Core i7-13800H
+(20 logical CPUs), Ubuntu 26.04.1 LTS x64, .NET runtime 10.0.15, SDK 10.0.404, Gsharp.NET.Sdk 0.5.698;
+Release, workstation GC, tiered PGO enabled. Synthetic clustered unit vectors, data seed 7, three CV folds,
+100 untimed warmups and 1,000 individually timed calls per row. The fit uses 200 examples for d=48 and 600
+for d=768. Each result is one run, not a statistically controlled comparison; wall times can vary with host load,
+JIT and GC.
+
+```bash
+dotnet run --project bench/Hyperplane.Bench -c Release -- --suite family-decide --dims 48 --fit-rows 200 --fit-classes 2 --folds 3 --warmup 100 --iterations 1000 --seed 7
+dotnet run --project bench/Hyperplane.Bench -c Release --no-build -- --suite family-decide --dims 768 --fit-rows 600 --fit-classes 4 --folds 3 --warmup 100 --iterations 1000 --seed 7
+```
+
+| Benchmark | Size | Mean ms | p50 ms | Min ms | Throughput |
+|---|---|---:|---:|---:|---:|
+| inline Choice (Decide) | d=48, 2 classes | 0.073 | 0.071 | 0.058 | 13.8 k decisions/s |
+| registered Choice (Decide) | d=48, 2 classes | 0.023 | 0.022 | 0.021 | 43.9 k decisions/s |
+| inline Choice (Decide) | d=768, 4 classes | 0.895 | 1.096 | 0.270 | 1.1 k decisions/s |
+| registered Choice (Decide) | d=768, 4 classes | 0.085 | 0.080 | 0.075 | 11.8 k decisions/s |
+
+### Earlier default run
 
 One default run (`dotnet run --project bench/Hyperplane.Bench -c Release`, 51 s wall time):
 
