@@ -115,18 +115,22 @@ public shared class Hashing {
 
 internal data class CachedEmbedding(Row EmbeddingRow, InfoChecked bool)
 
+internal class CachedEmbeddingCandidates {
+    public let Items Dictionary[int32, CachedEmbedding] = Dictionary[int32, CachedEmbedding]()
+}
+
 // Wraps an embedder with an in-memory LRU cache and an optional directory of float32 blobs.
 public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability {
     private let inner IEmbedder
     private let capacity int32
     private let directory string?
     private let gate Object = Object()
-    private let entries Dictionary[string, LinkedListNode[KeyValuePair[string, CachedEmbedding]]] = Dictionary[
+    private let entries Dictionary[
         string,
-        LinkedListNode[KeyValuePair[string, CachedEmbedding]]
-    ]()
-    private let order LinkedList[KeyValuePair[string, CachedEmbedding]] = LinkedList[
-        KeyValuePair[string, CachedEmbedding]
+        LinkedListNode[KeyValuePair[string, CachedEmbeddingCandidates]]
+    ] = Dictionary[string, LinkedListNode[KeyValuePair[string, CachedEmbeddingCandidates]]]()
+    private let order LinkedList[KeyValuePair[string, CachedEmbeddingCandidates]] = LinkedList[
+        KeyValuePair[string, CachedEmbeddingCandidates]
     ]()
 
     public var Hits int64 = 0
@@ -275,10 +279,17 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability {
             let i = missing[j]
             result[i] = rows[j]
             Put(keys[i], CachedEmbedding(rows[j], infoChecked))
+            if infoChecked {
+                if let selected = TryGet(keys[i], true) {
+                    result[i] = selected.Row
+                }
+            }
+            cancellationToken.ThrowIfCancellationRequested()
         }
         for duplicate in duplicates {
             result[duplicate.Key] = result[duplicate.Value]
         }
+        cancellationToken.ThrowIfCancellationRequested()
     }
 
     private func TryGet(key string, withInfo bool) CachedEmbedding? {
@@ -287,107 +298,94 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability {
             if entries.TryGetValue(key, out let node) {
                 order.Remove(node)
                 order.AddFirst(node)
-                memory = node.Value.Value
+                memory = Best(node.Value.Value)
             }
         }
-        if let cached = memory && (!withInfo || Complete(cached.Row)) {
+        if let cached = memory && !withInfo {
             return cached
         }
         if let d = directory {
-            let infoPath = Path.Combine(d, key + ".embedding")
-            if File.Exists(infoPath) {
-                let bytes = File.ReadAllBytes(infoPath)
-                if bytes.Length == 12 + Profile.Dimensions * 4 && BitConverter.ToInt32(bytes, 0) == 1 {
-                    let tokens = BitConverter.ToInt32(bytes, 4)
-                    let truncated = BitConverter.ToInt32(bytes, 8)
-                    if tokens >= -1 && truncated >= -1 && truncated <= 1 {
-                        let v = [Profile.Dimensions]float32
-                        Buffer.BlockCopy(bytes, 12, v, 0, v.Length * 4)
-                        let info = if tokens == -1 && truncated == -1 {
-                            nil
-                        } else {
-                            EmbeddingInfo(
-                                if tokens < 0 {
-                                    nil
-                                } else {
-                                    tokens
-                                },
-                                if truncated < 0 {
-                                    nil
-                                } else {
-                                    truncated == 1
-                                }
-                            )
-                        }
-                        let entry = CachedEmbedding(EmbeddingRow(v, info), info != nil)
-                        if info != nil && (memory == nil || Complete(entry.Row) || memory?.Row.Info == nil) {
-                            Remember(key, entry)
-                            memory = entry
-                        }
-                        if memory == nil {
-                            memory = entry
-                        }
-                    }
-                }
-            }
-            if let cached = memory && Complete(cached.Row) {
-                return cached
-            }
-            let partialPath = Path.Combine(d, key + ".embedding-partial")
-            if File.Exists(partialPath) && (memory == nil || memory.Row.Info == nil) {
-                let bytes = File.ReadAllBytes(partialPath)
-                if bytes.Length == 12 + Profile.Dimensions * 4 && BitConverter.ToInt32(bytes, 0) == 1 {
-                    let tokens = BitConverter.ToInt32(bytes, 4)
-                    let truncated = BitConverter.ToInt32(bytes, 8)
-                    if tokens >= -1 && truncated >= -1 && truncated <= 1 && (tokens >= 0 || truncated >= 0) {
-                        let v = [Profile.Dimensions]float32
-                        Buffer.BlockCopy(bytes, 12, v, 0, v.Length * 4)
-                        let info = EmbeddingInfo(
-                            if tokens < 0 {
-                                nil
-                            } else {
-                                tokens
-                            },
-                            if truncated < 0 {
-                                nil
-                            } else {
-                                truncated == 1
-                            }
-                        )
-                        let entry = CachedEmbedding(EmbeddingRow(v, info), true)
-                        Remember(key, entry)
-                        return entry
+            for suffix in[]string{
+                ".embedding-true-complete",
+                ".embedding-true",
+                ".embedding-false-complete",
+                ".embedding-false",
+                ".embedding-count",
+                ".embedding",
+                ".embedding-partial"
+            } {
+                if let entry = ReadStoredInfo(Path.Combine(d, key + suffix)) {
+                    if memory == nil || Priority(entry) > Priority(memory) {
+                        memory = entry
                     }
                 }
             }
             if let cached = memory {
-                return cached
+                return Remember(key, cached)
             }
             let vectorPath = Path.Combine(d, key + ".vector")
             if File.Exists(vectorPath) {
-                let bytes = File.ReadAllBytes(vectorPath)
+                let bytes = ReadFile(vectorPath)
                 if bytes.Length == Profile.Dimensions * 4 {
                     let v = [Profile.Dimensions]float32
                     Buffer.BlockCopy(bytes, 0, v, 0, bytes.Length)
                     let entry = CachedEmbedding(EmbeddingRow(v, nil), false)
-                    Remember(key, entry)
-                    return entry
+                    return Remember(key, entry)
                 }
             }
             let path = Path.Combine(d, key + ".f32")
             if File.Exists(path) {
-                let bytes = File.ReadAllBytes(path)
+                let bytes = ReadFile(path)
                 if bytes.Length != Profile.Dimensions * 4 {
                     return nil
                 }
                 let v = [bytes.Length / 4]float32
                 Buffer.BlockCopy(bytes, 0, v, 0, bytes.Length)
                 let entry = CachedEmbedding(EmbeddingRow(v, nil), false)
-                Remember(key, entry)
-                return entry
+                return Remember(key, entry)
             }
         }
         return memory
+    }
+
+    private func ReadStoredInfo(path string) CachedEmbedding? {
+        if !File.Exists(path) {
+            return nil
+        }
+        let bytes = ReadFile(path)
+        if bytes.Length != 12 + Profile.Dimensions * 4 || BitConverter.ToInt32(bytes, 0) != 1 {
+            return nil
+        }
+        let tokens = BitConverter.ToInt32(bytes, 4)
+        let truncated = BitConverter.ToInt32(bytes, 8)
+        if tokens < -1 || truncated < -1 || truncated > 1 {
+            return nil
+        }
+        let vector = [Profile.Dimensions]float32
+        Buffer.BlockCopy(bytes, 12, vector, 0, vector.Length * 4)
+        let info = if tokens == -1 && truncated == -1 {
+            nil
+        } else {
+            EmbeddingInfo(
+                if tokens < 0 {
+                    nil
+                } else {
+                    tokens
+                },
+                if truncated < 0 {
+                    nil
+                } else {
+                    truncated == 1
+                }
+            )
+        }
+        return CachedEmbedding(EmbeddingRow(vector, info), info != nil)
+    }
+
+    private func ReadFile(path string)[]byte {
+        using let stream = FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)
+        using let reader = BinaryReader(stream)
+        return reader.ReadBytes(int32(stream.Length))
     }
 
     private func Put(key string, value CachedEmbedding) {
@@ -422,46 +420,46 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability {
             Buffer.BlockCopy(BitConverter.GetBytes(tokens), 0, bytes, 4, 4)
             Buffer.BlockCopy(BitConverter.GetBytes(truncated), 0, bytes, 8, 4)
             Buffer.BlockCopy(value.Row.Vector, 0, bytes, 12, value.Row.Vector.Length * 4)
-            let path = Path.Combine(
-                d,
-                key + if Complete(value.Row) {
-                    ".embedding"
-                } else {
-                    ".embedding-partial"
-                }
-            )
+            let path = Path.Combine(d, key + InfoSuffix(value.Row))
             let tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp"
             File.WriteAllBytes(tmp, bytes)
             File.Move(tmp, path, true)
         }
     }
 
-    private func Remember(key string, value CachedEmbedding) {
+    private func Remember(key string, value CachedEmbedding) CachedEmbedding {
         lock gate {
             if entries.TryGetValue(key, out let existing) {
-                if (HasInfo(existing.Value.Value.Row) && !HasInfo(value.Row)) ||
-                    (Complete(existing.Value.Value.Row) && !Complete(value.Row)) {
-                    return
+                let candidates = existing.Value.Value
+                let priority = Priority(value)
+                if !candidates.Items.ContainsKey(priority) {
+                    candidates.Items[priority] = value
                 }
                 order.Remove(existing)
-                entries.Remove(key)
+                order.AddFirst(existing)
+                return Best(candidates)
             }
 
-            let node = order.AddFirst(KeyValuePair[string, CachedEmbedding](key, value))
+            let candidates = CachedEmbeddingCandidates()
+            candidates.Items[Priority(value)] = value
+            let node = order.AddFirst(KeyValuePair[string, CachedEmbeddingCandidates](key, candidates))
             entries[key] = node
             while entries.Count > capacity {
                 let last = order.Last!!
                 order.RemoveLast()
                 entries.Remove(last.Value.Key)
             }
+            return value
         }
     }
 
-    private func Complete(row EmbeddingRow) bool {
-        if let info = row.Info {
-            return info.TokenCount != nil && info.Truncated != nil
+    private func Best(candidates CachedEmbeddingCandidates) CachedEmbedding {
+        for i in 0 ... 7 {
+            if candidates.Items.TryGetValue(6 - i, out let found) {
+                return found
+            }
         }
-        return false
+        throw InvalidOperationException("Empty embedding cache entry")
     }
 
     private func HasInfo(row EmbeddingRow) bool {
@@ -469,6 +467,52 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability {
             return info.TokenCount != nil || info.Truncated != nil
         }
         return false
+    }
+
+    private func Priority(value CachedEmbedding) int32 {
+        if let info = value.Row.Info {
+            if let cut = info.Truncated {
+                if cut {
+                    return if info.TokenCount != nil {
+                        6
+                    } else {
+                        5
+                    }
+                }
+                return if info.TokenCount != nil {
+                    4
+                } else {
+                    3
+                }
+            }
+            if info.TokenCount != nil {
+                return 2
+            }
+        }
+        return if value.InfoChecked {
+            1
+        } else {
+            0
+        }
+    }
+
+    private func InfoSuffix(row EmbeddingRow) string {
+        let info = row.Info!!
+        if let cut = info.Truncated {
+            if cut {
+                return if info.TokenCount != nil {
+                    ".embedding-true-complete"
+                } else {
+                    ".embedding-true"
+                }
+            }
+            return if info.TokenCount != nil {
+                ".embedding-false-complete"
+            } else {
+                ".embedding-false"
+            }
+        }
+        return ".embedding-count"
     }
 }
 

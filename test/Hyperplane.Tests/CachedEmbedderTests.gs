@@ -2,6 +2,7 @@ package Hyperplane.Tests
 
 import Hyperplane
 import System
+import System.Diagnostics
 import System.IO
 import System.Text.Json.Nodes
 import System.Threading
@@ -100,7 +101,231 @@ public class InformedReader : IEmbedderWithInfo {
     Task.FromResult(EmbedWithInfo(texts, cancellationToken))
 }
 
+public class PartialRaceReader : IEmbedderWithInfo {
+    private let reader DeterministicEmbedder = DeterministicEmbedder(2)
+    public var Mode string = "count"
+    public var AfterInfo Action? = nil
+    public var Calls int32 = 0
+    public prop Profile EmbedderProfile -> reader.Profile
+
+    public func Embed(texts[]string, cancellationToken CancellationToken = default(CancellationToken))[][]float32 ->
+    reader.Embed(texts, cancellationToken)
+
+    public func EmbedAsync(texts[]string, cancellationToken CancellationToken = default(CancellationToken)) Task[
+        [][]float32
+    ] ->
+    Task.FromResult(Embed(texts, cancellationToken))
+
+    public func EmbedWithInfo(
+        texts[]string,
+        cancellationToken CancellationToken = default(CancellationToken)
+    )[]EmbeddingRow {
+        cancellationToken.ThrowIfCancellationRequested()
+        Calls += 1
+        let mode = Mode
+        let rows = [texts.Length]EmbeddingRow
+        for i in 0 ... rows.Length {
+            rows[i] = if mode == "count" {
+                EmbeddingRow([]float32{1, 0}, EmbeddingInfo(23, nil))
+            } else if mode == "true" {
+                EmbeddingRow([]float32{0, 1}, EmbeddingInfo(nil, true))
+            } else if mode == "false" {
+                EmbeddingRow([]float32{0.6F, 0.8F}, EmbeddingInfo(12, false))
+            } else {
+                EmbeddingRow([]float32{0.8F, 0.6F}, EmbeddingInfo(23, true))
+            }
+        }
+        AfterInfo?.Invoke()
+        return rows
+    }
+
+    public func EmbedWithInfoAsync(
+        texts[]string,
+        cancellationToken CancellationToken = default(CancellationToken)
+    ) Task[[]EmbeddingRow] ->
+    Task.FromResult(EmbedWithInfo(texts, cancellationToken))
+}
+
 public class CachedEmbedderTests {
+    @Fact
+    public func SeparateProcessesPreserveIncomparablePartialInformation() {
+        let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
+        let start = ProcessStartInfo("dotnet")
+        start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "Hyperplane.ServerConcurrency.dll"))
+        start.ArgumentList.Add("--cache-race-probe")
+        start.ArgumentList.Add(directory)
+        start.UseShellExecute = false
+        start.RedirectStandardOutput = true
+        start.RedirectStandardError = true
+        using let process = Process.Start(start)!!
+        try {
+            let output = process.StandardOutput.ReadToEndAsync()
+            let errors = process.StandardError.ReadToEndAsync()
+            Assert.True(process.WaitForExit(60000), "Cache race probe timed out")
+            Assert.True(process.ExitCode == 0, output.GetAwaiter().GetResult() + errors.GetAwaiter().GetResult())
+            Assert.Contains("cross-process cache races passed", output.Result)
+        } finally {
+            if !process.HasExited {
+                process.Kill(true)
+                process.WaitForExit(5000)
+            }
+            if Directory.Exists(directory) {
+                Directory.Delete(directory, true)
+            }
+        }
+    }
+
+    @Fact
+    public func IncomparableInformationKeepsWarningAndItsVectorInEitherCompletionOrder() {
+        for disk in[]bool{false, true} {
+            for trueFinishesFirst in[]bool{false, true} {
+                let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
+                try {
+                    let reader = PartialRaceReader()
+                    let first = CachedEmbedder(
+                        reader,
+                        directory: if disk {
+                            directory
+                        } else {
+                            nil
+                        }
+                    )
+                    let second = if disk {
+                        CachedEmbedder(reader, directory: directory)
+                    } else {
+                        first
+                    }
+                    reader.Mode = if trueFinishesFirst {
+                        "count"
+                    } else {
+                        "true"
+                    }
+                    reader.AfterInfo = () -> {
+                        reader.AfterInfo = nil
+                        reader.Mode = if trueFinishesFirst {
+                            "true"
+                        } else {
+                            "count"
+                        }
+                        second.EmbedWithInfoAsync([]string{"race"}).GetAwaiter().GetResult()
+                    }
+                    first.EmbedWithInfo([]string{"race"})
+                    if disk {
+                        let key = EmbeddingKeys.Key(reader.Profile, "race")
+                        Assert.True(File.Exists(Path.Combine(directory, key + ".embedding-true")))
+                        Assert.True(File.Exists(Path.Combine(directory, key + ".embedding-count")))
+                    }
+                    let check = if disk {
+                        CachedEmbedder(reader, directory: directory)
+                    } else {
+                        first
+                    }
+                    for cache in[]CachedEmbedder{first, second, check} {
+                        let row = cache.EmbedWithInfo([]string{"race"})[0]
+                        Assert.True(row.Info!!.Truncated!!)
+                        Assert.Null(row.Info!!.TokenCount)
+                        Assert.Equal([]float32{0, 1}, row.Vector)
+                    }
+                    Assert.Equal(2, reader.Calls)
+                } finally {
+                    if Directory.Exists(directory) {
+                        Directory.Delete(directory, true)
+                    }
+                }
+            }
+        }
+    }
+
+    @Fact
+    public func WarningWinsOverConflictingCompleteResultWithoutCombiningVectors() {
+        for falseFinishesFirst in[]bool{false, true} {
+            let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
+            try {
+                let reader = PartialRaceReader()
+                let first = CachedEmbedder(reader, directory: directory)
+                let second = CachedEmbedder(reader, directory: directory)
+                reader.Mode = if falseFinishesFirst {
+                    "true"
+                } else {
+                    "false"
+                }
+                reader.AfterInfo = () -> {
+                    reader.AfterInfo = nil
+                    reader.Mode = if falseFinishesFirst {
+                        "false"
+                    } else {
+                        "true"
+                    }
+                    second.EmbedWithInfo([]string{"race"})
+                }
+                first.EmbedWithInfo([]string{"race"})
+                let row = CachedEmbedder(reader, directory: directory).EmbedWithInfo([]string{"race"})[0]
+                Assert.True(row.Info!!.Truncated!!)
+                Assert.Null(row.Info!!.TokenCount)
+                Assert.Equal([]float32{0, 1}, row.Vector)
+                Assert.True(first.EmbedWithInfo([]string{"race"})[0].Info!!.Truncated!!)
+            } finally {
+                if Directory.Exists(directory) {
+                    Directory.Delete(directory, true)
+                }
+            }
+        }
+    }
+
+    @Fact
+    public func LegacyFilesAreRankedWithoutCombiningTheirVectors() {
+        let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
+        try {
+            Directory.CreateDirectory(directory)
+            let reader = PartialRaceReader()
+            let key = EmbeddingKeys.Key(reader.Profile, "legacy")
+            let full = [20]byte
+            Buffer.BlockCopy(BitConverter.GetBytes(1), 0, full, 0, 4)
+            Buffer.BlockCopy(BitConverter.GetBytes(12), 0, full, 4, 4)
+            Buffer.BlockCopy(BitConverter.GetBytes(0), 0, full, 8, 4)
+            Buffer.BlockCopy([]float32{0.6F, 0.8F}, 0, full, 12, 8)
+            File.WriteAllBytes(Path.Combine(directory, key + ".embedding"), full)
+            let partial = [20]byte
+            Buffer.BlockCopy(BitConverter.GetBytes(1), 0, partial, 0, 4)
+            Buffer.BlockCopy(BitConverter.GetBytes(-1), 0, partial, 4, 4)
+            Buffer.BlockCopy(BitConverter.GetBytes(1), 0, partial, 8, 4)
+            Buffer.BlockCopy([]float32{0, 1}, 0, partial, 12, 8)
+            File.WriteAllBytes(Path.Combine(directory, key + ".embedding-partial"), partial)
+            let row = CachedEmbedder(reader, directory: directory).EmbedWithInfo([]string{"legacy"})[0]
+            Assert.True(row.Info!!.Truncated!!)
+            Assert.Null(row.Info!!.TokenCount)
+            Assert.Equal([]float32{0, 1}, row.Vector)
+            Assert.Equal(0, reader.Calls)
+        } finally {
+            if Directory.Exists(directory) {
+                Directory.Delete(directory, true)
+            }
+        }
+    }
+
+    @Fact
+    public func CheckedUnknownSurvivesOverlappingVectorOnlyFinishesInBothOrders() {
+        for vectorFinishesFirst in[]bool{false, true} {
+            let reader = InformedReader()
+            let cache = CachedEmbedder(reader)
+            if vectorFinishesFirst {
+                reader.AfterRead = () -> {
+                    reader.AfterRead = nil
+                    cache.EmbedAsync([]string{"unknown"}).GetAwaiter().GetResult()
+                }
+                cache.EmbedWithInfo([]string{"unknown"})
+            } else {
+                reader.AfterVector = () -> {
+                    reader.AfterVector = nil
+                    cache.EmbedWithInfoAsync([]string{"unknown"}).GetAwaiter().GetResult()
+                }
+                cache.Embed([]string{"unknown"})
+            }
+            Assert.Null(cache.EmbedWithInfo([]string{"unknown"})[0].Info)
+            Assert.Equal(1, reader.Calls)
+        }
+    }
+
     @Fact
     public func InformationSurvivesMemoryAndDiskCachesAndLegacyVectorsAreRefreshed() {
         let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
@@ -229,7 +454,7 @@ public class CachedEmbedderTests {
                 reader.Partial = false
                 second.EmbedWithInfo([]string{"long text"})
             }
-            Assert.Null(first.EmbedWithInfo([]string{"long text"})[0].Info!!.Truncated)
+            Assert.True(first.EmbedWithInfo([]string{"long text"})[0].Info!!.Truncated!!)
             let third = CachedEmbedder(reader, directory: directory)
             Assert.True(third.EmbedWithInfo([]string{"long text"})[0].Info!!.Truncated!!)
             Assert.True(first.EmbedWithInfo([]string{"long text"})[0].Info!!.Truncated!!)

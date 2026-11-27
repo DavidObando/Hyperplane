@@ -99,8 +99,15 @@ fields rather than claiming `false`.
 `CachedEmbedder.Embed` and `EmbedAsync` use the inner vector-only batch APIs. Information requests refresh
 vector-only cache hits when the reader can provide information, retaining the newly computed vector with
 its information. New vector-only entries use `.vector` files; information-bearing entries are stored
-atomically in `.embedding` (or `.embedding-partial` for partial information). Existing vector-only `.f32`
-entries are refreshed when possible and otherwise remain unknown. Generic Cider backends declare that
+atomically in separate information-category files. For competing results the cache selects a single
+vector-and-info pair, preferring a known truncation warning, then more complete information; it never
+combines fields from different vectors. This can leave a token count unreported when only another vector
+has that count. Existing `.embedding`, `.embedding-partial` and vector-only `.f32` entries remain readable;
+vector-only entries are refreshed when possible and otherwise remain unknown. Concurrent processes using
+this version and the same cache directory preserve distinct information categories without a shared lock,
+using atomic same-directory replacement for each file. This requires a filesystem with atomic rename
+and coherent file visibility; network filesystems and concurrent writers from older versions are not
+covered. Generic Cider backends declare that
 information is unavailable, so cached vectors do not trigger repeated refreshes. Other information-aware
 readers can return unknown for individual inputs; that result is remembered in memory, but a new cache
 instance may retry it because the on-disk entry cannot establish another reader's capabilities. Cache keys
