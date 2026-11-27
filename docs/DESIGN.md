@@ -79,8 +79,8 @@ questions retain their own scorer references. `PrewarmCount` counts construction
 
 ## 4. Outcome learning
 
-`IOutcomeStore` is the adapter contract (Venn's `adapters.py`): a tag, a distance (squared L2 over unit
-vectors), `Search(vectors, options, k, filters, exactMatch)` returning `(id, outcome, distance)` per option,
+`IOutcomeStore` is the adapter contract (Venn's `adapters.py`): a tag, a distance (built-in stores use squared L2
+over supplied vectors, without normalization), `Search(vectors, options, k, filters, exactMatch)` returning `(id, outcome, distance)` per option,
 and `Export()` for compiling. `InMemoryOutcomeStore` is brute-force and exact; `FileOutcomeStore` persists JSON
 metadata plus binary vectors.
 Appends flush both files durably before updating memory. Recovery trims unmatched vector bytes/rows and
@@ -114,6 +114,9 @@ minimums (5 examples per label, 10 overall), a fitting report, and persistence w
    normalized at scoring, including index rows. Objective
    `½‖W‖² + C · Σᵢ wᵢ · CEᵢ` with an unpenalized intercept, solved by L-BFGS. `C ∈ {0.01, 0.1, 1, 10, 100}`
    is chosen by 5-fold CV log loss; the temperature is fitted on out-of-fold logits. It never abstains (p_none = 0).
+   Explicit `features` tags also admit zero states, which remain zero rather than unit length. The service
+   does not learn per-feature scaling; see the [host feature guide](../src/Hyperplane/README.md#host-built-feature-vectors)
+   for representation, provenance and input-path limits.
 2. **Regression** (`objective: regress`). Ridge or RBF kernel ridge (Cholesky solves), with the penalty and kernel
    width chosen by repeated K-fold CV. An 80% prediction interval comes from residual quantiles. Trains from
    labeled examples, an index's outcomes, or an outcome-store partition. Optional text features

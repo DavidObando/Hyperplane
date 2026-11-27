@@ -679,9 +679,10 @@ internal class ResidualContext {
     public let Universal UniversalTerms
     private let rowTerms []?[]float64
 
-    public init(head CosineAbstentionHead, question []float32, optionVectors [][]float32, states [][]float32, cacheRows bool) {
+    public init(head CosineAbstentionHead, question []float32, optionVectors [][]float32, states [][]float32, cacheRows bool, allowZeroStates bool = false) {
         D = head.Dimensions
-        if question.Length != D || !VectorMath.CheckRows(optionVectors, D) || !VectorMath.CheckRows(states, D) {
+        let validStates = if allowZeroStates { VectorMath.CheckFeatureRows(states, D) } else { VectorMath.CheckRows(states, D) }
+        if question.Length != D || !VectorMath.CheckRows(optionVectors, D) || !validStates {
             throw ContractError("family_examples", "Question, options and states must have $D dimensions")
         }
         C = optionVectors.Length
@@ -981,7 +982,7 @@ public class ResidualChoiceFamily : IChoiceFamily {
             }
             let weights = FamilyMath.RowWeights(labels, balanced, classWeights)
             let universal = head.Clone()
-            let ctx = ResidualContext(universal, question, optionVectors, vectors, true)
+            let ctx = ResidualContext(universal, question, optionVectors, vectors, true, tag.Representation == "features")
             var trainGroups []?string = nil
             var k = folds
             if let g = groups {

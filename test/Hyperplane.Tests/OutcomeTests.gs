@@ -9,6 +9,57 @@ import Xunit
 
 public class OutcomeTests {
     @Fact
+    public func FeaturesAllowZeroAndKeepRawDistancesThroughFileReload() {
+        let tag = VectorTag(Venn1.ProfileId, Venn1.ReaderRevision, "features", 2, []string{"flag", "count"})
+        let dir = Fixture.TempDir()
+        try {
+            let store = FileOutcomeStore.Open(dir, tag)
+            store.Add("zero", "a", []float32{0, 0}, 3)
+            store.Add("large", "a", []float32{1, 1000}, 5)
+            let reopened = FileOutcomeStore.Open(dir)
+            let found = reopened.Search([][]float32{[]float32{0, 0}}, []string{"a"}, 2, nil, false)
+            Assert.Equal("zero", found["a"][0][0].Id)
+            Assert.Equal(0.0, found["a"][0][0].Distance)
+            Assert.Equal(1000001.0, found["a"][0][1].Distance)
+            let service = OutcomeService()
+            let handle = service.RegisterStore(reopened)
+            let result = service.DecideBatch(State(tag, []float32{0, 0}), Question(handle, 2))
+            Assert.NotNull(result["results"])
+            Assert.Throws[ContractError](() -> InMemoryOutcomeStore(Tag(2)).Add("bad", "a", []float32{0, 0}, 1))
+            Assert.Throws[ContractError](() -> service.DecideBatch(State(Tag(2), []float32{0, 0}), Question(handle, 2)))
+        } finally {
+            Directory.Delete(dir, true)
+        }
+    }
+
+    @Fact
+    public func FeaturesCompileOutcomeHeadWithZeroAndReload() {
+        let tag = VectorTag(Venn1.ProfileId, Venn1.ReaderRevision, "features", 2)
+        let store = InMemoryOutcomeStore(tag)
+        for i in 0 ... 320 {
+            let row = if i == 0 { []float32{0, 0} } else { []float32{float32(i % 2), float32(i)} }
+            store.Add("r$i", if i % 2 == 0 { "a" } else { "b" }, row, float64(i % 2))
+        }
+        let service = OutcomeService()
+        let handle = service.RegisterStore(store)
+        service.RegisterFamily("features", handle, []string{"a", "b"}, objective: "bc", maxEpochs: 1)
+        let dir = Fixture.TempDir()
+        try {
+            let digest = service.SaveFamily("features", dir)
+            let loaded = OutcomeService()
+            Assert.Equal(digest, loaded.LoadFamily("features", dir))
+            let question = Js.Parse("{\"q\":{\"type\":\"nearest_outcome\",\"family\":\"features\"}}")
+            let before = service.DecideBatch(State(tag, []float32{0, 0}), question, rng: Rng(7))
+            let after = loaded.DecideBatch(State(tag, []float32{0, 0}), question, rng: Rng(7))
+            Fixture.Close(Js.Vector64(before["results"]!![0]!!["answers"]!!["q"]!!["head"])!!,
+                Js.Vector64(after["results"]!![0]!!["answers"]!!["q"]!!["head"])!!, 1e-8)
+            Assert.Throws[ContractError](() -> loaded.DecideBatch(State(Tag(2), []float32{1, 0}), question))
+        } finally {
+            Directory.Delete(dir, true)
+        }
+    }
+
+    @Fact
     public func NeighborOrderingKeepsInsertionTiesAndPooledBaselinesStable() {
         let store = InMemoryOutcomeStore(Tag(2))
         store.Add("a-first", "a", []float32{0, 1}, 10)

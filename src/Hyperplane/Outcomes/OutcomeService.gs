@@ -116,6 +116,13 @@ public class OutcomeService {
             if previous == nil {
                 throw Fail("warm_start must name a registered family with the same options, option vectors and rank")
             }
+            if previous.Tag.Representation == "features" || store.Tag.Representation == "features" {
+                try {
+                    previous.Tag.Check(store.Tag)
+                } catch (e ContractError) {
+                    throw Fail("warm_start must use the same features tag")
+                }
+            }
             if !SameStrings(previous.Options, options) || previous.OptionVectors.Length != vectors.Length
                 || previous.OptionVectors[0].Length != vectors[0].Length || previous.Head.Rank != rank {
                 throw Fail("warm_start must name a registered family with the same options, option vectors and rank")
@@ -137,7 +144,7 @@ public class OutcomeService {
             weights = w
             tau = t
         }
-        let (head, report) = OutcomeHeads.Fit(records, labels, vectors, weights, seed, rank, maxEpochs, patience, batch, lr, weightDecay, warm)
+        let (head, report) = OutcomeHeads.FitWithFeatures(records, labels, vectors, weights, seed, rank, maxEpochs, patience, batch, lr, weightDecay, warm, OperationScope.Token, store.Tag.Representation == "features")
         var agree = 0
         let counts = [options.Length]int32
         for i in 0 ... policy.Greedy.Length {
@@ -261,7 +268,9 @@ public class OutcomeService {
             throw Fail(e.Message)
         }
         for v in values {
-            if v.Length != tag.Dimensions || !VectorMath.IsFinite(v) || VectorMath.Norm(v) <= 1e-12 {
+            OperationScope.Check()
+            if v.Length != tag.Dimensions || !VectorMath.IsFinite(v) ||
+                (tag.Representation != "features" && VectorMath.Norm(v) <= 1e-12) {
                 throw Fail("Invalid vectors for the representation tag")
             }
         }

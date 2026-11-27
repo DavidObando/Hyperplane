@@ -9,7 +9,9 @@ import System.Text.Json.Nodes
 import System.Threading
 
 // A registered vector index: unit-norm rows with distinct ids and optional outcomes (labels or numbers).
-public data class IndexEntry(Handle string, Vectors [][]float32, Ids []string, Outcomes JsonArray?)
+public data class IndexEntry(Handle string, Vectors [][]float32, Ids []string, Outcomes JsonArray?) {
+    public prop Tag VectorTag? { get; internal set; }
+}
 
 // A prepared option question registered with `RegisterQuestion`.
 public data class RegisteredQuestion(Definition JsonObject, Scorer IChoiceScorer, Labels []string, Question []float32)
@@ -28,7 +30,9 @@ public data class ResolvedQuestion(
 )
 
 // A resolved state: one vector, or rows when the state was plural.
-public data class StateValue(Rows[][]float32, Plural bool)
+public data class StateValue(Rows[][]float32, Plural bool) {
+    public prop Tag VectorTag? { get; internal set; }
+}
 
 internal data class CalibrationRecord(Temperature float64, Binding string?)
 
@@ -228,11 +232,42 @@ public class DecisionService {
         }
     }
 
-    // Resolves text, `{text}`, `{texts}`, `{vector|vectors, revision}` or a numeric array to finite nonzero vectors.
+    private func FeatureTag(node JsonNode?) VectorTag? {
+        if node == nil { return nil }
+        let tag = VectorTag.Parse(node)
+        if tag.Representation != "features" || tag.Profile != Profile.Id ||
+            tag.Revision != Revision || tag.Dimensions != Dimensions {
+            throw ContractError("vector_tag", "Expected a features tag matching the service profile, revision and dimensions")
+        }
+        return tag
+    }
+
+    private func CheckFeatureTags(expected VectorTag?, actual VectorTag?) {
+        if expected != nil || actual != nil {
+            if expected == nil || actual == nil {
+                throw ContractError("vector_tag", "Feature vectors require the matching features tag")
+            }
+
+            expected.Check(actual)
+        }
+    }
+
+    private func CheckFamilyFeatures(family IFamily, tag VectorTag?) {
+        let expected = if family.Tag.Representation == "features" { family.Tag } else { nil }
+        CheckFeatureTags(expected, tag)
+    }
+
+    // Tagged features may contain zero rows; all other vector inputs must be nonzero.
     public func Vector(value JsonNode?, declaredRevision string? = nil, maxRows int32 = 512, cancellationToken CancellationToken = default(CancellationToken)) StateValue {
+        return VectorForFeatures(value, declaredRevision, maxRows, cancellationToken, nil)
+    }
+
+    private func VectorForFeatures(value JsonNode?, declaredRevision string?, maxRows int32, cancellationToken CancellationToken, featureTag VectorTag?) StateValue {
         using let operation = OperationScope.Enter(cancellationToken)
+        if let supplied = featureTag { FeatureTag(supplied.ToJson()) }
         let declared = declaredRevision ?? Revision
         if let s = Js.Str(value) {
+            if featureTag != nil { throw ContractError("vector_tag", "Features must be numeric vectors") }
             if declared != Revision {
                 throw ContractError("embedder_revision", "Raw text uses only the pinned model")
             }
@@ -240,7 +275,13 @@ public class DecisionService {
         }
         var revision = declared
         var node = value
+        var tag = featureTag
         if let o = Js.Obj(value) {
+            if o.ContainsKey("tag") {
+                let supplied = FeatureTag(o["tag"]) ?? throw ContractError("vector_tag", "Invalid features tag")
+                if tag != nil { CheckFeatureTags(tag, supplied) }
+                tag = supplied
+            }
             let rev = if o.ContainsKey("revision") {
                 Js.Str(o["revision"]) ?? ""
             } else {
@@ -250,6 +291,7 @@ public class DecisionService {
                 throw ContractError("media_unsupported", "This service embeds text only; send vectors for media")
             }
             if o.ContainsKey("texts") {
+                if tag != nil { throw ContractError("vector_tag", "Features must be numeric vectors") }
                 if o.ContainsKey("text") || o.ContainsKey("vector") || o.ContainsKey("vectors") {
                     throw ContractError("state_shape", "Provide one kind of state")
                 }
@@ -272,6 +314,7 @@ public class DecisionService {
                 return StateValue(Embed(texts), true)
             }
             if o.ContainsKey("text") {
+                if tag != nil { throw ContractError("vector_tag", "Features must be numeric vectors") }
                 if rev != Revision {
                     throw ContractError("embedder_revision", "Raw text is embedded only by the pinned model")
                 }
@@ -317,11 +360,18 @@ public class DecisionService {
             throw ContractError("state_limit", "At most $maxRows state vectors")
         }
         for row in rows {
-            if VectorMath.Norm(row) <= 1e-12 {
+            OperationScope.Check()
+            let norm = VectorMath.Norm(row)
+            if tag == nil && norm <= 1e-12 {
                 throw ContractError("zero_vector", "Zero vectors are not valid embeddings")
             }
+            if tag != nil && norm > 0 && norm <= 1e-12 {
+                throw ContractError("invalid_vector", "Nonzero feature vectors must have norm above 1e-12")
+            }
         }
-        return StateValue(rows, plural)
+        let result = StateValue(rows, plural)
+        result.Tag = tag
+        return result
     }
 
     private func One(value JsonNode?, code string, message string) []float32 {
@@ -365,10 +415,15 @@ public class DecisionService {
         key.Add(Js.Clone(outcomeList))
         let bytes = List[byte](Hashing.Float32Bytes(rows))
         bytes.AddRange(Encoding.UTF8.GetBytes(CanonicalJson.Serialize(key)))
+        if let tag = values.Tag {
+            bytes.AddRange(Encoding.UTF8.GetBytes(CanonicalJson.Serialize(tag.ToJson())))
+        }
         let handle = Hashing.Sha256Hex(bytes.ToArray())
         lock gate {
             OperationScope.Check()
-            indexes[handle] = IndexEntry(handle, rows, names, outcomeList)
+            let entry = IndexEntry(handle, rows, names, outcomeList)
+            entry.Tag = values.Tag
+            indexes[handle] = entry
             return handle
         }
     }
@@ -696,7 +751,12 @@ public class DecisionService {
         if family.TextOnly && texts == nil {
             throw ContractError("family_state", "This family answers from text; send the text so it can be embedded")
         }
-        if !VectorMath.CheckRows(values, Dimensions) {
+        let valid = if family.Tag.Representation == "features" {
+            VectorMath.CheckFeatureRows(values, Dimensions)
+        } else {
+            VectorMath.CheckRows(values, Dimensions)
+        }
+        if !valid {
             throw ContractError("family_state", "Vectors do not match the family's profile")
         }
         var scorer = family
@@ -741,8 +801,11 @@ public class DecisionService {
             seed = value
         }
         let objective = Js.Str(Js.Get(body, "objective")) ?? "choice"
+        let featureTag = if body.ContainsKey("tag") {
+            FeatureTag(body["tag"]) ?? throw ContractError("vector_tag", "Invalid features tag")
+        } else { nil }
         if objective == "regress" {
-            return RegisterRegression(name, body, seed)
+            return RegisterRegression(name, body, seed, featureTag)
         }
         if objective != "choice" {
             throw ContractError("family_objective", "Use objective choice or regress")
@@ -813,7 +876,9 @@ public class DecisionService {
                 throw ContractError("family_examples", "Example label '$label' is not an option label")
             }
             target[i] = lookup[label]
-            let original = Single(Vector(example["state"]))
+            let state = VectorForFeatures(example["state"], nil, 512, OperationScope.Token, featureTag)
+            CheckFeatureTags(featureTag, state.Tag)
+            let original = Single(state)
             originalTexts[i] = InputText(example["state"]) ?? ""
             rows[i] = ToDouble(original)
             if let g = groups {
@@ -895,9 +960,9 @@ public class DecisionService {
             rows[i] = Unit64Of(rows[i])
         }
         let family IChoiceFamily = if form == "linear" {
-            LinearChoiceFamily.Fit(name, TextTag, rows, target, labels, optionVectors, seed, split, groups, folds, weights, weightReport)
+            LinearChoiceFamily.Fit(name, featureTag ?? TextTag, rows, target, labels, optionVectors, seed, split, groups, folds, weights, weightReport)
         } else {
-            FitResidual(name, rows, target, labels, optionVectors, question, seed, split, groups, folds, maxEpochs, weights, weightReport)
+            FitResidual(name, featureTag ?? TextTag, rows, target, labels, optionVectors, question, seed, split, groups, folds, maxEpochs, weights, weightReport)
         }
         family.Report["training_sha256"] = trainingDigest
         family.Report["embedding_profile"] = FamilyIdentity.EmbeddingProfile(Profile)
@@ -909,7 +974,7 @@ public class DecisionService {
         return report
     }
 
-    private func RegisterRegression(name string, body JsonObject, seed int64) JsonObject {
+    private func RegisterRegression(name string, body JsonObject, seed int64, featureTag VectorTag?) JsonObject {
         let form = Js.Str(Js.Get(body, "form")) ?? "ridge"
         if form != "ridge" && form != "kernel_ridge" {
             throw ContractError("family_form", "Regression families support form ridge or kernel_ridge")
@@ -942,6 +1007,9 @@ public class DecisionService {
             inputs = list.ToArray()
         }
         let textOnly = inputs.Length > 0
+        if textOnly && featureTag != nil {
+            throw ContractError("family_inputs", "Text inputs cannot be used with features")
+        }
         let fromStore = Js.Str(Js.Get(body, "from_store"))
         let examplesNode = Js.Get(body, "examples")
         let hasExamples = examplesNode != nil && !Js.IsNull(examplesNode)
@@ -987,7 +1055,9 @@ public class DecisionService {
                     }
                     collected[i] = t
                 } else {
-                    values[i] = ToDouble(Single(Vector(Js.Get(example, "state"), nil, 1)))
+                    let state = VectorForFeatures(Js.Get(example, "state"), nil, 1, OperationScope.Token, featureTag)
+                    CheckFeatureTags(featureTag, state.Tag)
+                    values[i] = ToDouble(Single(state))
                 }
             }
             if textOnly {
@@ -1009,6 +1079,7 @@ public class DecisionService {
                 }
             }
             if let index = entry {
+                CheckFeatureTags(featureTag, index.Tag)
                 CheckRegressionRows(form, index.Vectors.Length)
                 guard let outcomes = index.Outcomes else {
                     throw ContractError("family_store", "The index has no outcomes")
@@ -1030,6 +1101,9 @@ public class DecisionService {
                 source["target"] = "outcome"
             } else if let store = Outcomes.FindStore(handle) {
                 let tag = store.Tag
+                if featureTag != nil || tag.Representation == "features" {
+                    CheckFeatureTags(featureTag, if tag.Representation == "features" { tag } else { nil })
+                }
                 if tag.Profile != Profile.Id || tag.Revision != Profile.Revision || tag.Dimensions != Dimensions {
                     throw ContractError("embedder_revision", "The store's vectors are not from this service's profile; re-embed them")
                 }
@@ -1044,6 +1118,11 @@ public class DecisionService {
                 CheckRegressionRows(form, part.Vectors.Length)
                 values = [part.Vectors.Length][]float64
                 for i in 0 ... values.Length {
+                    OperationScope.Check()
+                    let norm = VectorMath.Norm(part.Vectors[i])
+                    if featureTag != nil && norm > 0 && norm <= 1e-12 {
+                        throw ContractError("invalid_vector", "Nonzero feature vectors must have norm above 1e-12")
+                    }
                     values[i] = ToDouble(part.Vectors[i])
                 }
                 y = part.Outcomes
@@ -1076,7 +1155,7 @@ public class DecisionService {
         } else {
             nil
         }
-        let family = RegressionFamily.Fit(name, TextTag, values, y, form, seed, split, folds, repeats, alphas, extra, names, gammas, scales)
+        let family = RegressionFamily.Fit(name, featureTag ?? TextTag, values, y, form, seed, split, folds, repeats, alphas, extra, names, gammas, scales)
         family.Report["training_sha256"] = trainingDigest
         family.Report["embedding_profile"] = FamilyIdentity.EmbeddingProfile(Profile)
         family.MarkFitted()
@@ -1106,7 +1185,7 @@ public class DecisionService {
         return values
     }
 
-    private func FitResidual(name string, rows [][]float64, target []int32, labels []string, optionVectors [][]float32, question []float32, seed int64,
+    private func FitResidual(name string, tag VectorTag, rows [][]float64, target []int32, labels []string, optionVectors [][]float32, question []float32, seed int64,
         split FamilySplit?, groups []?string, folds int32, maxEpochs int32, weights []?float64, weightReport JsonNode?) IChoiceFamily {
         let states = [rows.Length][]float32
         for i in 0 ... rows.Length {
@@ -1125,7 +1204,7 @@ public class DecisionService {
             }
             classWeights = byClass
         }
-        return ResidualChoiceFamily.Fit(name, TextTag, inferenceHead, question, states, target, labels, optionVectors, seed, split, groups, folds, maxEpochs, balanced, classWeights)
+        return ResidualChoiceFamily.Fit(name, tag, inferenceHead, question, states, target, labels, optionVectors, seed, split, groups, folds, maxEpochs, balanced, classWeights)
     }
 
     private func PublicReport(report JsonObject) JsonObject {
@@ -1505,6 +1584,9 @@ public class DecisionService {
             let batch = StreamInt(q, "batch_size", 65536, 1, 65536)
             let threshold = Threshold(q)
             let rows = index.Vectors.Take(Math.Min(cap, index.Vectors.Length)).ToArray()
+            if let family = families.GetValueOrDefault(Js.Str(Js.Get(q, "family")) ?? "") as IFamily {
+                CheckFamilyFeatures(family, index.Tag)
+            }
             if let family = families.GetValueOrDefault(Js.Str(Js.Get(q, "family")) ?? "") as IRegressionFamily {
                 if family.TextOnly {
                     throw ContractError("family_state", "This family answers from text; index rows carry vectors only")
@@ -1655,7 +1737,9 @@ public class DecisionService {
             }
         }
         let values = if let ix = index {
-            StateValue(ix.Vectors, true)
+            let stateValue = StateValue(ix.Vectors, true)
+            stateValue.Tag = ix.Tag
+            stateValue
         } else {
             Vector(state, revision)
         }
@@ -1683,7 +1767,9 @@ public class DecisionService {
             answers[kv.Key] = AnswerQuestion(kv.Value, family, values, index, texts, revision)
         }
         let onDemand = Js.Str(state) != nil || (stateObject != nil && (stateObject!!.ContainsKey("text") || stateObject!!.ContainsKey("texts")))
-        let tag = if onDemand {
+        let tag = if let featureTag = values.Tag {
+            featureTag
+        } else if onDemand {
             TextTag
         } else {
             VectorTag(Profile.Id, Profile.Revision, "untagged", Dimensions)
@@ -1769,6 +1855,7 @@ public class DecisionService {
     ) JsonObject {
         OperationScope.Check()
         let (question, kind, threshold, entry, resolved) = PlanQuestion(node, requestFamily)
+        if let family = entry { CheckFamilyFeatures(family, values.Tag) }
         switch kind {
             case "NearestReference" {
                 return NearestReference(question, values, threshold)
@@ -1916,6 +2003,7 @@ public class DecisionService {
 
     private func NearestReference(question JsonObject, values StateValue, threshold float64?) JsonObject {
         let store = Index(Js.Str(Js.Get(question, "index_ref")))
+        CheckFeatureTags(store.Tag, values.Tag)
         guard let outcomes = store.Outcomes else {
             throw ContractError("nearest_input", "NearestReference needs one vector and labeled store")
         }
@@ -2027,6 +2115,7 @@ public class DecisionService {
             throw ContractError("population_input", "Provide two populations")
         }
         let other = Vector(question["batch_b"], revision)
+        CheckFeatureTags(values.Tag, other.Tag)
         if !values.Plural || !other.Plural || values.Rows.Length < 2 || other.Rows.Length < 2 {
             throw ContractError("population_input", "Provide two populations")
         }
@@ -2061,6 +2150,7 @@ public class DecisionService {
         let result = JsonObject()
         if question.ContainsKey("members") {
             let members = Vector(question["members"])
+            CheckFeatureTags(values.Tag, members.Tag)
             if values.Plural || !members.Plural {
                 throw ContractError("set_input", "Provide candidate and members")
             }
@@ -2158,10 +2248,18 @@ public class DecisionService {
         }
         if field.Length > 0 && q.ContainsKey(field) {
             let value = Vector(q[field], revision)
-            q[field] = if value.Plural {
+            let converted = if value.Plural {
                 Js.FromMatrix(value.Rows) as JsonNode
             } else {
                 Js.FromVector(value.Rows[0]) as JsonNode
+            }
+            if let tag = value.Tag {
+                let tagged = JsonObject()
+                tagged[if value.Plural { "vectors" } else { "vector" }] = converted
+                tagged["tag"] = tag.ToJson()
+                q[field] = tagged
+            } else {
+                q[field] = converted
             }
         }
         if kind != "Choice" && kind != "Score" && kind != "Noul" && kind != "IndexApply" {

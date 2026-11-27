@@ -59,6 +59,49 @@ count, dimensions, finite coordinates and nonzero norm before use or publication
 `CachedEmbedder` deduplicates misses within each batch and forwards its async path to the inner `EmbedAsync`;
 `Misses` counts unique backend rows and `Hits` includes reuse within a batch.
 
+## Host-built feature vectors
+
+Numerical decision-time features can be sent without a reader. Register a profile of the appropriate dimension
+and construct a complete `VectorTag` with representation **`features`**. For example, with a registered
+three-dimensional profile `p`, use `VectorTag(p.Id, p.Revision, "features", 3, ["flag", "count", "ms"])`.
+The profile/revision/dimension must match the service; fields and their order distinguish feature schemas.
+For example:
+
+```json
+{"vector":[1,1000,25],"tag":{"profile":"my-profile","revision":"v1","representation":"features","dimensions":3,"fields":["flag","count","ms"]}}
+```
+
+In `RegisterFamily`, put that complete tag in the top-level `"tag"` and supply numeric example states
+(arrays or tagged vector objects). Choice supports `linear` and `residual`; regression supports `ridge` and
+`kernel_ridge`, including tagged indexes or matching outcome-store partitions as sources. Text-only regression
+inputs are not supported for features. For `Decide`, send a tagged state as above, or
+`{"vectors":[...],"tag":{...}}` for plural/IndexApply; `RegisterIndex` accepts the same plural object and
+retains its tag for index decisions and streams. A feature family requires the identical tag at serving, and
+a non-feature family cannot consume a tagged feature state. Tags are included in family identity and retained
+on reload; the fitted `embedding_profile` records the service configuration, **not** proof that a reader
+created host vectors. Callers must preserve their feature schema and preprocessing across training and serving.
+On the server, `POST /indexes` puts that plural object inside the outer `"vectors"` field:
+`{"vectors":{"vectors":[...],"tag":{...}},"ids":[...]}`.
+
+Built-in Choice and regression families, the generic head, and indexes **project nonzero states to unit
+length**, including features. Exactly zero feature rows stay zero; nonzero feature rows with norm at most
+`1e-12` are rejected by `DecisionService` to avoid inconsistent repeated normalization. Other representations
+still reject zero rows. No per-feature means/scales are learned or saved: callers must fit and persist any
+standardization themselves and apply it identically at serving. For instance `[1,1000,25]` is dominated by
+the count even after unit projection; absolute magnitude is discarded. The choice head still expects
+same-dimensional question and option vectors in its own embedding space: a pretrained text head has no
+guaranteed meaning on arbitrary features, especially residual or generic fallback scoring. Use validated
+models and evaluate held-out data; a tag is a caller assertion, not a learned alignment.
+
+Outcome stores differ: their built-in squared-L2 search uses the supplied coordinates **without** unit
+normalization, and compiled outcome heads train and score on those coordinates. Both accept zero features and
+enforce matching tags; the file store and outcome heads retain tags on reload. Outcome-head training converts
+stored coordinates to float16 keys, so large or tiny values can overflow or lose precision. Geometric
+questions have their own operations (some normalize, some use raw distances); do not assume one common
+preprocessing policy across them. Feature tags on states, indexes and explicit geometry inputs must match.
+The Venn/OpenAI text facade and direct low-level numeric APIs do not infer feature tags or standardize data;
+use the native tagged paths above and manage validation/preprocessing in the host for direct calls.
+
 ## Cancellation
 
 Optional trailing `CancellationToken` parameters preserve existing calls on `DecisionService` embedding,

@@ -1412,6 +1412,160 @@ public class FamilyServiceTests {
     }
 
     @Fact
+    public func FeaturesTrainAndServeAcrossFormsAndReload() {
+        let home = Fixture.TempDir()
+        try {
+            let service = Service(home)
+            let tag = VectorTag(service.Profile.Id, service.Revision, "features", 8, []string{"flag", "count", "time"})
+            let rows = JsonArray()
+            let examples = JsonArray()
+            let ids = JsonArray()
+            let outcomes = JsonArray()
+            for i in 0 ... 60 {
+                let v = [8]float32
+                if i > 0 {
+                    v[0] = float32(i % 2)
+                    v[1] = float32(1000 + (i % 3) * 100)
+                    v[2] = float32(i)
+                }
+                Js.Add(rows, Js.FromVector(v))
+                ids.Add("r$i")
+                outcomes.Add(float64(i % 3))
+                let example = JsonObject()
+                example["state"] = Js.FromVector(v)
+                example["label"] = labels[i % 3]
+                example["price"] = float64(i % 3)
+                Js.Add(examples, example)
+            }
+            let wrapped = JsonObject()
+            wrapped["vectors"] = Js.Clone(rows)
+            wrapped["tag"] = tag.ToJson()
+            let handle = service.RegisterIndex(wrapped, ids, outcomes)
+            let choice = ChoiceBody("linear")
+            choice["tag"] = tag.ToJson()
+            choice["examples"] = Js.Clone(examples)
+            let identity = Js.Str(service.RegisterFamily("linear-features", choice)["identity"])!!
+            let otherTag = VectorTag(service.Profile.Id, service.Revision, "features", 8, []string{"count", "flag", "time"})
+            choice["tag"] = otherTag.ToJson()
+            Assert.NotEqual(identity, Js.Str(service.RegisterFamily("other-schema", choice)["identity"]))
+            choice["tag"] = tag.ToJson()
+            choice["form"] = "residual"
+            choice["cv"] = Js.Parse("{\"folds\":2,\"max_epochs\":1}")
+            service.RegisterFamily("residual-features", choice)
+            let regression = JsonObject()
+            regression["objective"] = "regress"
+            regression["tag"] = tag.ToJson()
+            regression["examples"] = Js.Clone(examples)
+            regression["target"] = "price"
+            regression["cv"] = Js.Parse("{\"folds\":2,\"repeats\":1}")
+            regression["alphas"] = Js.Parse("[1]")
+            service.RegisterFamily("ridge-features", regression)
+            regression["form"] = "kernel_ridge"
+            regression["gammas"] = Js.Parse("[1]")
+            service.RegisterFamily("kernel-features", regression)
+            regression.Remove("examples")
+            regression["from_store"] = handle
+            service.RegisterFamily("index-features", regression)
+            let store = InMemoryOutcomeStore(tag)
+            for i in 0 ... rows.Count {
+                store.Add("r$i", "price", Js.Vector(rows[i])!!, float64(i % 3))
+            }
+            regression["from_store"] = service.Outcomes.RegisterStore(store)
+            service.RegisterFamily("store-features", regression)
+            regression["tag"] = otherTag.ToJson()
+            Assert.Throws[ContractError](() -> service.RegisterFamily("wrong-store", regression))
+            let reloaded = Service(home)
+            for name in []string{"linear-features", "residual-features", "ridge-features", "kernel-features", "index-features", "store-features"} {
+                let family = reloaded.Family(name)!!
+                Assert.True(tag.Equals(family.Tag))
+                Assert.Equal(service.Family(name)!!.Identity, family.Identity)
+            }
+            let question = JsonObject()
+            question["type"] = "IndexApply"
+            question["family"] = "linear-features"
+            question["options"] = Options()
+            question["instructions_vec"] = Js.FromVector([]float32{0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f})
+            question["batch_size"] = 1
+            let questions = JsonObject()
+            questions["q"] = Js.Clone(question)
+            let request = JsonObject()
+            request["questions"] = questions
+            request["state"] = Js.Clone(wrapped)
+            let inline = reloaded.Decide(request)["answers"]!!["q"]!!["rows"]!!
+            Assert.Equal(identity, Js.Str(inline[0]!!["family_identity"]))
+            request["state"] = Js.Parse("{\"index_ref\":\"$handle\"}")
+            let indexed = service.Decide(request)["answers"]!!["q"]!!["rows"]!!
+            AssertSameChoice(inline[0]!!, indexed[0]!!)
+            let stream = List[string](service.StreamIndex(handle, question))
+            AssertSameChoice(inline[0]!!, Js.Parse(stream[0])!!["rows"]!![0]!!)
+            let wrongIndex = JsonObject()
+            wrongIndex["vectors"] = Js.Clone(rows)
+            wrongIndex["tag"] = otherTag.ToJson()
+            let wrongHandle = service.RegisterIndex(wrongIndex, ids, outcomes)
+            Assert.NotEqual(handle, wrongHandle)
+            Assert.Throws[ContractError](() -> List[string](service.StreamIndex(wrongHandle, question)))
+            let single = JsonObject()
+            single["vector"] = Js.Clone(rows[0])
+            single["tag"] = tag.ToJson()
+            question["type"] = "Choice"
+            questions["q"] = Js.Clone(question)
+            request["state"] = single
+            let result = reloaded.Decide(request)
+            Assert.True(tag.Equals(VectorTag.Parse(result["vector_tag"])))
+            AssertSameChoice(inline[0]!!, result["answers"]!!["q"]!!)
+            single["vector"] = Js.Clone(rows[1])
+            let mixedAnswer = reloaded.Decide(request)["answers"]!!["q"]!!
+            let scaled = [8]float32
+            let mixed = Js.Vector(rows[1])!!
+            for i in 0 ... scaled.Length { scaled[i] = mixed[i] * 2.0f }
+            single["vector"] = Js.FromVector(scaled)
+            AssertSameChoice(mixedAnswer, reloaded.Decide(request)["answers"]!!["q"]!!)
+            AssertSameChoice(inline[1]!!, mixedAnswer)
+            single["vector"] = Js.Clone(rows[0])
+            for name in []string{"residual-features", "ridge-features", "kernel-features", "index-features", "store-features"} {
+                question["family"] = name
+                question["type"] = if name == "residual-features" { "Choice" } else { "Score" }
+                questions["q"] = Js.Clone(question)
+                let before = service.Decide(request)["answers"]!!["q"]!!
+                let after = reloaded.Decide(request)["answers"]!!["q"]!!
+                Assert.Equal(Js.Str(before["family_identity"]), Js.Str(after["family_identity"]))
+                if name == "residual-features" {
+                    AssertSameChoice(before, after)
+                } else {
+                    Assert.Equal(Js.Num(before["score"])!!, Js.Num(after["score"])!!, 8)
+                }
+            }
+            question["family"] = "linear-features"
+            questions["q"] = Js.Clone(question)
+            request["state"] = Js.Clone(rows[1])
+            Assert.Equal("vector_tag", Assert.Throws[ContractError](() -> reloaded.Decide(request)).Code)
+            let wrong = VectorTag(service.Profile.Id, service.Revision, "features", 8, []string{"other"})
+            single["tag"] = wrong.ToJson()
+            request["state"] = single
+            Assert.Throws[ContractError](() -> reloaded.Decide(request))
+            Assert.Equal("zero_vector", Assert.Throws[ContractError](() -> service.Vector(rows[0])).Code)
+            let a = service.Vector(Js.Parse("{\"vector\":[1,1000,0,0,0,0,0,0],\"tag\":" + Js.Write(tag.ToJson()) + "}"))
+            let b = VectorMath.Normalize(a.Rows[0])
+            Assert.InRange(float64(b[0]), 0.0009, 0.0011)
+            Assert.InRange(float64(b[1]), 0.999, 1.001)
+            Assert.Equal("invalid_vector", Assert.Throws[ContractError](() -> service.Vector(
+                Js.Parse("{\"vector\":[1e-14,0,0,0,0,0,0,0],\"tag\":" + Js.Write(tag.ToJson()) + "}")
+            )).Code)
+            let geom = JsonObject()
+            geom["type"] = "SetMembership"
+            geom["members"] = Js.Clone(wrapped)
+            questions["q"] = geom
+            single["tag"] = tag.ToJson()
+            request["state"] = single
+            Assert.NotNull(service.Decide(request)["answers"]!!["q"]!!["distance"])
+            geom["members"] = Js.Clone(wrongIndex)
+            Assert.Throws[ContractError](() -> service.Decide(request))
+        } finally {
+            Directory.Delete(home, true)
+        }
+    }
+
+    @Fact
     public async func ResidualFamilyRegistersDecidesAndPersists() {
         await ChoiceRoundTrip("residual")
     }
