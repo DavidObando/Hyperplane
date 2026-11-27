@@ -96,10 +96,16 @@ means at least one row was truncated (omitted if no row is known truncated and s
 Question and option text is not attributed to the state. Numeric states and unknown readers omit these
 fields rather than claiming `false`.
 
-`CachedEmbedder` retains information in memory and atomically stores new vector-and-info entries in
-`.embedding` files. Existing vector-only `.f32` entries remain readable with unknown information. Cache
-keys do not encode context size, truncation options or backend configuration: use a separate cache
-directory whenever those change, and do not share one with an older Hyperplane version.
+`CachedEmbedder.Embed` and `EmbedAsync` use the inner vector-only batch APIs. Information requests refresh
+vector-only cache hits when the reader can provide information, retaining the newly computed vector with
+its information. New vector-only entries use `.vector` files; information-bearing entries are stored
+atomically in `.embedding` (or `.embedding-partial` for partial information). Existing vector-only `.f32`
+entries are refreshed when possible and otherwise remain unknown. Generic Cider backends declare that
+information is unavailable, so cached vectors do not trigger repeated refreshes. Other information-aware
+readers can return unknown for individual inputs; that result is remembered in memory, but a new cache
+instance may retry it because the on-disk entry cannot establish another reader's capabilities. Cache keys
+do not encode context size, truncation options or backend configuration: use a separate cache directory
+whenever those change, and do not share one with an older Hyperplane version.
 
 The native integration test is opt-in: set `HYPERPLANE_TEST_GGUF` to a local embedding GGUF and run
 `dotnet test test/Hyperplane.Tests/Hyperplane.Tests.gsproj --filter FullyQualifiedName~CiderEmbedderTests`.

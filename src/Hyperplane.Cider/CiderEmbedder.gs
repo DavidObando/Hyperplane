@@ -17,7 +17,7 @@ import System.Threading.Tasks
 // By default the profile is honest: `experimental:cider/<model>/<pooling>` with a 40-hex revision taken from the
 // model's SHA-256 digest, so vectors are only comparable with vectors from the exact same weights and pooling.
 // Thread-safe when the backend is.
-public class CiderEmbedder : IEmbedderWithInfo, IDisposable {
+public class CiderEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IDisposable {
     private let backend IEmbeddingBackend
     private let options EmbeddingOptions
     private let profile EmbedderProfile
@@ -244,6 +244,7 @@ public class CiderEmbedder : IEmbedderWithInfo, IDisposable {
     public prop Provenance EmbeddingProvenance -> provenance
 
     public prop Backend IEmbeddingBackend -> backend
+    public prop MayProvideEmbeddingInfo bool -> backend is LlamaEmbedder
 
     public prop PromptPrefix string -> prefix
 

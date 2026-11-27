@@ -46,16 +46,29 @@ public class CountingReader : IEmbedder {
 public class InformedReader : IEmbedderWithInfo {
     private let reader DeterministicEmbedder = DeterministicEmbedder(2)
     public var Calls int32 = 0
+    public var VectorCalls int32 = 0
+    public var AsyncVectorCalls int32 = 0
+    public var LastTexts[]string = []string{}
     public var AfterRead Action? = nil
+    public var AfterVector Action? = nil
+    public var Partial bool = false
     public prop Profile EmbedderProfile -> reader.Profile
 
-    public func Embed(texts[]string, cancellationToken CancellationToken = default(CancellationToken))[][]float32 ->
-    EmbeddingInformation.Vectors(EmbedWithInfo(texts, cancellationToken))
+    public func Embed(texts[]string, cancellationToken CancellationToken = default(CancellationToken))[][]float32 {
+        cancellationToken.ThrowIfCancellationRequested()
+        VectorCalls += 1
+        LastTexts = texts
+        let rows = reader.Embed(texts, cancellationToken)
+        AfterVector?.Invoke()
+        return rows
+    }
 
     public func EmbedAsync(texts[]string, cancellationToken CancellationToken = default(CancellationToken)) Task[
         [][]float32
-    ] ->
-    Task.FromResult(Embed(texts, cancellationToken))
+    ] {
+        AsyncVectorCalls += 1
+        return Task.FromResult(Embed(texts, cancellationToken))
+    }
 
     public func EmbedWithInfo(
         texts[]string,
@@ -63,11 +76,14 @@ public class InformedReader : IEmbedderWithInfo {
     )[]EmbeddingRow {
         cancellationToken.ThrowIfCancellationRequested()
         Calls += 1
+        LastTexts = texts
         let vectors = reader.Embed(texts, cancellationToken)
         let rows = [texts.Length]EmbeddingRow
         for i in 0 ... rows.Length {
             let info = if texts[i] == "unknown" {
                 nil
+            } else if Partial {
+                EmbeddingInfo(texts[i].Length, nil)
             } else {
                 EmbeddingInfo(texts[i].Length, texts[i].Length > 4)
             }
@@ -86,7 +102,7 @@ public class InformedReader : IEmbedderWithInfo {
 
 public class CachedEmbedderTests {
     @Fact
-    public func InformationSurvivesMemoryAndDiskCachesAndLegacyVectorsStayUnknown() {
+    public func InformationSurvivesMemoryAndDiskCachesAndLegacyVectorsAreRefreshed() {
         let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
         try {
             let reader = InformedReader()
@@ -108,7 +124,19 @@ public class CachedEmbedderTests {
             Buffer.BlockCopy([]float32{1, 0}, 0, bytes, 0, 8)
             File.WriteAllBytes(Path.Combine(directory, key + ".f32"), bytes)
             let legacy = disk.EmbedWithInfo([]string{legacyText})[0]
-            Assert.Null(legacy.Info)
+            Assert.True(legacy.Info!!.Truncated!!)
+            Assert.NotEqual([]float32{1, 0}, legacy.Vector)
+            let previousText = "old unknown"
+            let old = [20]byte
+            Buffer.BlockCopy(BitConverter.GetBytes(1), 0, old, 0, 4)
+            Buffer.BlockCopy(BitConverter.GetBytes(-1), 0, old, 4, 4)
+            Buffer.BlockCopy(BitConverter.GetBytes(-1), 0, old, 8, 4)
+            Buffer.BlockCopy([]float32{1, 0}, 0, old, 12, 8)
+            File.WriteAllBytes(
+                Path.Combine(directory, EmbeddingKeys.Key(reader.Profile, previousText) + ".embedding"),
+                old
+            )
+            Assert.True(disk.EmbedWithInfo([]string{previousText})[0].Info!!.Truncated!!)
             using let source = CancellationTokenSource()
             source.Cancel()
             Assert.ThrowsAny[OperationCanceledException](() -> disk.EmbedWithInfo([]string{"hi"}, source.Token))
@@ -117,6 +145,121 @@ public class CachedEmbedderTests {
                 Directory.Delete(directory, true)
             }
         }
+    }
+
+    @Fact
+    public func VectorBatchesStayBatchedAndInformationRefreshesOnlyOnce() {
+        let reader = InformedReader()
+        let cache = CachedEmbedder(reader)
+        let first = cache.Embed([]string{"long text", "hi", "long text"})
+        Assert.Equal([]string{"long text", "hi"}, reader.LastTexts)
+        Assert.Equal(1, reader.VectorCalls)
+        Assert.Equal(0, reader.Calls)
+        Assert.Equal(first[0], first[2])
+        let info = cache.EmbedWithInfoAsync([]string{"hi", "long text", "hi"}).GetAwaiter().GetResult()
+        Assert.Equal([]string{"hi", "long text"}, reader.LastTexts)
+        Assert.False(info[0].Info!!.Truncated!!)
+        Assert.True(info[1].Info!!.Truncated!!)
+        Assert.Equal(info[0].Info, info[2].Info)
+        Assert.Equal(1, reader.Calls)
+        cache.Embed([]string{"hi", "long text"})
+        Assert.Equal(1, reader.VectorCalls)
+        Assert.True(cache.EmbedWithInfo([]string{"long text"})[0].Info!!.Truncated!!)
+        let asyncRows = cache.EmbedAsync([]string{"new text", "short", "new text"}).GetAwaiter().GetResult()
+        Assert.Equal(1, reader.AsyncVectorCalls)
+        Assert.Equal([]string{"new text", "short"}, reader.LastTexts)
+        Assert.Equal(asyncRows[0], asyncRows[2])
+        let refreshed = cache.EmbedWithInfo([]string{"new text", "short"})
+        Assert.True(refreshed[0].Info!!.Truncated!!)
+        Assert.True(refreshed[1].Info!!.Truncated!!)
+        Assert.Equal(2, reader.Calls)
+    }
+
+    @Fact
+    public func MultipleInstancesUpgradeLegacyAndNeverDowngradeInformation() {
+        let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
+        try {
+            let reader = InformedReader()
+            let first = CachedEmbedder(reader, directory: directory)
+            let second = CachedEmbedder(reader, directory: directory)
+            first.Embed([]string{"long text", "hi"})
+            let rows = second.EmbedWithInfo([]string{"long text", "hi"})
+            Assert.True(rows[0].Info!!.Truncated!!)
+            Assert.False(rows[1].Info!!.Truncated!!)
+            let calls = reader.Calls
+            Assert.True(first.EmbedWithInfo([]string{"long text"})[0].Info!!.Truncated!!)
+            Assert.Equal(calls, reader.Calls)
+            let third = CachedEmbedder(reader, directory: directory)
+            reader.AfterVector = () -> {
+                reader.AfterVector = nil
+                third.EmbedWithInfo([]string{"racing input"})
+            }
+            first.Embed([]string{"racing input"})
+            let fourth = CachedEmbedder(reader, directory: directory)
+            let afterRace = fourth.EmbedWithInfo([]string{"racing input"})[0]
+            Assert.True(afterRace.Info!!.Truncated!!)
+            Assert.Equal(2, reader.Calls)
+        } finally {
+            if Directory.Exists(directory) {
+                Directory.Delete(directory, true)
+            }
+        }
+    }
+
+    @Fact
+    public func UnknownInformationIsNotRepeatedWithinAnInstance() {
+        let reader = InformedReader()
+        let cache = CachedEmbedder(reader)
+        cache.Embed([]string{"unknown"})
+        Assert.Null(cache.EmbedWithInfo([]string{"unknown"})[0].Info)
+        Assert.Null(cache.EmbedWithInfoAsync([]string{"unknown", "unknown"}).GetAwaiter().GetResult()[0].Info)
+        Assert.Equal(1, reader.Calls)
+    }
+
+    @Fact
+    public func ConcurrentPartialInformationCannotReplaceCompleteInformation() {
+        let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
+        try {
+            let reader = InformedReader()
+            let first = CachedEmbedder(reader, directory: directory)
+            let second = CachedEmbedder(reader, directory: directory)
+            reader.Partial = true
+            reader.AfterRead = () -> {
+                reader.AfterRead = nil
+                reader.Partial = false
+                second.EmbedWithInfo([]string{"long text"})
+            }
+            Assert.Null(first.EmbedWithInfo([]string{"long text"})[0].Info!!.Truncated)
+            let third = CachedEmbedder(reader, directory: directory)
+            Assert.True(third.EmbedWithInfo([]string{"long text"})[0].Info!!.Truncated!!)
+            Assert.True(first.EmbedWithInfo([]string{"long text"})[0].Info!!.Truncated!!)
+        } finally {
+            if Directory.Exists(directory) {
+                Directory.Delete(directory, true)
+            }
+        }
+    }
+
+    @Fact
+    public func ServiceOnlyRequestsInformationForActualAnswerStates() {
+        let reader = InformedReader()
+        let service = DecisionService(HeadBundle.Heuristic(2), reader)
+        service.Embed([]string{"first", "second"})
+        Assert.Equal([]string{"first", "second"}, reader.LastTexts)
+        Assert.Equal(1, reader.VectorCalls)
+        Assert.Equal(0, reader.Calls)
+        service.Vector(Js.Parse("{\"texts\":[\"question\", \"option\"]}"))
+        Assert.Equal(2, reader.VectorCalls)
+        Assert.Equal(0, reader.Calls)
+        let request = Js.Parse(
+            "{\"model\":\"" +
+                service.Profile.Id +
+                "\",\"state\":\"long text\",\"questions\":{\"q\":{\"type\":\"choice\",\"instructions\":\"instruction\",\"criteria\":{\"a\":\"first option\",\"b\":\"second option\"}}}}"
+        )
+        let answer = DecisionsApi.Decide(service, request)["answers"]!!["q"]!!["hyperplane"]!!
+        Assert.True(Js.Bool(answer["truncated"])!!)
+        Assert.Equal(1, reader.Calls)
+        Assert.True(reader.VectorCalls > 2)
     }
 
     @Fact
@@ -164,16 +307,26 @@ public class CachedEmbedderTests {
     public func CancellationAfterReaderWorkDoesNotPublishPartialInformation() {
         let reader = InformedReader()
         let cache = CachedEmbedder(reader)
+        cache.Embed([]string{"long text", "hi", "async text"})
         using let source = CancellationTokenSource()
         reader.AfterRead = () -> source.Cancel()
         Assert.ThrowsAny[OperationCanceledException](
             () -> cache.EmbedWithInfo([]string{"long text", "hi"}, source.Token)
         )
         reader.AfterRead = nil
+        Assert.Equal(1, reader.VectorCalls)
         let rows = cache.EmbedWithInfo([]string{"long text", "hi"})
         Assert.Equal(2, reader.Calls)
         Assert.True(rows[0].Info!!.Truncated!!)
         Assert.False(rows[1].Info!!.Truncated!!)
+        using let asyncSource = CancellationTokenSource()
+        reader.AfterRead = () -> asyncSource.Cancel()
+        Assert.ThrowsAny[OperationCanceledException](
+            () -> cache.EmbedWithInfoAsync([]string{"async text"}, asyncSource.Token).GetAwaiter().GetResult()
+        )
+        reader.AfterRead = nil
+        Assert.True(cache.EmbedWithInfoAsync([]string{"async text"}).GetAwaiter().GetResult()[0].Info!!.Truncated!!)
+        Assert.Equal(4, reader.Calls)
     }
 
     @Fact

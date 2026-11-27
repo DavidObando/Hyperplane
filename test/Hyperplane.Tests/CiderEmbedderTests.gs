@@ -5,6 +5,7 @@ import Cider.Native
 import Hyperplane
 import Hyperplane.Cider
 import System
+import System.IO
 import System.Linq
 import System.Text.Json.Nodes
 import System.Threading
@@ -91,6 +92,32 @@ public class CiderEmbedderTests {
         Assert.Null(reader.EmbedWithInfoAsync([]string{"short"}).GetAwaiter().GetResult()[0].Info)
     }
 
+    @Fact
+    public func CachedGenericBackendDoesNotReembedForUnavailableInformation() {
+        let backend = FakeCiderBackend(Prov())
+        using let reader = CiderEmbedder(backend, backend.Provenance)
+        let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
+        try {
+            let cache = CachedEmbedder(reader, directory: directory)
+            cache.Embed([]string{"a", "b", "a"})
+            Assert.Equal(1, backend.Calls)
+            Assert.Equal([]string{"a", "b"}, backend.LastTexts)
+            Assert.Null(cache.EmbedWithInfo([]string{"b"})[0].Info)
+            let second = CachedEmbedder(reader, directory: directory)
+            Assert.Null(second.EmbedWithInfoAsync([]string{"a"}).GetAwaiter().GetResult()[0].Info)
+            let legacyText = "legacy"
+            let bytes = [reader.Profile.Dimensions * 4]byte
+            Buffer.BlockCopy([]float32{1, 0, 0, 0, 0, 0, 0, 0}, 0, bytes, 0, bytes.Length)
+            File.WriteAllBytes(Path.Combine(directory, EmbeddingKeys.Key(reader.Profile, legacyText) + ".f32"), bytes)
+            Assert.Null(second.EmbedWithInfo([]string{legacyText})[0].Info)
+            Assert.Equal(1, backend.Calls)
+        } finally {
+            if Directory.Exists(directory) {
+                Directory.Delete(directory, true)
+            }
+        }
+    }
+
     @GgufFact
     public func NativeTokenCountsAndTruncationMatchActualSingleRowEvaluation() {
         let path = Environment.GetEnvironmentVariable("HYPERPLANE_TEST_GGUF")!!
@@ -118,6 +145,10 @@ public class CiderEmbedderTests {
         Assert.Equal(rows[1].Info, asyncRows[0].Info)
         Assert.Equal(rows[0].Info, asyncRows[1].Info)
         let cached = CachedEmbedder(reader)
+        cached.Embed([]string{longText, shortText})
+        let recovered = cached.EmbedWithInfoAsync([]string{longText, shortText}).GetAwaiter().GetResult()
+        Assert.True(recovered[0].Info!!.Truncated!!)
+        Assert.False(recovered[1].Info!!.Truncated!!)
         let service = DecisionService(HeadBundle.Heuristic(reader.Profile.Dimensions), cached)
         // Use the fixture-style API request so the question can embed independently of the state.
         let request = Js.Parse(

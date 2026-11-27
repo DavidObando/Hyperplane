@@ -448,10 +448,14 @@ public class DecisionService {
     // ---- Reading -------------------------------------------------------------------------------------------
 
     public func Embed(texts []string, cancellationToken CancellationToken = default(CancellationToken)) [][]float32 {
-        return EmbeddingInformation.Vectors(EmbedWithInfo(texts, cancellationToken))
+        return EmbeddingInformation.Vectors(ReadEmbeddings(texts, false, cancellationToken))
     }
 
     private func EmbedWithInfo(texts []string, cancellationToken CancellationToken = default(CancellationToken)) []EmbeddingRow {
+        return ReadEmbeddings(texts, true, cancellationToken)
+    }
+
+    private func ReadEmbeddings(texts []string, withInfo bool, cancellationToken CancellationToken) []EmbeddingRow {
         using let operation = OperationScope.Enter(cancellationToken)
         for text in texts {
             OperationScope.Check()
@@ -467,7 +471,7 @@ public class DecisionService {
         }
         try {
             OperationScope.Check()
-            let rows = if let informed = e as IEmbedderWithInfo {
+            let rows = if let informed = e as IEmbedderWithInfo && withInfo {
                 informed.EmbedWithInfo(texts, OperationScope.Token)
             } else {
                 EmbeddingInformation.Wrap(e.Embed(texts, OperationScope.Token))
@@ -526,7 +530,15 @@ public class DecisionService {
         return VectorForFeatures(value, declaredRevision, maxRows, cancellationToken, nil)
     }
 
-    private func VectorForFeatures(value JsonNode?, declaredRevision string?, maxRows int32, cancellationToken CancellationToken, featureTag VectorTag?) StateValue {
+    private func TextState(texts []string, plural bool, withInfo bool) StateValue {
+        let embedded = if withInfo { EmbedWithInfo(texts) } else { EmbeddingInformation.Wrap(Embed(texts)) }
+        let result = StateValue(EmbeddingInformation.Vectors(embedded), plural)
+        if withInfo { result.EmbeddingRows = embedded }
+        result.InputKind = "text"
+        return result
+    }
+
+    private func VectorForFeatures(value JsonNode?, declaredRevision string?, maxRows int32, cancellationToken CancellationToken, featureTag VectorTag?, withInfo bool = false) StateValue {
         using let operation = OperationScope.Enter(cancellationToken)
         if let supplied = featureTag { FeatureTag(supplied.ToJson()) }
         let declared = declaredRevision ?? Revision
@@ -535,11 +547,7 @@ public class DecisionService {
             if declared != Revision {
                 throw ContractError("embedder_revision", "Raw text uses only the pinned model")
             }
-            let embedded = EmbedWithInfo([]string{s})
-            let result = StateValue(EmbeddingInformation.Vectors(embedded), false)
-            result.EmbeddingRows = embedded
-            result.InputKind = "text"
-            return result
+            return TextState([]string{s}, false, withInfo)
         }
         var revision = declared
         var node = value
@@ -579,11 +587,7 @@ public class DecisionService {
                     }
                     texts[i] = t
                 }
-                let embedded = EmbedWithInfo(texts)
-                let result = StateValue(EmbeddingInformation.Vectors(embedded), true)
-                result.EmbeddingRows = embedded
-                result.InputKind = "text"
-                return result
+                return TextState(texts, true, withInfo)
             }
             if o.ContainsKey("text") {
                 if tag != nil { throw ContractError("vector_tag", "Features must be numeric vectors") }
@@ -593,11 +597,7 @@ public class DecisionService {
                 guard let t = Js.Str(o["text"]) else {
                     throw ContractError("state_shape", "Text must be a string")
                 }
-                let embedded = EmbedWithInfo([]string{t})
-                let result = StateValue(EmbeddingInformation.Vectors(embedded), false)
-                result.EmbeddingRows = embedded
-                result.InputKind = "text"
-                return result
+                return TextState([]string{t}, false, withInfo)
             }
             revision = rev
             node = if o.ContainsKey("vector") {
@@ -2939,7 +2939,7 @@ public class DecisionService {
             stateValue.InputKind = ix.InputKind
             stateValue
         } else {
-            Vector(state, revision)
+            VectorForFeatures(state, revision, 512, OperationScope.Token, nil, true)
         }
         if let so = stateObject {
             if let list = Js.Arr(Js.Get(so, "texts")) {
