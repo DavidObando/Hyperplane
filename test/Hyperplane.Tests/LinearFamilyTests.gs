@@ -47,6 +47,19 @@ public class LinearFamilyTests {
     private func Cs() []float64 -> []float64{0.1, 1.0, 10.0}
 
     @Fact
+    public func ScorerNormalizesWithoutMutatingAndPreservesShapeValidation() {
+        let scorer = LinearChoiceScorer([]([]float32){[]float32{2.0f, -1.0f}}, []float32{0.5f})
+        let state = []float32{3.0f, 4.0f}
+        let expected = scorer.Logits([]float32{0.6f, 0.8f})
+        Fixture.Close(expected, scorer.Logits(state), 1e-6)
+        Assert.Equal([]float32{3.0f, 4.0f}, state)
+        Assert.Equal(0.5, scorer.Logits([]float32{0.0f, 0.0f})[0], 6)
+        let tiny = []float32{1e-13f, 0.0f}
+        Assert.Equal(0.7, scorer.Logits(tiny)[0], 6)
+        Assert.Equal("family_state", Assert.Throws[ContractError](() -> scorer.Logits([]float32{1.0f})).Code)
+    }
+
+    @Fact
     public func FitMultinomialMatchesTorch() {
         let f = Fixture.Load("linear_family.json")
         let x = Fixture.Mat64(f["X"])
