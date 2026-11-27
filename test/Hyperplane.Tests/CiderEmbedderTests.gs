@@ -81,6 +81,33 @@ public class FakeCiderBackend : IEmbeddingBackend, ITokenCountingBackend, IDispo
 }
 
 public class CiderEmbedderTests {
+    private func NativeCpuIdentity(path string) ReaderIdentity {
+        using let reader = CiderEmbedder.FromGguf(path, nGpuLayers: 0, nCtx: 128U)
+        return reader.ReaderIdentity!!
+    }
+
+    @GgufFact
+    public func NativeIdentityTracksActualPlacement() {
+        let path = Environment.GetEnvironmentVariable("HYPERPLANE_TEST_GGUF")!!
+        let first = NativeCpuIdentity(path)
+        Assert.True(first.Complete)
+        Assert.Equal("cpu", first.Device)
+        Assert.Equal(Js.Write(first.ToJson()), Js.Write(NativeCpuIdentity(path).ToJson()))
+        if let deviceName = Environment.GetEnvironmentVariable("HYPERPLANE_TEST_VULKAN_DEVICE") {
+            let device = LlamaDeviceOptions.Gpu(deviceName, gpuLayers: -1, requireGpu: true)
+            device.Backend = "vulkan"
+            let opts = EmbeddingOptions()
+            opts.TruncateToContext = true
+            using let native = LlamaEmbedder(path, nCtx: 128U, nBatch: 128U, device: device)
+            using let gpu = CiderEmbedder(native, nil, false, nil, nil, nil, opts, false, 128)
+            Assert.True(gpu.ReaderIdentity!!.Complete)
+            Assert.NotEqual(
+                EmbeddingKeys.ReaderKey(first, "example"),
+                EmbeddingKeys.ReaderKey(gpu.ReaderIdentity!!, "example")
+            )
+        }
+    }
+
     @Fact
     public func ArbitraryBackendsDoNotClaimTokenInformation() {
         let backend = FakeCiderBackend(Prov())
@@ -105,12 +132,13 @@ public class CiderEmbedderTests {
             Assert.Null(cache.EmbedWithInfo([]string{"b"})[0].Info)
             let second = CachedEmbedder(reader, directory: directory)
             Assert.Null(second.EmbedWithInfoAsync([]string{"a"}).GetAwaiter().GetResult()[0].Info)
+            Directory.CreateDirectory(directory)
             let legacyText = "legacy"
             let bytes = [reader.Profile.Dimensions * 4]byte
             Buffer.BlockCopy([]float32{1, 0, 0, 0, 0, 0, 0, 0}, 0, bytes, 0, bytes.Length)
             File.WriteAllBytes(Path.Combine(directory, EmbeddingKeys.Key(reader.Profile, legacyText) + ".f32"), bytes)
             Assert.Null(second.EmbedWithInfo([]string{legacyText})[0].Info)
-            Assert.Equal(1, backend.Calls)
+            Assert.Equal(3, backend.Calls)
         } finally {
             if Directory.Exists(directory) {
                 Directory.Delete(directory, true)
@@ -269,7 +297,7 @@ public class CiderEmbedderTests {
         Assert.Equal(1, backend.DisposeCount)
         Assert.Throws[ObjectDisposedException](() -> reader.Embed([]string{}))
         Assert.Throws[ObjectDisposedException](() -> reader.EmbedAsync([]string{}).GetAwaiter().GetResult())
-        Assert.Equal("experimental:cider/model/last", CiderEmbedder.DeriveProfile(Prov(modelId: "---...")).Id)
+        Assert.Equal("experimental:cider/" + Digest + "/last", CiderEmbedder.DeriveProfile(Prov(modelId: "---...")).Id)
         Assert.Throws[ArgumentException](() -> CiderEmbedder.DeriveProfile(Prov(dims: 16385)))
         let options = EmbeddingOptions()
         options.TruncateToContext = true
@@ -311,8 +339,8 @@ public class CiderEmbedderTests {
         let backend = FakeCiderBackend(Prov())
         let embedder = CiderEmbedder(backend)
         let p = embedder.Profile
-        Assert.Equal("experimental:cider/qwen3-embedding-0.6b-q8_0/last", p.Id)
-        Assert.Equal("/models/Qwen3-Embedding-0.6B-Q8_0.gguf", p.Reader)
+        Assert.Equal("experimental:cider/" + Digest + "/last", p.Id)
+        Assert.Equal("cider/" + Digest, p.Reader)
         Assert.Equal(Digest.Substring(0, 40), p.Revision)
         Assert.Equal(8, p.Dimensions)
         Assert.Equal("none", p.Prompt)
@@ -323,7 +351,7 @@ public class CiderEmbedderTests {
         Assert.Equal(p.Id, tag.Profile)
 
         let ollama = CiderEmbedder.DeriveProfile(Prov(modelId: "qwen3-embedding:0.6b", hash: "sha256:not-hex"), "query")
-        Assert.Equal("experimental:cider/qwen3-embedding-0.6b/last", ollama.Id)
+        Assert.Equal("experimental:cider/" + Hashing.Sha256Hex("sha256:not-hex") + "/last", ollama.Id)
         Assert.Equal(Hashing.Sha256Hex("sha256:not-hex").Substring(0, 40), ollama.Revision)
         Assert.Equal("query", ollama.Prompt)
         Assert.Throws[ArgumentException](() -> CiderEmbedder.DeriveProfile(Prov(hash: "")))
@@ -447,7 +475,7 @@ public class CiderEmbedderTests {
             Fixture.JsonClose(
                 Js.Parse(Js.Write(expected)),
                 actual,
-                []string{"p_value", "vector_tag", "model", "scorer_identity"}
+                []string{"p_value", "vector_tag", "model", "scorer_identity", "reader_identity"}
             )
             for entry in expected["answers"]!!.AsObject() {
                 if Js.Str(entry.Value["scorer_type"]) == "generic" {

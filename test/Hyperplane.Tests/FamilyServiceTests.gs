@@ -15,6 +15,22 @@ import Xunit
 // Family registration through DecisionService: JSON bodies, decide with `family`, persistence and deletion.
 public class FamilyServiceTests {
     @Fact
+    public func ChoiceFamilyBindsReaderOnlyWhenServiceEmbedsText() {
+        let reader = IdentifiedReader(ReaderIdentity("digest", "last", 8, "cpu", "cpu", 2048, 2048, "truncate", "", true))
+        let service = DecisionService(HeadBundle.Heuristic(8), reader)
+        let body = ChoiceBody("linear")
+        let vectors = service.RegisterFamily("vectors", body)
+        Assert.True(Js.IsNull(vectors["reader_identity"]))
+        body["examples"]!![0]!!["state"] = "text"
+        let text = service.RegisterFamily("text", body)
+        Assert.Equal("cpu", Js.Str(text["reader_identity"]!!["backend"]))
+        body["examples"]!![0]!!["state"] = Js.FromVector(Option(0))
+        body["instructions_vec"] = "instructions"
+        let questionText = service.RegisterFamily("question-text", body)
+        Assert.Equal("cpu", Js.Str(questionText["reader_identity"]!!["backend"]))
+    }
+
+    @Fact
     public func DiagnosticsDescribeCommittedFallbackAndStreamSnapshots() {
         let home = Path.Combine(Directory.GetCurrentDirectory(), "diagnostics-" + Guid.NewGuid().ToString("N"))
         Directory.CreateDirectory(home)

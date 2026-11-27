@@ -442,7 +442,15 @@ public class DecisionService {
         let m = JsonObject()
         m["id"] = ModelId
         m["revision"] = Revision
+        if let identity = ActualReaderIdentity() {
+            m["reader_identity"] = identity.ToJson()
+        }
         return m
+    }
+
+    private func ActualReaderIdentity() ReaderIdentity? {
+        if let provider = Embedder as IReaderIdentity { return provider.ReaderIdentity }
+        return nil
     }
 
     // ---- Reading -------------------------------------------------------------------------------------------
@@ -1092,6 +1100,9 @@ public class DecisionService {
         content["head"] = FamilyIdentity.GenericHead(head)
         content["choice_temperature"] = GenericTemperature
         content["embedding_profile"] = FamilyIdentity.EmbeddingProfile(Profile)
+        if let identity = ActualReaderIdentity() {
+            content["reader_identity"] = identity.ToJson()
+        }
         return Hashing.Sha256Hex(CanonicalJson.Serialize(content))
     }
 
@@ -1844,6 +1855,9 @@ public class DecisionService {
         }
         family.Report["calibration_input_kind"] = trainingInputKind
         family.Report["embedding_profile"] = FamilyIdentity.EmbeddingProfile(Profile)
+        if trainingInputKind != "vector" || anyOptionText || InputText(body["instructions_vec"]) != nil {
+            if let identity = ActualReaderIdentity() { family.Report["reader_identity"] = identity.ToJson() }
+        }
         if let linear = family as LinearChoiceFamily {
             linear.MarkFitted()
         }
@@ -1912,6 +1926,7 @@ public class DecisionService {
         var values [][]float64 = [0][]float64
         var y []float64 = [0]float64
         var texts []?string = nil
+        var anyReaderText = false
         let source = JsonObject()
         if hasExamples {
             guard let field = targetName else {
@@ -1941,6 +1956,7 @@ public class DecisionService {
                 }
                 y[i] = value
                 collected[i] = InputText(Js.Get(example, "state")) ?? ""
+                anyReaderText = anyReaderText || InputText(Js.Get(example, "state")) != nil
                 if textOnly {
                     let state = Js.Get(example, "state")
                     let text = Js.Str(state) ?? Js.Str(Js.Get(Js.Obj(state) ?? JsonObject(), "text"))
@@ -2052,6 +2068,9 @@ public class DecisionService {
         let family = RegressionFamily.Fit(name, featureTag ?? TextTag, values, y, form, seed, split, folds, repeats, alphas, extra, names, gammas, scales, minimumReportRows: minimumReportRows, calibrationErrorBar: calibrationErrorBar)
         family.Report["training_sha256"] = trainingDigest
         family.Report["embedding_profile"] = FamilyIdentity.EmbeddingProfile(Profile)
+        if anyReaderText {
+            if let identity = ActualReaderIdentity() { family.Report["reader_identity"] = identity.ToJson() }
+        }
         family.MarkFitted()
         family.Report["source"] = source
         CommitFamily(family)
@@ -2969,6 +2988,9 @@ public class DecisionService {
             OperationScope.Check()
             let answer = AnswerQuestion(kv.Value, family, values, index, texts, revision, snapshot, events)
             ApplyTextInformation(answer, values)
+            if values.EmbeddingRows != nil {
+                if let identity = ActualReaderIdentity() { answer["reader_identity"] = identity.ToJson() }
+            }
             answers[kv.Key] = answer
         }
         let onDemand = Js.Str(state) != nil ||

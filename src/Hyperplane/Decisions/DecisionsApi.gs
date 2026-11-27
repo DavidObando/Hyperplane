@@ -305,7 +305,7 @@ public shared class DecisionsApi {
                 for key in[]string{"family_identity", "family_provenance", "scorer_type", "scorer_identity"} {
                     metadata[key] = Js.Clone(raw[key])
                 }
-                for key in[]string{"calibration_method", "calibration_threshold", "calibration_warning", "token_count", "truncated"} {
+                for key in[]string{"calibration_method", "calibration_threshold", "calibration_warning", "token_count", "truncated", "reader_identity"} {
                     if raw.ContainsKey(key) { metadata[key] = Js.Clone(raw[key]) }
                 }
                 result["hyperplane"] = metadata
@@ -377,7 +377,7 @@ public shared class DecisionsApi {
         for key in[]string{"family_identity", "family_provenance", "scorer_type", "scorer_identity"} {
             metadata[key] = Js.Clone(raw[key])
         }
-        for key in[]string{"calibration_method", "calibration_threshold", "calibration_warning", "token_count", "truncated"} {
+        for key in[]string{"calibration_method", "calibration_threshold", "calibration_warning", "token_count", "truncated", "reader_identity"} {
             if raw.ContainsKey(key) { metadata[key] = Js.Clone(raw[key]) }
         }
         if raw.ContainsKey("calibration_method") && m.Nulls.Length == 0 && none > 0 {

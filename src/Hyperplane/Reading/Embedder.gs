@@ -80,6 +80,14 @@ public shared class EmbeddingKeys {
         Js.Add(arr, JsonValue.Create(text))
         return Hashing.Sha256Hex(Encoding.UTF8.GetBytes(Js.Write(arr)))
     }
+
+    public func ReaderKey(identity ReaderIdentity, text string) string {
+        let arr = JsonArray()
+        Js.Add(arr, JsonValue.Create("hyperplane-reader-cache-v1"))
+        Js.Add(arr, identity.ToJson())
+        Js.Add(arr, JsonValue.Create(text))
+        return Hashing.Sha256Hex(CanonicalJson.Serialize(arr))
+    }
 }
 
 public shared class Hashing {
@@ -116,11 +124,13 @@ public shared class Hashing {
 internal data class CachedEmbedding(Row EmbeddingRow, InfoChecked bool)
 
 // Wraps an embedder with an in-memory LRU cache and an optional directory of float32 blobs.
-public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability {
+public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IReaderIdentity {
     private const MaxInformationPriority = 6
     private let inner IEmbedder
     private let capacity int32
     private let directory string?
+    private let readerIdentity ReaderIdentity?
+    private let unknownNamespace string = Guid.NewGuid().ToString("N")
     private let gate Object = Object()
     private let entries Dictionary[string, LinkedListNode[KeyValuePair[string, CachedEmbedding]]] = Dictionary[
         string,
@@ -133,16 +143,30 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability {
     public var Hits int64 = 0
     public var Misses int64 = 0
 
-    public init(inner IEmbedder, capacity int32 = 65536, directory string? = nil) {
+    public convenience init(inner IEmbedder, capacity int32 = 65536, directory string? = nil) {
+        init(inner, capacity, directory, false)
+    }
+
+    public init(inner IEmbedder, capacity int32, directory string?, allowLegacyProfileKeys bool) {
         this.inner = inner
         this.capacity = Math.Max(1, capacity)
-        this.directory = directory
-        if let d = directory {
+        let provider = inner as IReaderIdentity
+        readerIdentity = provider?.ReaderIdentity
+        this.directory = if readerIdentity != nil &&
+            readerIdentity.Complete ||
+            (readerIdentity == nil && allowLegacyProfileKeys) {
+            directory
+        } else {
+            nil
+        }
+        if let d = this.directory {
             Directory.CreateDirectory(d)
         }
     }
 
     public prop Profile EmbedderProfile -> inner.Profile
+
+    public prop ReaderIdentity ReaderIdentity? -> readerIdentity
 
     public prop MayProvideEmbeddingInfo bool {
         get {
@@ -237,7 +261,15 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability {
         let keys = [texts.Length]string
         for i in 0 ... texts.Length {
             cancellationToken.ThrowIfCancellationRequested()
-            keys[i] = EmbeddingKeys.Key(inner.Profile, texts[i])
+            if let identity = ReaderIdentity {
+                keys[i] = if identity.Complete {
+                    EmbeddingKeys.ReaderKey(identity, texts[i])
+                } else {
+                    Hashing.Sha256Hex(unknownNamespace + EmbeddingKeys.ReaderKey(identity, texts[i]))
+                }
+            } else {
+                keys[i] = EmbeddingKeys.Key(inner.Profile, texts[i])
+            }
             if cachedHits.TryGetValue(keys[i], out let cached) {
                 result[i] = cached.Row
                 // Restore an evicted hit without replacing a concurrently upgraded candidate.
