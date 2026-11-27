@@ -31,6 +31,21 @@ public class FamilyServiceTests {
         Assert.Equal(1, Js.Int(report["calibration_minimum_report_rows"])!!)
         Assert.Equal(1.0, Js.Num(report["calibration_error_bar"])!!)
         Assert.True(Js.Bool(report["calibrated"])!!)
+        let state = []float32{1, 0, 0, 0, 0, 0, 0, 0}
+        Assert.True(Js.Bool(Decide(service, "criteria", state)["calibrated"])!!)
+        let subset = Js.Parse("{\"type\":\"Choice\",\"family\":\"criteria\",\"instructions_vec\":[0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8]}")!!.AsObject()
+        let opts = Options()
+        opts.RemoveAt(2)
+        subset["options"] = opts
+        let request = JsonObject()
+        request["state"] = Js.FromVector(state)
+        let named = JsonObject()
+        named["q"] = subset
+        request["questions"] = named
+        Assert.False(Js.Bool(service.Decide(request)["answers"]!!["q"]!!["calibrated"])!!)
+        subset["options"] = Options()
+        request["state"] = JsonValue.Create("A technical problem")
+        Assert.False(Js.Bool(service.Decide(request)["answers"]!!["q"]!!["calibrated"])!!)
         body["form"] = "residual"
         body["cv"] = Js.Parse("{\"folds\":2,\"max_epochs\":3}")
         let residual = service.RegisterFamily("criteria-residual", body)

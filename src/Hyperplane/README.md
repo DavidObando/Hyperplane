@@ -107,8 +107,8 @@ without changing probabilities or confidence. Decide explicitly whether to exclu
 ranking; the example retains them. Linear families use a fixed, effectively non-winning `none` logit,
 whereas other scorers may select `none`.
 
-The generic head reports `calibrated: false`, including when a generic temperature is registered; a fitted
-scorer reports its family's calibration flag, while a generic fallback reports false. Neither that flag nor
+The generic head reports `calibrated: false` unless a matching scoped artifact passes its report criteria;
+family calibration flags require matching fitted inputs, while an uncalibrated generic fallback reports false. Neither that flag nor
 per-row normalization establishes calibrated ranking probabilities, a posterior over this candidate set,
 or performance on new candidates. Choice probabilities also depend on the requested option set and
 scorer/temperature: keep them consistent across rows, and evaluate ranking and any calibration on held-out
@@ -258,7 +258,8 @@ families bind the reader and prompt; older identities without that binding remai
 Native family-backed
 `Noul` scorer identity also includes its effective generic choice temperature. The in-memory `FamilyHistory`
 exposes verifiable event links for current fitted families and reconstructs them on reload.
-Calibration records are bound to family and generic-head identity. See
+Scoped calibration records are bound to model, scorer, question, options and input tag. Unbound legacy
+temperatures are ignored by default. See
 [family identity and lineage](https://github.com/DavidObando/Hyperplane/blob/main/docs/DESIGN.md#family-identity-and-lineage)
 for the canonical format and its limits.
 The service snapshots its generic head at construction and built-in families on registration. `Family(name)`

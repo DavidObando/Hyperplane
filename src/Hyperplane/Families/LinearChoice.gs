@@ -470,6 +470,7 @@ public class LinearChoiceFamily : IChoiceFamily {
             let cvP = FamilyMath.Probabilities(trainOof, t)
             let (cvEce, cvInterval) = FamilyMath.EceInterval(cvP, trainLabels, seed, 500, trainGroups)
             let info = JsonObject()
+            info["calibration_input_kind"] = "vector"
             info["calibration_minimum_report_rows"] = minimumReportRows
             info["calibration_error_bar"] = calibrationErrorBar
             info["examples"] = vectors.Length

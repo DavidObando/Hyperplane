@@ -40,11 +40,19 @@ The server has no semantic text reader of its own. Embed text with the pinned `v
 | `POST /indexes`, `DELETE /indexes/{handle}` | Register or drop a vector index. |
 | `POST /questions/{name}` | Prepare a question; returns a `question_ref`. |
 | `POST /index-apply/{handle}` | Stream a question over an index as NDJSON. |
-| `PUT` / `DELETE /calibrations/{family}` | Fit or remove a temperature calibration. |
+| `PUT` / `GET` / `DELETE /calibrations/{family}` | Fit, inspect or remove a scoped Choice/IndexApply calibration. |
 | `GET /health` | Profile, head and reader status. |
 
 Errors are `{"error": {"code", "message"}}` with 4xx/5xx statuses. Bodies are capped at 8 MB.
 Deleting a missing/stale index returns `404 / index_handle`, including the losing request of concurrent deletes.
+
+For calibration, send `question`, 200..10000 plural `states`, and integer `targets` in option order
+(the final index is `none`). Choose `method: "temperature"`, `"platt"` or `"none"`; optionally provide
+`target_accuracy` and independent `report_states` / `report_targets`. The response reports fitted parameters,
+threshold/coverage when requested, and calibration criteria. See [DESIGN](../../docs/DESIGN.md#scoped-calibration)
+for the complete calibration semantics and limitations. Legacy logits-only requests are retained but inactive
+by default; the response explicitly reports this. GET returns the stored report for the current model binding;
+each answer's `calibration_method` indicates whether its question and input also matched.
 
 ## Limits, concurrency and failures
 

@@ -1080,6 +1080,7 @@ public class ResidualChoiceFamily : IChoiceFamily {
             let cvP = FamilyMath.Probabilities(oofLogits.ToArray(), t)
             let (cvEce, cvInterval) = FamilyMath.EceInterval(cvP, oofT, seed, 500, Pick(groups, oofRows.ToArray()))
             let info = JsonObject()
+            info["calibration_input_kind"] = "vector"
             info["calibration_minimum_report_rows"] = minimumReportRows
             info["calibration_error_bar"] = calibrationErrorBar
             info["examples"] = n

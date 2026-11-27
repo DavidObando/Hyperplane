@@ -40,6 +40,16 @@ public class NumericsTests {
         Assert.Throws[ArgumentException](() -> ThresholdCalibration.Search(p, y, Double.NaN))
         Assert.Throws[ArgumentException](() -> ThresholdCalibration.Search([][]float64{[]float64{0.4, 0.4}}, []int32{0}, 0.5))
         Assert.ThrowsAny[OperationCanceledException](() -> ThresholdCalibration.Search(p, y, 0.5, CancellationToken(true)))
+        let tie = ThresholdCalibration.Search(
+            [][]float64{[]float64{0.5, 0, 0.5}, []float64{0, 0, 1}},
+            []int32{0, 2}, 1.0
+        )
+        Assert.Equal(0.5, tie.Threshold!!)
+        Assert.Equal(0.5, tie.Coverage, 12)
+        let cannotRejectCertain = ThresholdCalibration.Search(
+            [][]float64{[]float64{1, 0, 0}}, []int32{1}, 1.0
+        )
+        Assert.Null(cannotRejectCertain.Threshold)
     }
 
     @Fact

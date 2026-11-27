@@ -11,6 +11,7 @@ import System.Threading
 // A registered vector index: unit-norm rows with distinct ids and optional outcomes (labels or numbers).
 public data class IndexEntry(Handle string, Vectors [][]float32, Ids []string, Outcomes JsonArray?) {
     private var tag VectorTag? = nil
+    internal var InputKind string = "vector"
     public prop Tag VectorTag? {
         get {
             if let value = tag { return value.Copy() }
@@ -36,11 +37,17 @@ public data class ResolvedQuestion(
     FamilyProvenance string = "generic",
     ScorerIdentity string? = nil,
     ScorerType string = "generic"
-)
+) {
+    internal var Scoped ScopedCalibration? = nil
+    internal var BaselineAllowed bool = true
+    internal var BaselineInputKind string = ""
+    internal var LegacyUnbound bool = false
+}
 
 // A resolved state: one vector, or rows when the state was plural.
 public data class StateValue(Rows[][]float32, Plural bool) {
     private var tag VectorTag? = nil
+    internal var InputKind string = "vector"
     public prop Tag VectorTag? {
         get {
             if let value = tag { return value.Copy() }
@@ -53,6 +60,11 @@ public data class StateValue(Rows[][]float32, Plural bool) {
 }
 
 internal data class CalibrationRecord(Temperature float64, Binding string?)
+internal data class ScopedCalibration(
+    Family string, Scope string, Binding string, StateTag string, Method string,
+    Temperature float64, Slope float64, Intercept float64, Threshold float64?,
+    Calibrated bool, Report JsonObject
+)
 
 // Do not expose a registry-owned scorer's mutable head or residual parameters through Question().
 internal class RegistryScorerView : IChoiceScorer {
@@ -73,6 +85,7 @@ public class DecisionService {
     // Reconstructed from verified persisted manifests on startup; event IDs are independent of family IDs.
     public let FamilyHistory EventHistory = EventHistory()
     public let Home string?
+    public let AllowUnboundCalibration bool
     public var EmbedCount int64 = 0
     public var PrewarmCount int64 = 0
     public const PreparedCapacity = 1024
@@ -90,6 +103,7 @@ public class DecisionService {
     private let questions Dictionary[string, RegisteredQuestion] = Dictionary[string, RegisteredQuestion]()
     private var prepared Dictionary[string, IChoiceScorer] = Dictionary[string, IChoiceScorer]()
     private var calibrations Dictionary[string, CalibrationRecord] = Dictionary[string, CalibrationRecord]()
+    private var scopedCalibrations Dictionary[string, ScopedCalibration] = Dictionary[string, ScopedCalibration]()
     private let families Dictionary[string, IFamily] = Dictionary[string, IFamily]()
     private let familyIdentities Dictionary[IFamily, string] = Dictionary[IFamily, string]()
     private let familyEvents Dictionary[string, string] = Dictionary[string, string]()
@@ -100,7 +114,9 @@ public class DecisionService {
     // `head` defaults to the heuristic head; `home` enables persisted calibrations and families
     // (`<home>/registry/calibrations.json`, `<home>/registry/families/`); `familyLoader` reloads stored families.
     public init(head HeadBundle? = nil, embedder IEmbedder? = nil, home string? = nil, profile EmbedderProfile? = nil,
-                outcomes OutcomeService? = nil, familyLoader Func[JsonObject, string, IFamily]? = nil) {
+                outcomes OutcomeService? = nil, familyLoader Func[JsonObject, string, IFamily]? = nil,
+                allowUnboundCalibration bool = false) {
+        AllowUnboundCalibration = allowUnboundCalibration
         Embedder = embedder
         var p = profile ?? Venn1.Profile
         if let e = embedder {
@@ -130,10 +146,21 @@ public class DecisionService {
                     }
                     var records = stored
                     if stored.ContainsKey("version") {
-                        if Js.Int(stored["version"]) != 1 || stored.Count != 2 {
+                        let version = Js.Int(stored["version"])
+                        if (version != 1 && version != 2) || stored.Count != (if version == 2 { 3 } else { 2 }) {
                             throw InvalidDataException("Unsupported calibration file version")
                         }
                         records = Js.Obj(stored["records"]) ?? throw InvalidDataException("Invalid calibration records")
+                        if version == 2 {
+                            let scoped = Js.Obj(stored["scoped"]) ?? throw InvalidDataException("Invalid scoped calibrations")
+                            for kv in scoped {
+                                let record = ReadScopedCalibration(kv.Value)
+                                if kv.Key != ScopedKey(record.Family) {
+                                    throw InvalidDataException("Invalid scoped calibration key")
+                                }
+                                scopedCalibrations[kv.Key] = record
+                            }
+                        }
                     }
                     for kv in records {
                         let obj = Js.Obj(kv.Value)
@@ -157,6 +184,7 @@ public class DecisionService {
                     }
                 } catch (e Exception) {
                     calibrations.Clear()
+                    scopedCalibrations.Clear()
                     try {
                         File.Move(path, path + "." + Guid.NewGuid().ToString("N") + ".invalid")
                     } catch (IOException) { } catch (UnauthorizedAccessException) { }
@@ -296,7 +324,9 @@ public class DecisionService {
             if declared != Revision {
                 throw ContractError("embedder_revision", "Raw text uses only the pinned model")
             }
-            return StateValue(Embed([]string{s}), false)
+            let result = StateValue(Embed([]string{s}), false)
+            result.InputKind = "text"
+            return result
         }
         var revision = declared
         var node = value
@@ -336,7 +366,9 @@ public class DecisionService {
                     }
                     texts[i] = t
                 }
-                return StateValue(Embed(texts), true)
+                let result = StateValue(Embed(texts), true)
+                result.InputKind = "text"
+                return result
             }
             if o.ContainsKey("text") {
                 if tag != nil { throw ContractError("vector_tag", "Features must be numeric vectors") }
@@ -346,7 +378,9 @@ public class DecisionService {
                 guard let t = Js.Str(o["text"]) else {
                     throw ContractError("state_shape", "Text must be a string")
                 }
-                return StateValue(Embed([]string{t}), false)
+                let result = StateValue(Embed([]string{t}), false)
+                result.InputKind = "text"
+                return result
             }
             revision = rev
             node = if o.ContainsKey("vector") {
@@ -443,11 +477,15 @@ public class DecisionService {
         if let tag = values.Tag {
             bytes.AddRange(Encoding.UTF8.GetBytes(CanonicalJson.Serialize(tag.ToJson())))
         }
+        if values.InputKind == "text" {
+            bytes.AddRange(Encoding.UTF8.GetBytes("hyperplane-text-index-v1"))
+        }
         let handle = Hashing.Sha256Hex(bytes.ToArray())
         lock gate {
             OperationScope.Check()
             let entry = IndexEntry(handle, rows, names, outcomeList)
             entry.SetTag(values.Tag)
+            entry.InputKind = values.InputKind
             indexes[handle] = entry
             return handle
         }
@@ -515,6 +553,239 @@ public class DecisionService {
         return temperature
     }
 
+    // Fits on actual states through a snapshot of the scorer. Optional report states must be held out by the caller.
+    public func RegisterScopedCalibration(family string, body JsonObject, cancellationToken CancellationToken = default(CancellationToken)) JsonObject {
+        using let operation = OperationScope.Enter(cancellationToken)
+        guard let inputQuestion = Js.Obj(body["question"]) else {
+            throw ContractError("calibration_question", "Provide a Choice question")
+        }
+        var q = ReadQuestion(inputQuestion, Revision)
+        lock gate {
+            if let handle = Js.Str(Js.Get(q, "question_ref")) {
+                if q.Count != 1 || !questions.ContainsKey(handle) {
+                    throw ContractError("calibration_question", "Use an existing question_ref without overrides")
+                }
+                q = questions[handle].Definition.DeepClone().AsObject()
+            }
+        }
+        let declaredFamily = Js.Str(Js.Get(q, "family"))
+        if q.ContainsKey("family") && declaredFamily == nil {
+            throw ContractError("calibration_question", "Question family must be a string")
+        }
+        if declaredFamily != nil && declaredFamily != family {
+            throw ContractError("calibration_question", "Question family must match calibration family")
+        }
+        q["family"] = family
+        let kind = if q.ContainsKey("type") { Js.Str(q["type"]) ?? "" } else { "Choice" }
+        if kind != "Choice" && kind != "IndexApply" {
+            throw ContractError("calibration_question", "Scoped calibration supports Choice and IndexApply")
+        }
+        if q.ContainsKey("calibration_purpose") {
+            throw ContractError("calibration_question", "Scoped calibration requires Choice semantics")
+        }
+        q["type"] = "Choice"
+        let method = if body.ContainsKey("method") { Js.Str(body["method"]) ?? "" } else { "temperature" }
+        if method != "temperature" && method != "platt" && method != "none" {
+            throw ContractError("calibration_method", "Use temperature, platt or none")
+        }
+        let minimumRows = if body.ContainsKey("calibration_minimum_report_rows") {
+            Js.Int(body["calibration_minimum_report_rows"]) ?? -1
+        } else { 500 }
+        let errorBar = if body.ContainsKey("calibration_error_bar") {
+            Js.Num(body["calibration_error_bar"]) ?? Double.NaN
+        } else { 0.05 }
+        FamilyMath.CheckCalibrationCriteria(minimumRows, errorBar)
+        var targetAccuracy float64? = nil
+        if body.ContainsKey("target_accuracy") {
+            targetAccuracy = Js.Num(body["target_accuracy"])
+            if targetAccuracy == nil || !Double.IsFinite(targetAccuracy!!) || targetAccuracy!! < 0 || targetAccuracy!! > 1 {
+                throw ContractError("calibration_target", "target_accuracy must be finite and in [0,1]")
+            }
+        }
+        var r ResolvedQuestion
+        var fingerprint = ""
+        var binding = ""
+        var familySnapshot IFamily? = nil
+        lock gate {
+            if families.TryGetValue(family, out let f) {
+                familySnapshot = f
+                if !FamilySnapshot.IsBuiltin(f) {
+                    throw ContractError("calibration_family", "Custom family scorers cannot be safely bound")
+                }
+                if let cf = f as IChoiceFamily {
+                    if cf.Fields { throw ContractError("calibration_family", "Field scorers are not supported") }
+                } else {
+                    throw ContractError("calibration_family", "A choice scorer is required")
+                }
+            }
+            r = Resolve(q, "Choice")
+            fingerprint = CalibrationScope(q, r)
+            binding = CurrentBinding(family)
+        }
+        if method == "platt" && r.Labels.Length != 2 {
+            throw ContractError("calibration_method", "Platt scaling requires exactly two ordered options")
+        }
+        let states = Vector(body["states"], maxRows: 10000, cancellationToken: OperationScope.Token)
+        if !states.Plural || states.Rows.Length < 200 {
+            throw ContractError("calibration_size", "Provide 200..10000 calibration states")
+        }
+        if let f = familySnapshot { CheckFamilyFeatures(f, states.Tag) }
+        let targets = CalibrationTargets(body["targets"], states.Rows.Length, r.Labels.Length + 1)
+        let logits = CalibrationLogits(r, states.Rows)
+        var temperature = r.Temperature
+        var slope = 0.0
+        var intercept = 0.0
+        if method == "temperature" {
+            let classes = HashSet[int32](targets)
+            var informative = false
+            for row in logits {
+                OperationScope.Check()
+                for i in 1 ... row.Length {
+                    informative = informative || row[i] != row[0]
+                }
+            }
+            if classes.Count < 2 || !informative {
+                throw ContractError("calibration_labels", "Temperature fitting requires multiple targets and informative logits")
+            }
+            temperature = TemperatureCalibration.Fit(logits, targets, OperationScope.Token)
+        } else if method == "platt" {
+            let scores = List[float64]()
+            let binary = List[int32]()
+            for i in 0 ... targets.Length {
+                OperationScope.Check()
+                if targets[i] != 2 {
+                    scores.Add(logits[i][1] - logits[i][0])
+                    binary.Add(targets[i])
+                }
+            }
+            try {
+                let fit = PlattCalibration.Fit(scores.ToArray(), binary.ToArray(), OperationScope.Token)
+                slope = fit.Slope
+                intercept = fit.Intercept
+            } catch (e ArgumentException) {
+                throw ContractError("calibration_labels", e.Message)
+            }
+        }
+        let tag = StateTagKey(states.Tag, states.InputKind)
+        let report = JsonObject()
+        report["method"] = method
+        report["fit_rows"] = states.Rows.Length
+        report["calibration_minimum_report_rows"] = minimumRows
+        report["calibration_error_bar"] = errorBar
+        report["family"] = family
+        report["labels"] = Js.FromStrings(r.Labels)
+        report["scope"] = fingerprint
+        report["family_identity"] = r.FamilyIdentity
+        report["scorer_identity"] = r.ScorerIdentity
+        report["input_kind"] = states.InputKind
+        report["input_tag"] = if let t = states.Tag { t.ToJson() as JsonNode } else { nil }
+        report["temperature"] = temperature
+        report["slope"] = if method == "platt" { JsonValue.Create(slope) as JsonNode } else { nil }
+        report["intercept"] = if method == "platt" { JsonValue.Create(intercept) as JsonNode } else { nil }
+        let provisional = ScopedCalibration(family, fingerprint, binding, tag, method, temperature, slope, intercept, nil, false, report)
+        var selected float64? = nil
+        if let target = targetAccuracy {
+            let p = CalibrationProbabilities(logits, r, provisional)
+            let found = ThresholdCalibration.Search(p, targets, target, OperationScope.Token)
+            selected = found.Threshold
+            report["target_accuracy"] = target
+            report["threshold"] = found.Threshold
+            report["coverage"] = found.Coverage
+            report["answered_accuracy"] = found.Accuracy
+            report["answered"] = found.Answered
+            report["attainable"] = found.Threshold != nil
+            if found.Threshold == nil {
+                report["installed"] = false
+                report["calibrated"] = false
+                return report
+            }
+        }
+        var calibrated = false
+        report["report_rows"] = 0
+        report["report_ece"] = nil
+        report["report_ece_ci95"] = nil
+        if body.ContainsKey("report_states") || body.ContainsKey("report_targets") {
+            let heldout = Vector(body["report_states"], maxRows: 10000, cancellationToken: OperationScope.Token)
+            if !heldout.Plural || heldout.Rows.Length < 2 || StateTagKey(heldout.Tag, heldout.InputKind) != tag {
+                throw ContractError("calibration_report", "Report states require at least two rows and the same state tag")
+            }
+            if let f = familySnapshot { CheckFamilyFeatures(f, heldout.Tag) }
+            let fitRows = HashSet[string]()
+            for row in states.Rows {
+                OperationScope.Check()
+                fitRows.Add(FamilyIdentity.Float32Sha(VectorMath.Normalize(row)))
+            }
+            for row in heldout.Rows {
+                OperationScope.Check()
+                if fitRows.Contains(FamilyIdentity.Float32Sha(VectorMath.Normalize(row))) {
+                    throw ContractError("calibration_report", "Report states must be distinct from fitting states")
+                }
+            }
+            let actual = CalibrationTargets(body["report_targets"], heldout.Rows.Length, r.Labels.Length + 1)
+            let p = CalibrationProbabilities(CalibrationLogits(r, heldout.Rows), r, provisional)
+            let (ece, ci) = FamilyMath.EceInterval(p, actual)
+            report["report_rows"] = heldout.Rows.Length
+            report["report_ece"] = ece
+            report["report_ece_ci95"] = Js.FromVector64(ci)
+            calibrated = heldout.Rows.Length >= minimumRows && ci[1] <= errorBar
+        }
+        report["calibrated"] = calibrated
+        report["additional_report_items_needed"] = Math.Max(0, minimumRows - (Js.Int(report["report_rows"]) ?? 0))
+        report["installed"] = true
+        let record = ScopedCalibration(family, fingerprint, binding, tag, method, temperature, slope, intercept, selected, calibrated, report)
+        using let familyLock = OperationScope.Acquire(familyWriter)
+        using let writer = OperationScope.Acquire(calibrationWriter)
+        var next Dictionary[string, CalibrationRecord]
+        var nextScoped Dictionary[string, ScopedCalibration]
+        lock gate {
+            let current = Resolve(q, "Choice")
+            if binding != CurrentBinding(family) || fingerprint != CalibrationScope(q, current) {
+                throw ContractError("calibration_family_changed", "Scorer changed while fitting calibration")
+            }
+            next = Dictionary[string, CalibrationRecord](calibrations)
+            nextScoped = Dictionary[string, ScopedCalibration](scopedCalibrations)
+        }
+        nextScoped[ScopedKey(family)] = record
+        SaveCalibrations(next, nextScoped)
+        return report.DeepClone().AsObject()
+    }
+
+    private func CalibrationTargets(node JsonNode?, count int32, width int32) []int32 {
+        let values = Js.Arr(node) ?? throw ContractError("calibration_labels", "Provide one target index per state")
+        if values.Count != count { throw ContractError("calibration_labels", "Provide one target index per state") }
+        let targets = [count]int32
+        for i in 0 ... count {
+            OperationScope.Check()
+            let value = Js.Int(values[i])
+            if value == nil || value!! < 0 || value!! >= width {
+                throw ContractError("calibration_labels", "Target indices must name an option or none")
+            }
+            targets[i] = value!!
+        }
+        return targets
+    }
+
+    private func CalibrationLogits(r ResolvedQuestion, states [][]float32) [][]float64 {
+        let result = [states.Length][]float64
+        for i in 0 ... states.Length {
+            OperationScope.Check()
+            result[i] = RowLogits(r.Scorer, states[i])
+            if result[i].Length != r.Labels.Length + 1 || !VectorMath.IsFinite64(result[i]) {
+                throw ContractError("calibration_labels", "Scorer returned invalid logits")
+            }
+        }
+        return result
+    }
+
+    private func CalibrationProbabilities(logits [][]float64, r ResolvedQuestion, record ScopedCalibration) [][]float64 {
+        let result = [logits.Length][]float64
+        for i in 0 ... logits.Length {
+            OperationScope.Check()
+            result[i] = ScopedProbabilities(logits[i], r, record)
+        }
+        return result
+    }
+
     // Stores a known temperature for `family`/`kind` (for example one fitted elsewhere).
     public func SetCalibration(family string, kind string, temperature float64, cancellationToken CancellationToken = default(CancellationToken)) {
         using let operation = OperationScope.Enter(cancellationToken)
@@ -536,6 +807,22 @@ public class DecisionService {
                 if t.Binding == expected || (t.Binding == nil && !families.ContainsKey(family)) {
                     return t.Temperature
                 }
+            }
+
+            return nil
+        }
+    }
+
+    // A report identifies the saved scope; applicability still depends on the served question and input tag.
+    public func ScopedCalibrationReport(family string, cancellationToken CancellationToken = default(CancellationToken)) JsonObject? {
+        using let operation = OperationScope.Enter(cancellationToken)
+        lock gate {
+            OperationScope.Check()
+            if scopedCalibrations.TryGetValue(ScopedKey(family), out let record) &&
+                record.Binding == CurrentBinding(family) {
+                let report = record.Report.DeepClone().AsObject()
+                report["applicability"] = "requires matching question, scorer and input tag"
+                return report
             }
             return nil
         }
@@ -587,15 +874,22 @@ public class DecisionService {
         } else {
             next.Remove(key)
         }
-        SaveCalibrations(next)
+        var nextScoped Dictionary[string, ScopedCalibration]
+        lock gate { nextScoped = Dictionary[string, ScopedCalibration](scopedCalibrations) }
+        if value == nil && (kind == "Choice" || kind == "IndexApply") {
+            nextScoped.Remove(ScopedKey(family))
+        }
+        SaveCalibrations(next, nextScoped)
     }
 
-    private func SaveCalibrations(next Dictionary[string, CalibrationRecord]) {
+    private func SaveCalibrations(next Dictionary[string, CalibrationRecord], nextScoped Dictionary[string, ScopedCalibration]) {
         if let path = calibrationPath {
             let o = JsonObject()
             let records = JsonObject()
-            o["version"] = 1
+            o["version"] = 2
             o["records"] = records
+            let scoped = JsonObject()
+            o["scoped"] = scoped
             for kv in next {
                 OperationScope.Check()
                 if let binding = kv.Value.Binding {
@@ -607,6 +901,10 @@ public class DecisionService {
                     records[kv.Key] = kv.Value.Temperature
                 }
             }
+            for kv in nextScoped {
+                OperationScope.Check()
+                scoped[kv.Key] = WriteScopedCalibration(kv.Value)
+            }
             let pending = path + "." + Guid.NewGuid().ToString("N") + ".pending"
             try {
                 File.WriteAllText(pending, Js.Write(o, false, true) + "\n")
@@ -614,6 +912,7 @@ public class DecisionService {
                     OperationScope.Check()
                     File.Move(pending, path, true)
                     calibrations = next
+                    scopedCalibrations = nextScoped
                 }
             } finally {
                 File.Delete(pending)
@@ -622,11 +921,111 @@ public class DecisionService {
             lock gate {
                 OperationScope.Check()
                 calibrations = next
+                scopedCalibrations = nextScoped
             }
         }
     }
 
-    private func TemperatureFor(family string, kind string) float64 -> Calibration(family, kind) ?? GenericTemperature
+    private func ScopedKey(family string) string {
+        return CanonicalJson.Sha256(Js.FromStrings([]string{family, "Choice"}))
+    }
+
+    private func WriteScopedCalibration(record ScopedCalibration) JsonObject {
+        let o = JsonObject()
+        o["family"] = record.Family
+        o["scope"] = record.Scope
+        o["binding"] = record.Binding
+        o["state_tag"] = record.StateTag
+        o["method"] = record.Method
+        o["temperature"] = record.Temperature
+        o["slope"] = record.Slope
+        o["intercept"] = record.Intercept
+        o["threshold"] = record.Threshold
+        o["calibrated"] = record.Calibrated
+        o["report"] = Js.Clone(record.Report)
+        return o
+    }
+
+    private func ReadScopedCalibration(node JsonNode?) ScopedCalibration {
+        let o = Js.Obj(node) ?? throw InvalidDataException("Invalid scoped calibration")
+        let family = Js.Str(o["family"]) ?? throw InvalidDataException("Invalid calibration family")
+        let fingerprint = Js.Str(o["scope"]) ?? throw InvalidDataException("Invalid calibration scope")
+        let binding = Js.Str(o["binding"]) ?? throw InvalidDataException("Invalid calibration binding")
+        let stateTag = Js.Str(o["state_tag"]) ?? throw InvalidDataException("Invalid calibration state tag")
+        let method = Js.Str(o["method"]) ?? throw InvalidDataException("Invalid calibration method")
+        let temperature = Js.Num(o["temperature"]) ?? throw InvalidDataException("Invalid calibration temperature")
+        let slope = Js.Num(o["slope"]) ?? throw InvalidDataException("Invalid Platt slope")
+        let intercept = Js.Num(o["intercept"]) ?? throw InvalidDataException("Invalid Platt intercept")
+        let threshold = Js.Num(o["threshold"])
+        let calibrated = Js.Bool(o["calibrated"]) ?? throw InvalidDataException("Invalid calibration flag")
+        let report = Js.Obj(o["report"]) ?? throw InvalidDataException("Invalid calibration report")
+        if !FamilyIdentity.IsSha256(fingerprint) || binding.Length == 0 ||
+            (method != "platt" && method != "temperature" && method != "none") ||
+            !Double.IsFinite(temperature) || temperature <= 0 ||
+            !Double.IsFinite(slope) || !Double.IsFinite(intercept) ||
+            (!Js.IsNull(o["threshold"]) && (threshold == nil || !Double.IsFinite(threshold!!) || threshold!! < 0 || threshold!! > 1)) {
+            throw InvalidDataException("Invalid scoped calibration parameters")
+        }
+        let minimumRows = Js.Int(report["calibration_minimum_report_rows"]) ?? -1
+        let errorBar = Js.Num(report["calibration_error_bar"]) ?? Double.NaN
+        let reportRows = Js.Int(report["report_rows"]) ?? -1
+        let inputKind = Js.Str(report["input_kind"]) ?? ""
+        let inputIdentity = JsonObject()
+        inputIdentity["kind"] = inputKind
+        inputIdentity["tag"] = Js.Clone(report["input_tag"])
+        if minimumRows < 1 || minimumRows > 1000000 || !Double.IsFinite(errorBar) || errorBar < 0 || errorBar > 1 ||
+            reportRows < 0 || Js.Str(report["scope"]) != fingerprint || Js.Str(report["family"]) != family ||
+            Js.Str(report["method"]) != method || Js.Bool(report["calibrated"]) != calibrated ||
+            Js.Bool(report["installed"]) != true || Js.Num(report["temperature"]) != temperature ||
+            (inputKind != "text" && inputKind != "vector") || CanonicalJson.Serialize(inputIdentity) != stateTag {
+            throw InvalidDataException("Invalid scoped calibration report")
+        }
+        if method == "platt" && (Js.Num(report["slope"]) != slope || Js.Num(report["intercept"]) != intercept) {
+            throw InvalidDataException("Invalid Platt report")
+        }
+        if threshold != nil && Js.Num(report["threshold"]) != threshold {
+            throw InvalidDataException("Invalid threshold report")
+        }
+        if calibrated {
+            let ci = Js.Vector64(report["report_ece_ci95"])
+            if reportRows < minimumRows || ci == nil || ci!!.Length != 2 || !VectorMath.IsFinite64(ci!!) ||
+                ci!![0] < 0 || ci!![1] < ci!![0] || ci!![1] > errorBar {
+                throw InvalidDataException("Invalid calibrated flag")
+            }
+        }
+        return ScopedCalibration(family, fingerprint, binding, stateTag, method, temperature, slope, intercept, threshold, calibrated, report.DeepClone().AsObject())
+    }
+
+    private func StateTagKey(tag VectorTag?, inputKind string) string {
+        let identity = JsonObject()
+        identity["kind"] = inputKind
+        identity["tag"] = if let t = tag { t.ToJson() as JsonNode } else { nil }
+        return CanonicalJson.Serialize(identity)
+    }
+
+    // The fingerprint describes the actual selected scorer, not merely the requested family.
+    private func CalibrationScope(question JsonObject, resolved ResolvedQuestion) string {
+        var definition = question
+        if let handle = Js.Str(Js.Get(question, "question_ref")) {
+            definition = questions[handle].Definition
+        }
+        let content = JsonObject()
+        content["format"] = "hyperplane-choice-calibration-scope-v1"
+        content["binding"] = CurrentBinding(Js.Str(Js.Get(question, "family")) ?? "")
+        content["scorer_type"] = resolved.ScorerType
+        content["scorer_identity"] = resolved.ScorerIdentity
+        content["temperature"] = resolved.Temperature
+        content["labels"] = Js.FromStrings(resolved.Labels)
+        content["question"] = Js.FromVector(resolved.Question)
+        content["options"] = Js.Clone(definition["options"])
+        content["input_semantics"] = Js.Clone(definition["_calibration_semantics"])
+        return CanonicalJson.Sha256(content)
+    }
+
+    private func TemperatureFor(family string, kind string) float64 {
+        if AllowUnboundCalibration { return Calibration(family, kind) ?? GenericTemperature }
+        return GenericTemperature
+    }
 
     // ---- Families ------------------------------------------------------------------------------------------
 
@@ -885,6 +1284,7 @@ public class DecisionService {
         FamilyMath.CheckLabels(labels, "family_examples")
         let rows = [examples.Count][]float64
         let originalTexts = [examples.Count]string
+        var trainingInputKind = ""
         let target = [examples.Count]int32
         var grouped = false
         for e in examples {
@@ -915,6 +1315,9 @@ public class DecisionService {
             CheckFeatureTags(featureTag, state.Tag)
             let original = Single(state)
             originalTexts[i] = InputText(example["state"]) ?? ""
+            let rowKind = if InputText(example["state"]) != nil { "text" } else { "vector" }
+            if trainingInputKind.Length == 0 { trainingInputKind = rowKind }
+            if trainingInputKind != rowKind { trainingInputKind = "mixed" }
             rows[i] = ToDouble(original)
             if let g = groups {
                 guard let id = Js.Str(Js.Get(example, "group_id")) else {
@@ -1000,6 +1403,7 @@ public class DecisionService {
             FitResidual(name, featureTag ?? TextTag, rows, target, labels, optionVectors, question, seed, split, groups, folds, maxEpochs, weights, weightReport, minimumReportRows, calibrationErrorBar)
         }
         family.Report["training_sha256"] = trainingDigest
+        family.Report["calibration_input_kind"] = trainingInputKind
         family.Report["embedding_profile"] = FamilyIdentity.EmbeddingProfile(Profile)
         if let linear = family as LinearChoiceFamily { linear.MarkFitted() }
         if let residual = family as ResidualChoiceFamily { residual.MarkFitted() }
@@ -1375,7 +1779,64 @@ public class DecisionService {
         if families.TryGetValue(name, out let f) {
             entry = f
         }
-        return Prepare(question, kind, entry, nil)
+        let r = Prepare(question, kind, entry, nil)
+        if AllowUnboundCalibration && r.Scorer is PreparedQuestion &&
+            Calibration(name, if kind == "IndexApply" { "Choice" } else { kind }) != nil {
+            r.LegacyUnbound = true
+        }
+        if r.Calibrated {
+            r.BaselineAllowed = BaselineCalibrationMatches(question, r, entry)
+            if let cf = entry as IChoiceFamily {
+                r.BaselineInputKind = Js.Str(cf.Report["calibration_input_kind"]) ?? ""
+            }
+        }
+        if question.ContainsKey("calibration_purpose") {
+            r.BaselineAllowed = false
+        }
+        if (kind == "Choice" || kind == "IndexApply") && !question.ContainsKey("calibration_purpose") {
+            if scopedCalibrations.TryGetValue(ScopedKey(name), out let record) &&
+                record.Binding == CurrentBinding(name) && record.Scope == CalibrationScope(question, r) {
+                r.Scoped = record
+            }
+        }
+        return r
+    }
+
+    private func BaselineCalibrationMatches(question JsonObject, r ResolvedQuestion, family IFamily?) bool {
+        guard let cf = family as IChoiceFamily else { return false }
+        if !FamilySnapshot.IsBuiltin(cf) || FamilyProvenance(family) != "fitted" ||
+            r.Scorer is PreparedQuestion || r.Labels.Length != cf.Labels.Length {
+            return false
+        }
+        let report = cf.Report
+        let minimumRows = Js.Int(report["calibration_minimum_report_rows"]) ?? 500
+        let errorBar = Js.Num(report["calibration_error_bar"]) ?? 0.05
+        let splits = Js.Arr(report["split_counts"])
+        let interval = Js.Vector64(report["report_ece_ci95"])
+        if minimumRows < 1 || !Double.IsFinite(errorBar) || errorBar < 0 || errorBar > 1 ||
+            Js.Bool(report["calibrated"]) != true || splits == nil || splits!!.Count != 3 ||
+            (Js.Int(splits!![2]) ?? -1) < minimumRows || interval == nil || interval!!.Length != 2 ||
+            !VectorMath.IsFinite64(interval!!) || interval!![0] < 0 || interval!![1] < interval!![0] ||
+            interval!![1] > errorBar {
+            return false
+        }
+        var definition = question
+        if let handle = Js.Str(Js.Get(question, "question_ref")) {
+            definition = questions[handle].Definition
+        }
+        let options = Js.Arr(definition["options"])
+        if options == nil || options!!.Count != cf.Labels.Length { return false }
+        for i in 0 ... r.Labels.Length {
+            if r.Labels[i] != cf.Labels[i] { return false }
+            let option = Js.Obj(options!![i])
+            if option == nil { return false }
+            let vector = Js.Vector(option!!["vector"])
+            if vector == nil || !vector!!.SequenceEqual(cf.OptionVectors[i]) { return false }
+        }
+        if let residual = cf as ResidualChoiceFamily {
+            if !r.Question.SequenceEqual(residual.Question) { return false }
+        }
+        return true
     }
 
     private func FamilyProvenance(family IFamily?) string {
@@ -1418,6 +1879,9 @@ public class DecisionService {
         row["family_provenance"] = resolved.FamilyProvenance
         row["scorer_type"] = resolved.ScorerType
         row["scorer_identity"] = resolved.ScorerIdentity
+        if resolved.LegacyUnbound {
+            row["calibration_warning"] = "unbound legacy temperature"
+        }
     }
 
     private func Resolved(
@@ -1613,6 +2077,12 @@ public class DecisionService {
                 if !questions.ContainsKey(reference) {
                     throw ContractError("question_handle", "Missing question handle", 404)
                 }
+                for key in question.Select(kv -> kv.Key) {
+                    if key != "question_ref" && key != "threshold" && key != "row_cap" && key != "batch_size" &&
+                        !(key == "type" && Js.Str(question["type"]) == "IndexApply") {
+                        throw ContractError("prewarm_override", "Re-register changed options or instructions")
+                    }
+                }
                 q = Merge(questions[reference].Definition, question)
             }
             let cap = StreamInt(q, "row_cap", index.Vectors.Length, 0, 1000000)
@@ -1634,7 +2104,7 @@ public class DecisionService {
                     throw ContractError("family_state", "Multi-vector families cannot consume single-vector index rows")
                 }
             }
-            return ChoiceLines(r, rows, index.Ids, batch, threshold, OperationScope.Token)
+            return ChoiceLines(r, rows, index.Ids, batch, threshold, index.Tag, index.InputKind, OperationScope.Token)
         }
     }
 
@@ -1662,7 +2132,7 @@ public class DecisionService {
         }
     }
 
-    private func ChoiceLines(r ResolvedQuestion, rows [][]float32, ids []string, batch int32, threshold float64?, cancellationToken CancellationToken) sequence[string] {
+    private func ChoiceLines(r ResolvedQuestion, rows [][]float32, ids []string, batch int32, threshold float64?, tag VectorTag?, inputKind string, cancellationToken CancellationToken) sequence[string] {
         cancellationToken.ThrowIfCancellationRequested()
         var offset = 0
         while offset < rows.Length {
@@ -1672,9 +2142,7 @@ public class DecisionService {
             let list = JsonArray()
             for i in 0 ... count {
                 OperationScope.Check()
-                let p = Prob.Softmax(RowLogits(r.Scorer, rows[offset + i]), r.Temperature)
-                let row = Answer(p, r.Labels, r.Calibrated, threshold)
-                ApplyResolvedMetadata(row, r)
+                let row = ChoiceAnswer(r, RowLogits(r.Scorer, rows[offset + i]), tag, inputKind, threshold)
                 row["id"] = ids[offset + i]
                 list.Add(row)
             }
@@ -1698,6 +2166,51 @@ public class DecisionService {
             return scorer.Logits(VectorMath.Normalize(row))
         }
         return scorer.Logits(row)
+    }
+
+    private func ScopedProbabilities(logits []float64, r ResolvedQuestion, record ScopedCalibration) []float64 {
+        let p = Prob.Softmax(logits, if record.Method == "temperature" { record.Temperature } else { r.Temperature })
+        if record.Method == "platt" {
+            let score = logits[1] - logits[0]
+            let positive = PlattModel(record.Slope, record.Intercept).Probability(score)
+            let mass = 1.0 - p[2]
+            p[0] = mass * (1.0 - positive)
+            p[1] = mass * positive
+        }
+        return p
+    }
+
+    private func ChoiceAnswer(r ResolvedQuestion, logits []float64, tag VectorTag?, inputKind string, threshold float64?) JsonObject {
+        var applicable ScopedCalibration? = nil
+        if let record = r.Scoped {
+            if record.StateTag == StateTagKey(tag, inputKind) {
+                applicable = record
+            }
+        }
+        let p = if let record = applicable {
+            ScopedProbabilities(logits, r, record)
+        } else {
+            Prob.Softmax(logits, r.Temperature)
+        }
+        let row = Answer(p, r.Labels, if let record = applicable { record.Calibrated } else {
+            r.Calibrated && r.BaselineAllowed && r.BaselineInputKind == inputKind
+        },
+            if let record = applicable { threshold ?? record.Threshold } else { threshold })
+        ApplyResolvedMetadata(row, r)
+        if let record = applicable {
+            let identity = JsonObject()
+            identity["format"] = "hyperplane-calibrated-scorer-v1"
+            identity["scope"] = record.Scope
+            identity["method"] = record.Method
+            identity["temperature"] = record.Temperature
+            identity["slope"] = record.Slope
+            identity["intercept"] = record.Intercept
+            row["scorer_identity"] = CanonicalJson.Sha256(identity)
+            row["calibration_method"] = record.Method
+            row["calibration_threshold"] = if let t = threshold { t } else { record.Threshold }
+            row.Remove("calibration_warning")
+        }
+        return row
     }
 
     // ---- Decide --------------------------------------------------------------------------------------------
@@ -1774,6 +2287,7 @@ public class DecisionService {
         let values = if let ix = index {
             let stateValue = StateValue(ix.Vectors, true)
             stateValue.SetTag(ix.Tag)
+            stateValue.InputKind = ix.InputKind
             stateValue
         } else {
             Vector(state, revision)
@@ -1952,9 +2466,7 @@ public class DecisionService {
             let list = JsonArray()
             let count = Math.Min(cap, values.Rows.Length)
             for i in 0 ... count {
-                let p = Prob.Softmax(RowLogits(r.Scorer, values.Rows[i]), r.Temperature)
-                let row = Answer(p, r.Labels, r.Calibrated, threshold)
-                ApplyResolvedMetadata(row, r)
+                let row = ChoiceAnswer(r, RowLogits(r.Scorer, values.Rows[i]), values.Tag, values.InputKind, threshold)
                 row["id"] = if let ix = index {
                     JsonValue.Create(ix.Ids[i]) as JsonNode
                 } else {
@@ -1999,8 +2511,13 @@ public class DecisionService {
             }
             p[k] = none
         }
-        let answer = Answer(p, r.Labels, r.Calibrated, threshold)
-        ApplyResolvedMetadata(answer, r)
+        let answer = if kind == "Choice" {
+            ChoiceAnswer(r, logits, values.Tag, values.InputKind, threshold)
+        } else {
+            let result = Answer(p, r.Labels, r.Calibrated, threshold)
+            ApplyResolvedMetadata(result, r)
+            result
+        }
         if kind == "Score" {
             var scores = [k]float64
             for i in 0 ... k {
@@ -2098,6 +2615,9 @@ public class DecisionService {
         result["probabilities"] = probabilities
         result["confidence"] = probability
         result["calibrated"] = false
+        if AllowUnboundCalibration && Calibration(familyName, "NearestReference") != nil {
+            result["calibration_warning"] = "unbound legacy temperature"
+        }
         result["evidence_ids"] = evidence
         result["margin"] = nearest.Margin
         result["none_semantics"] = "cannot affirm nearest outcome; not calibrated corpus-wide OOD"
@@ -2311,6 +2831,13 @@ public class DecisionService {
         } else {
             Js.Get(q, "instructions") ?? JsonValue.Create("What is the topic?")
         }
+        let semantics = JsonObject()
+        var hasText = false
+        if let text = InputText(instruction) ?? Js.Str(Js.Get(q, "instructions")) {
+            semantics["instructions"] = text
+            hasText = true
+        }
+        let optionTexts = JsonArray()
         q["instructions_vec"] = Js.FromVector(One(instruction, "instructions", "Instructions must be one vector"))
         let converted = JsonArray()
         for i in 0 ... options.Count {
@@ -2325,6 +2852,10 @@ public class DecisionService {
             } else {
                 option
             }
+            let explicitText = if let item = o { Js.Str(item["text"]) } else { nil }
+            let optionText = explicitText ?? InputText(source)
+            optionTexts.Add(if let text = optionText { JsonValue.Create(text) as JsonNode } else { nil })
+            hasText = hasText || optionText != nil
             let value = JsonObject()
             value["label"] = if let item = o {
                 if item.ContainsKey("label") {
@@ -2336,9 +2867,15 @@ public class DecisionService {
                 Js.Str(option) ?? "$i"
             }
             value["vector"] = Js.FromVector(One(source, "options", "Each option must be one vector"))
+            if let text = optionText { value["text"] = text }
             Js.Add(converted, value)
         }
         q["options"] = converted
+        q.Remove("_calibration_semantics")
+        if hasText {
+            semantics["options"] = optionTexts
+            q["_calibration_semantics"] = semantics
+        }
         return q
     }
 

@@ -203,6 +203,13 @@ public class HyperplaneServer : IDisposable {
                     if method == "PUT" {
                         return Calibrate(name, Body(request), cancellationToken)
                     }
+                    if method == "GET" {
+                        let report = Service.ScopedCalibrationReport(name, cancellationToken)
+                        if report == nil {
+                            throw ContractError("calibration_missing", "No compatible scoped calibration", 404)
+                        }
+                        return ServerResponse.Json(report)
+                    }
                     if let m = Only(method, "DELETE") {
                         return m
                     }
@@ -304,12 +311,17 @@ public class HyperplaneServer : IDisposable {
     }
 
     private func Calibrate(family string, body JsonObject, cancellationToken CancellationToken) ServerResponse {
+        if body.ContainsKey("question") {
+            return ServerResponse.Json(Service.RegisterScopedCalibration(family, body, cancellationToken))
+        }
         if !body.ContainsKey("logits") || !body.ContainsKey("targets") {
             throw ContractError("calibration_fields", "Provide logits and targets")
         }
         let kind = Js.Str(Js.Get(body, "type")) ?? "Choice"
         let o = JsonObject()
         o["temperature"] = Service.RegisterCalibration(family, body["logits"], body["targets"], kind, cancellationToken)
+        o["active"] = Service.AllowUnboundCalibration
+        o["warning"] = "Unbound legacy calibration; provide question and states for safe scoped calibration"
         return ServerResponse.Json(o)
     }
 
