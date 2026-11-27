@@ -402,7 +402,7 @@ public class RegressionFamily : IRegressionFamily {
             if Js.Str(manifest["checksum"]) != h.Checksum() || Js.Str(manifest["head_scalars_sha256"]) != Hashing.Sha256Hex(h.ScalarsJson()) {
                 throw InvalidDataException("Regression family checksum mismatch")
             }
-            return RegressionFamily(name, VectorTag.Parse(manifest["tag"]), h, report.DeepClone().AsObject())
+            return RegressionFamily(name, FamilyFormats.StoredTag(manifest["tag"]), h, report.DeepClone().AsObject())
         }
 
         private func Optional(found Dictionary[string, []float64], key string) []?float64 {

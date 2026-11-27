@@ -136,7 +136,12 @@ outside the registry lock. A question-version check retries rebinding after conc
 the manifest switch and registry publication hold the lock. Deletion uses the same publication discipline.
 Confirmed invalid family manifests or failed weight validation quarantine only that family instead of
 blocking startup. Transient I/O/permission failures skip the family without renaming its manifest, so the
-next startup can retry after access is restored.
+next startup can retry after access is restored. Runtime reader/profile/revision/dimension mismatches,
+unavailable registered profiles or custom family loaders, and missing/incompatible legacy residual fallback
+heads also skip without renaming. `FamilyCompatibilityException` makes that distinction explicit; builtin
+loaders translate intrinsic stored-contract errors to `InvalidDataException`, while generic custom-loader
+contract errors are preserved conservatively. Embedded residual heads are checked against the stored scorer,
+not the current fallback head: inconsistent stored dimensions remain corruption, not configuration mismatch.
 
 Long-running entry points accept optional cancellation tokens. An execution-context scope carries the token
 through nested numerical helpers and parallel CV workers, which also use `ParallelOptions.CancellationToken`.

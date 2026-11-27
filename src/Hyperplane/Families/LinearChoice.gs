@@ -160,7 +160,7 @@ public class LinearChoiceFamily : IChoiceFamily {
             }
             let b = [classes]float64
             Array.Copy(flat, classes * dims, b, 0, classes)
-            return LinearChoiceFamily(name, VectorTag.Parse(manifest["tag"]), labels, options, w, b, temperature, calibrated, report.DeepClone().AsObject())
+            return LinearChoiceFamily(name, FamilyFormats.StoredTag(manifest["tag"]), labels, options, w, b, temperature, calibrated, report.DeepClone().AsObject())
         }
 
         // Logits x·W' + b.

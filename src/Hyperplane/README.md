@@ -129,7 +129,14 @@ With a service `home`, calibrations use same-directory temporary files and atomi
 calibration files and individual family manifests/weights are ignored on startup, with diagnostics on
 stderr and the original manifest/file renamed to a unique `*.invalid` path when possible (otherwise
 preserved in place). Transient family I/O/permission failures instead leave the manifest unchanged and skip
-that family for this startup, allowing a later startup to retry it. Healthy families still load.
+that family for this startup, allowing a later startup to retry it. Incompatible reader profiles, revisions
+or dimensions, unavailable registered profiles/custom loaders, and missing or incompatible legacy residual
+fallback heads likewise preserve the manifest for a later compatible startup. Stored residual heads remain
+self-contained. Custom loaders should throw `FamilyCompatibilityException` for configuration mismatches
+and `InvalidDataException` for confirmed corruption; a generic `ContractError` alone does not trigger quarantine.
+Healthy families still load.
+Previously quarantined manifests are not automatically reinstated; validate them before restoring their
+original `.json` names.
 Family deletion removes disk state before the registry.
 Weight staging, question rebinding and calibration serialization occur outside the registry lock; only the
 atomic file switch and corresponding registry publication hold it. Concurrent question registration causes

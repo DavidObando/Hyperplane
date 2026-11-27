@@ -101,7 +101,7 @@ public class FamilyStore {
             } catch (e OperationCanceledException) {
                 rethrow
             } catch (e Exception) {
-                let invalid = e is InvalidDataException || e is JsonException || e is ContractError
+                let invalid = e is InvalidDataException || e is JsonException
                 if invalid {
                     try {
                         File.Move(path, path + "." + Guid.NewGuid().ToString("N") + ".invalid")
@@ -109,6 +109,8 @@ public class FamilyStore {
                 }
                 let reason = if invalid {
                     "invalid"
+                } else if e is FamilyCompatibilityException {
+                    "incompatible"
                 } else {
                     "unavailable"
                 }

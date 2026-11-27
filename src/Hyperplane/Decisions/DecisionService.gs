@@ -100,7 +100,9 @@ public class DecisionService {
                 let family = loader(manifest, basePath)
                 if family.Tag.Profile != Profile.Id || family.Tag.Revision != Profile.Revision ||
                     family.Tag.Dimensions != Dimensions {
-                    throw InvalidDataException("Registered family profile mismatch; re-embed and re-register")
+                    throw FamilyCompatibilityException(
+                        "Registered family profile, revision or dimensions differ; restore compatible configuration"
+                    )
                 }
                 return family
             })

@@ -1317,7 +1317,8 @@ public class ResidualChoiceFamily : IChoiceFamily {
             }
             let scorer = ResidualChoiceScorer.FromTensors(tensors)
             var universal = head
-            if tensors.ContainsKey("universal.none.0.weight") {
+            let embedded = tensors.ContainsKey("universal.none.0.weight")
+            if embedded {
                 let u = Dictionary[string, SafeTensor]()
                 for kv in tensors {
                     if kv.Key.StartsWith("universal.", StringComparison.Ordinal) {
@@ -1329,14 +1330,24 @@ public class ResidualChoiceFamily : IChoiceFamily {
                 universal = CosineAbstentionHead.FromTensors(u)
             }
             guard let uh = universal else {
-                throw InvalidDataException("Residual family has no universal head")
+                throw FamilyCompatibilityException("Legacy residual family requires a compatible universal head")
+            }
+            if uh.Dimensions != scorer.Dimensions {
+                if embedded {
+                    throw InvalidDataException("Stored residual family and universal head dimensions disagree")
+                }
+                throw FamilyCompatibilityException("Configured universal head dimensions differ from the residual family")
+            }
+            let tag = FamilyFormats.StoredTag(manifest["tag"])
+            if tag.Dimensions != scorer.Dimensions {
+                throw InvalidDataException("Residual family tag and scorer dimensions disagree")
             }
             let labelArr = Js.Arr(manifest["labels"])!!
             let labels = [labelArr.Count]string
             for i in 0 ... labels.Length {
                 labels[i] = Js.Str(labelArr[i])!!
             }
-            return ResidualChoiceFamily(Js.Str(manifest["name"])!!, VectorTag.Parse(manifest["tag"]), scorer, uh,
+            return ResidualChoiceFamily(Js.Str(manifest["name"])!!, tag, scorer, uh,
                 Js.Vector(manifest["question"])!!, labels, Js.Matrix(manifest["options"])!!, Js.Num(manifest["temperature"])!!,
                 Js.Bool(manifest["calibrated"]) ?? false, Js.Bool(manifest["k2_fallback"]) ?? false,
                 Js.Obj(manifest["report"])?.DeepClone().AsObject() ?? JsonObject())

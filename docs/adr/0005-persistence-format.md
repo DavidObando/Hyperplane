@@ -28,8 +28,15 @@ and never leave half-written state after a crash.
 - Startup quarantines invalid calibrations and individual bad manifests/weight generations by renaming the
   JSON file to a unique `*.invalid` name and logging the failure; healthy families still load. If quarantine
   is not permitted, the bad file is preserved in place and skipped.
-  Family quarantine requires confirmed JSON/data/contract validation failure. Unavailable, locked, missing
-  or permission-denied weight/manifest files are skipped without renaming, so a later startup can retry.
+  Family quarantine requires explicit JSON/data corruption (`JsonException` / `InvalidDataException`).
+  Runtime reader/profile/revision/dimension incompatibilities, unavailable registered profiles or custom
+  loaders, and missing/incompatible legacy residual fallback heads preserve the manifest unchanged and skip
+  that family for this startup. Restoring compatible configuration retries the same manifest and generation.
+  Self-contained residual families use their persisted head rather than the configured fallback head.
+  Builtin loaders translate intrinsic stored-contract failures into invalid data; an arbitrary `ContractError`
+  from a custom loader alone is not proof of corruption. Custom loaders can use `FamilyCompatibilityException`
+  for configuration-dependent failures and `InvalidDataException` for confirmed corruption.
+  Unavailable, locked, missing or permission-denied files are likewise skipped without renaming.
 - File outcome stores validate and flush vector bytes and newline-terminated case records durably before
   publishing an append in memory. Recovery keeps the shorter complete prefix, drops torn JSON/vector tails
   (including vectors without any cases file), and repairs inconsistent files before accepting more appends.
