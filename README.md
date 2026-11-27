@@ -87,7 +87,7 @@ let answer = service.Decide(request)["answers"]!!["team"]!!
 This snippet is compiled and checked by `test/Hyperplane.Tests/ReadmeExampleTests.gs`.
 
 See [`src/Hyperplane/README.md`](src/Hyperplane/README.md) for complete examples covering decisions,
-outcome stores and family training.
+outcome stores, family training and [ranking candidates as rows](src/Hyperplane/README.md#ranking-new-candidates-as-rows).
 
 ## How it works
 
