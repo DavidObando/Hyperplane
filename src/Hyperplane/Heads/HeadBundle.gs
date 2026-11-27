@@ -19,8 +19,18 @@ public class HeadBundle {
     public let BaselineNoneLogit float64
     // True for the no-weights fallback (centered cosine plus a constant none logit).
     public let IsHeuristic bool
+    private var verifiedHead CosineAbstentionHead? = nil
+    private var verifiedConfigSha256 string? = nil
+    private var verifiedWeightsSha256 string? = nil
 
-    public init(directory string?, head CosineAbstentionHead, choiceTemperature float64, baselineTemperature float64, baselineNoneLogit float64, isHeuristic bool) {
+    public init(
+        directory string?,
+        head CosineAbstentionHead,
+        choiceTemperature float64,
+        baselineTemperature float64,
+        baselineNoneLogit float64,
+        isHeuristic bool
+    ) {
         Directory = directory
         Head = head
         ChoiceTemperature = choiceTemperature
@@ -28,6 +38,40 @@ public class HeadBundle {
         BaselineNoneLogit = baselineNoneLogit
         IsHeuristic = isHeuristic
     }
+
+    // Only the exact loaded head snapshot can inherit verified file provenance.
+    internal func MatchesVerified(head CosineAbstentionHead) bool {
+        guard let original = verifiedHead else {
+            return false
+        }
+        if head.Dimensions != original.Dimensions || head.Hidden != original.Hidden || BitConverter.DoubleToInt64Bits(
+            head.Temperature
+        ) != BitConverter.DoubleToInt64Bits(original.Temperature) || BitConverter.DoubleToInt64Bits(
+            head.NoneIntercept
+        ) != BitConverter.DoubleToInt64Bits(original.NoneIntercept) || BitConverter.SingleToInt32Bits(
+            head.B2
+        ) != BitConverter.SingleToInt32Bits(original.B2) {
+            return false
+        }
+        return EqualWeights(head.W1, original.W1) &&
+            EqualWeights(head.B1, original.B1) &&
+            EqualWeights(head.W2, original.W2)
+    }
+
+    private func EqualWeights(a[]float32, b[]float32) bool {
+        if a.Length != b.Length {
+            return false
+        }
+        for i in 0 ... a.Length {
+            if BitConverter.SingleToInt32Bits(a[i]) != BitConverter.SingleToInt32Bits(b[i]) {
+                return false
+            }
+        }
+        return true
+    }
+
+    internal prop VerifiedConfigSha256 string? -> verifiedConfigSha256
+    internal prop VerifiedWeightsSha256 string? -> verifiedWeightsSha256
 
     shared {
         public const BaselineTemperatureDefault float64 = 0.06702037537345655
@@ -37,55 +81,88 @@ public class HeadBundle {
         // The no-weights fallback using venn-1's published baseline constants. Answers are not calibrated.
         public func Heuristic(dimensions int32 = 768) HeadBundle {
             let head = CosineAbstentionHead(BaselineTemperatureDefault, BaselineNoneLogitDefault, dimensions, 1)
-            return HeadBundle(nil, head, ChoiceTemperatureDefault, BaselineTemperatureDefault, BaselineNoneLogitDefault, true)
+            return HeadBundle(
+                nil,
+                head,
+                ChoiceTemperatureDefault,
+                BaselineTemperatureDefault,
+                BaselineNoneLogitDefault,
+                true
+            )
         }
 
         // Checks every file named in `manifest.json` against its SHA-256. Throws when a file is missing,
         // outside the directory, or differs.
         public func Verify(directory string) {
+            ReadVerified(directory)
+        }
+
+        private func ReadVerified(directory string) Dictionary[string, []byte] {
             let manifestPath = Path.Combine(directory, "manifest.json")
             if !File.Exists(manifestPath) {
-                throw FileNotFoundException("No head found at $directory. Download it with `hyperplane-server --download-head` or HeadDownloader.")
+                throw FileNotFoundException(
+                    "No head found at $directory. Download it with `hyperplane-server --download-head` or HeadDownloader."
+                )
             }
-            guard let manifest = Js.Obj(JsonNode.Parse(File.ReadAllText(manifestPath))),
-                let digests = Js.Obj(Js.Get(manifest, "sha256")) else {
+            guard let manifest = Js.Obj(JsonNode.Parse(File.ReadAllText(manifestPath))), let digests = Js.Obj(
+                Js.Get(manifest, "sha256")
+            ) else {
                 throw InvalidDataException("Invalid head manifest")
             }
-            let root = Path.GetFullPath(directory)
+            let root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory))
+            let artifacts = Dictionary[string, []byte]()
             for kv in digests {
                 let candidate = Path.GetFullPath(Path.Combine(directory, kv.Key))
-                if Path.GetDirectoryName(candidate) != root.TrimEnd(Path.DirectorySeparatorChar) || !File.Exists(candidate) {
+                if Path.GetDirectoryName(candidate) != root || !File.Exists(candidate) {
                     throw InvalidDataException("Invalid head artifact: ${kv.Key}")
                 }
-                if Hashing.Sha256File(candidate) != (Js.Str(kv.Value) ?? "") {
+                let bytes = File.ReadAllBytes(candidate)
+                if Hashing.Sha256Hex(bytes) != (Js.Str(kv.Value) ?? "") {
                     throw InvalidDataException("Invalid head artifact: ${kv.Key}")
                 }
+                artifacts[kv.Key] = bytes
             }
+            return artifacts
         }
 
         // Loads a verified venn-1 head directory. The config must pin the venn-1 reader.
         public func Load(directory string) HeadBundle {
-            Verify(directory)
-            guard let config = Js.Obj(JsonNode.Parse(File.ReadAllText(Path.Combine(directory, "config.json")))) else {
+            let root = Path.GetFullPath(directory)
+            let artifacts = ReadVerified(root)
+            if !artifacts.ContainsKey("config.json") || !artifacts.ContainsKey("universal.safetensors") {
+                throw InvalidDataException("Head manifest must verify config.json and universal.safetensors")
+            }
+            let configBytes = artifacts["config.json"]
+            let weightsBytes = artifacts["universal.safetensors"]
+            using let configReader = StreamReader(MemoryStream(configBytes))
+            guard let config = Js.Obj(JsonNode.Parse(configReader.ReadToEnd())) else {
                 throw InvalidDataException("Invalid head config")
             }
             let reader = Js.Obj(Js.Get(config, "reader"))
-            if reader == nil || Js.Str(Js.Get(reader!!, "id")) != Venn1.ReaderId || Js.Str(Js.Get(reader!!, "revision")) != Venn1.ReaderRevision
-                || Js.Int(Js.Get(reader!!, "dimensions")) != Venn1.Dimensions {
+            if reader == nil || Js.Str(Js.Get(reader!!, "id")) != Venn1.ReaderId || Js.Str(
+                Js.Get(reader!!, "revision")
+            ) != Venn1.ReaderRevision
+            || Js.Int(Js.Get(reader!!, "dimensions")) != Venn1.Dimensions {
                 throw InvalidDataException("Venn heads require the pinned 768-dimensional reader")
             }
-            guard let baseline = Js.Obj(Js.Get(config, "baseline")),
-                let temperature = Js.Num(Js.Get(baseline, "temperature")),
-                let noneLogit = Js.Num(Js.Get(baseline, "none_logit")),
-                let choice = Js.Num(Js.Get(config, "choice_temperature")) else {
+            guard let baseline = Js.Obj(Js.Get(config, "baseline")), let temperature = Js.Num(
+                Js.Get(baseline, "temperature")
+            ),
+            let noneLogit = Js.Num(Js.Get(baseline, "none_logit")), let choice = Js.Num(
+                Js.Get(config, "choice_temperature")
+            ) else {
                 throw InvalidDataException("Head config is missing baseline or choice_temperature")
             }
-            let tensors = SafeTensors.Read(Path.Combine(directory, "universal.safetensors"))
+            let tensors = SafeTensors.Parse(weightsBytes)
             let head = CosineAbstentionHead.FromTensors(tensors)
             if head.Dimensions != Venn1.Dimensions {
                 throw InvalidDataException("Head dimension does not match the venn-1 reader")
             }
-            return HeadBundle(directory, head, choice, temperature, noneLogit, false)
+            let bundle = HeadBundle(root, head, choice, temperature, noneLogit, false)
+            bundle.verifiedHead = head.Clone()
+            bundle.verifiedConfigSha256 = Hashing.Sha256Hex(configBytes)
+            bundle.verifiedWeightsSha256 = Hashing.Sha256Hex(weightsBytes)
+            return bundle
         }
 
         // Loads from `directory`, else `HYPERPLANE_HEAD_DIR`, else returns the heuristic head when allowed.

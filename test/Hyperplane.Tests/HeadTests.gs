@@ -119,10 +119,75 @@ public class HeadTests {
     public func HeuristicHeadHasConstantNoneLogit() {
         let bundle = HeadBundle.Heuristic(4)
         Assert.True(bundle.IsHeuristic)
+        let service = DecisionService(bundle, DeterministicEmbedder(4))
+        Assert.Null(service.HeadDirectory)
+        Assert.Null(service.HeadConfigSha256)
+        Assert.Null(service.HeadWeightsSha256)
         let prepared = bundle.Head.Prepare([]float32{1, 0, 0, 0}, []([]float32){[]float32{1, 0, 0, 0}, []float32{0, 1, 0, 0}})
         let logits = prepared.Logits([]float32{1, 0, 0, 0})
         Assert.Equal(HeadBundle.BaselineNoneLogitDefault / HeadBundle.BaselineTemperatureDefault, logits[2], 9)
         Assert.True(logits[0] > logits[1])
+    }
+
+    @Fact
+    public func LoadedHeadProvenanceTracksVerifiedInferenceSnapshot() {
+        let dir = Path.Combine(Directory.GetCurrentDirectory(), "head-provenance-" + Guid.NewGuid().ToString("N"))
+        Directory.CreateDirectory(dir)
+        let previous = Environment.GetEnvironmentVariable("HYPERPLANE_HEAD_DIR")
+        try {
+            let config = "{\"reader\":{\"id\":\"${Venn1.ReaderId}\",\"revision\":\"${Venn1.ReaderRevision}\",\"dimensions\":768},\"baseline\":{\"temperature\":0.5,\"none_logit\":0.1},\"choice_temperature\":1.2}"
+            File.WriteAllText(Path.Combine(dir, "config.json"), config)
+            let head = CosineAbstentionHead(0.5, 0.1, 768, 2)
+            head.W2[0] = 0.5F
+            SafeTensors.Write(Path.Combine(dir, "universal.safetensors"), head.ToTensors())
+            let configHash = Hashing.Sha256File(Path.Combine(dir, "config.json"))
+            let weightHash = Hashing.Sha256File(Path.Combine(dir, "universal.safetensors"))
+            File.WriteAllText(
+                Path.Combine(dir, "manifest.json"),
+                "{\"sha256\":{\"config.json\":\"$configHash\",\"universal.safetensors\":\"$weightHash\"}}"
+            )
+            let relative = Path.GetRelativePath(Directory.GetCurrentDirectory(), dir)
+            let bundle = HeadBundle.Load(relative)
+            let service = DecisionService(bundle)
+            Assert.Equal(Path.GetFullPath(dir), service.HeadDirectory)
+            Assert.Equal(configHash, service.HeadConfigSha256)
+            Assert.Equal(weightHash, service.HeadWeightsSha256)
+            Environment.SetEnvironmentVariable("HYPERPLANE_HEAD_DIR", dir)
+            let resolved = DecisionService(HeadBundle.Resolve())
+            Assert.Equal(service.HeadDirectory, resolved.HeadDirectory)
+            Assert.Equal(weightHash, resolved.HeadWeightsSha256)
+            Assert.Equal(weightHash, DecisionService(HeadBundle.Resolve(relative, false)).HeadWeightsSha256)
+            let home = Path.Combine(dir, "home")
+            Assert.Equal(weightHash, DecisionService(HeadBundle.Load(dir), nil, home).HeadWeightsSha256)
+            Assert.Equal(weightHash, DecisionService(HeadBundle.Load(dir), nil, home).HeadWeightsSha256)
+            Environment.SetEnvironmentVariable("HYPERPLANE_HEAD_DIR", "")
+            Assert.Null(DecisionService(HeadBundle.Resolve()).HeadWeightsSha256)
+            Assert.Throws[FileNotFoundException](() -> HeadBundle.Resolve(nil, false))
+            let copy = HeadBundle(
+                bundle.Directory,
+                bundle.Head.Clone(),
+                bundle.ChoiceTemperature,
+                bundle.BaselineTemperature,
+                bundle.BaselineNoneLogit,
+                false
+            )
+            Assert.Null(DecisionService(copy).HeadDirectory)
+            bundle.Head.W2[0] = 0.75F
+            let changed = DecisionService(bundle)
+            Assert.Null(changed.HeadDirectory)
+            Assert.Null(changed.HeadConfigSha256)
+            Assert.Null(changed.HeadWeightsSha256)
+            Assert.Equal(weightHash, service.HeadWeightsSha256)
+            File.WriteAllText(Path.Combine(dir, "config.json"), "{}")
+            Assert.Equal(configHash, service.HeadConfigSha256)
+            Assert.Throws[InvalidDataException](() -> HeadBundle.Load(dir))
+            File.WriteAllText(Path.Combine(dir, "config.json"), config)
+            File.WriteAllText(Path.Combine(dir, "manifest.json"), "{\"sha256\":{\"config.json\":\"$configHash\"}}")
+            Assert.Throws[InvalidDataException](() -> HeadBundle.Load(dir))
+        } finally {
+            Environment.SetEnvironmentVariable("HYPERPLANE_HEAD_DIR", previous)
+            Directory.Delete(dir, true)
+        }
     }
 
     @Fact
@@ -143,6 +208,10 @@ public class HeadTests {
         Assert.Equal(768, bundle.Head.Dimensions)
         Assert.Equal(512, bundle.Head.Hidden)
         Assert.False(bundle.IsHeuristic)
+        let service = DecisionService(bundle)
+        Assert.Equal(Path.GetFullPath(dir!!), service.HeadDirectory)
+        Assert.Equal(Venn1.HeadConfigSha256, service.HeadConfigSha256)
+        Assert.Equal(Venn1.HeadSha256, service.HeadWeightsSha256)
         Assert.Equal(HeadBundle.ChoiceTemperatureDefault, bundle.ChoiceTemperature, 12)
         let f = Fixture.Load("venn1_head.json")
         let prepared = bundle.Head.Prepare(Fixture.Vec(f["question"]), Fixture.Mat(f["options"]))

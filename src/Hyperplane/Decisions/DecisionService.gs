@@ -107,6 +107,10 @@ public class DecisionService {
     public let Profile EmbedderProfile
     public let Dimensions int32
     public let Bundle HeadBundle
+    // Provenance of the generic inference snapshot, not of fitted family scorers.
+    public let HeadDirectory string?
+    public let HeadConfigSha256 string?
+    public let HeadWeightsSha256 string?
     public let Embedder IEmbedder?
     public let Outcomes OutcomeService
     // Reconstructed from verified persisted manifests on startup; event IDs are independent of family IDs.
@@ -158,6 +162,15 @@ public class DecisionService {
         }
         Bundle = bundle
         inferenceHead = bundle.Head.Clone()
+        if bundle.MatchesVerified(inferenceHead) {
+            HeadDirectory = bundle.Directory
+            HeadConfigSha256 = bundle.VerifiedConfigSha256
+            HeadWeightsSha256 = bundle.VerifiedWeightsSha256
+        } else {
+            HeadDirectory = nil
+            HeadConfigSha256 = nil
+            HeadWeightsSha256 = nil
+        }
         genericConfiguration = CalculateGenericConfiguration(inferenceHead)
         genericBinding = "generic:" + genericConfiguration
         Outcomes = outcomes ?? OutcomeService()

@@ -46,6 +46,9 @@ none logit (a zero MLP). Its answers are uncalibrated unless a matching scoped c
 
 The published head is loaded from `universal.safetensors` + `config.json`, verified against `manifest.json`
 SHA-256 values, and pinned to the reader revision ([ADR-0002](adr/0002-venn1-head-parity-download-and-integrity.md)).
+Prefer explicit `HeadBundle.Load(directory)`; `DecisionService` exposes the loaded generic snapshot's
+directory and config/weights SHA-256 values, not a trusted artifact pin or per-answer family provenance.
+See the [library guide](../src/Hyperplane/README.md#getting-a-head) for null and persistence semantics.
 
 `TemperatureCalibration.Fit` fits `τ` by L-BFGS on `log τ` (clamped to [−5, 5]) to minimize the cross-entropy
 of held-out logits. Calibrations use a version 2 envelope (`{"version":2,"records":{...},"scoped":{...}}`)
