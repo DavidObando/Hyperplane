@@ -76,7 +76,30 @@ def list_packages(nupkgs: Path) -> tuple[dict[str, list[str]], dict[str, list[st
     return primary, symbols, unknown
 
 
-def check_package_metadata(nupkg: Path, package_id: str, version: str) -> list[str]:
+def check_repository(nupkg: Path, repository: ET.Element | None, expected_commit: str | None) -> list[str]:
+    if repository is None:
+        return [f"{nupkg.name}: the .nuspec has no <repository>"]
+    errors = []
+    if expected_commit is not None:
+        for field, expected in (("type", "git"), ("url", "https://github.com/DavidObando/Hyperplane"), ("commit", expected_commit)):
+            if repository.get(field) != expected:
+                errors.append(f"{nupkg.name}: repository {field} is {repository.get(field)!r}, expected {expected!r}")
+    return errors
+
+
+def check_symbol_repository(nupkg: Path, expected_commit: str) -> list[str]:
+    try:
+        with zipfile.ZipFile(nupkg) as archive:
+            nuspecs = [name for name in archive.namelist() if "/" not in name and name.endswith(".nuspec")]
+            if len(nuspecs) != 1:
+                return [f"{nupkg.name}: expected one .nuspec at the package root"]
+            root = ET.fromstring(archive.read(nuspecs[0]))
+            return check_repository(nupkg, root.find("{*}metadata/{*}repository"), expected_commit)
+    except (OSError, zipfile.BadZipFile, ET.ParseError, RuntimeError, LookupError, ValueError) as error:
+        return [f"{nupkg.name}: cannot read the .nuspec: {error}"]
+
+
+def check_package_metadata(nupkg: Path, package_id: str, version: str, expected_commit: str | None = None) -> list[str]:
     """Check the filename identity and required publication metadata (MIT license, projectUrl, repository, readme, LICENSE)."""
     try:
         with zipfile.ZipFile(nupkg) as archive:
@@ -119,8 +142,7 @@ def check_package_metadata(nupkg: Path, package_id: str, version: str) -> list[s
         elif field == "readme" and text.replace("\\", "/") not in entries:
             errors.append(f"{nupkg.name}: <{field}> names {text}, which is not in the package")
 
-    if "repository" not in values:
-        errors.append(f"{nupkg.name}: the .nuspec has no <repository>")
+    errors += check_repository(nupkg, values.get("repository"), expected_commit)
     if "LICENSE" not in entries:
         errors.append(f"{nupkg.name}: missing LICENSE file at the package root")
 
@@ -142,7 +164,7 @@ def check_package_metadata(nupkg: Path, package_id: str, version: str) -> list[s
     return errors
 
 
-def check_nuget_packages(nupkgs: Path, required: tuple[str, ...]) -> tuple[list[str], str | None]:
+def check_nuget_packages(nupkgs: Path, required: tuple[str, ...], expected_commit: str | None = None) -> tuple[list[str], str | None]:
     errors: list[str] = []
     if not nupkgs.is_dir():
         return [f"{nupkgs} is not a folder"], None
@@ -163,7 +185,11 @@ def check_nuget_packages(nupkgs: Path, required: tuple[str, ...]) -> tuple[list[
         ]
     for name in sorted(want_primary & set(primary)):
         for found_version in primary[name]:
-            errors += check_package_metadata(nupkgs / f"{name}.{found_version}.nupkg", name, found_version)
+            errors += check_package_metadata(nupkgs / f"{name}.{found_version}.nupkg", name, found_version, expected_commit)
+    if expected_commit is not None:
+        for name in sorted(want_symbols & set(symbols)):
+            for found_version in symbols[name]:
+                errors += check_symbol_repository(nupkgs / f"{name}.{found_version}.snupkg", expected_commit)
     versions = {v for found in (primary, symbols) for vs in found.values() for v in vs}
     if len(versions) != 1:
         errors.append(f"the packages carry {len(versions)} versions, expected one: {sorted(versions)}")
@@ -194,7 +220,13 @@ def cmd_verify(args: argparse.Namespace) -> int:
     if args.package and not args.nuget_only:
         print("--package is only allowed with --nuget-only; a release needs every package", file=sys.stderr)
         return 2
-    errors, version = check_nuget_packages(args.nupkgs, required)
+    if not args.nuget_only and args.expected_commit is None:
+        print("release verification needs --expected-commit", file=sys.stderr)
+        return 2
+    if args.expected_commit is not None and not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", args.expected_commit):
+        print("--expected-commit must be a full lowercase Git SHA-1 or SHA-256", file=sys.stderr)
+        return 2
+    errors, version = check_nuget_packages(args.nupkgs, required, args.expected_commit)
     kind = None
     if not args.nuget_only:
         if not args.tag:
@@ -347,6 +379,7 @@ def main(argv: list[str] | None = None) -> int:
     verify = sub.add_parser("verify", help="check packages and tag before the first push")
     verify.add_argument("--nupkgs", type=Path, required=True)
     verify.add_argument("--tag", help="the tag name, for example v0.1.2")
+    verify.add_argument("--expected-commit", help="full source commit to require in every package")
     verify.add_argument("--nuget-only", action="store_true")
     verify.add_argument(
         "--package",

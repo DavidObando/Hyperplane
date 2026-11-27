@@ -1,0 +1,5 @@
+<Project>
+  <!-- The NBGV auxiliary import runs in its cached inner project; this import
+       applies provenance to the properties returned to each actual project. -->
+  <Import Project="$(MSBuildThisFileDirectory)build/nbgv-sha256.targets" />
+</Project>
