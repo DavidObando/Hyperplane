@@ -1503,6 +1503,246 @@ public class FamilyServiceTests {
     }
 
     @Fact
+    public func ChoiceDuplicatesAndWeightsProduceTheSameFitAndPersistedIdentity() {
+        let home = Path.Combine(Directory.GetCurrentDirectory(), "weights-" + Guid.NewGuid().ToString("N"))
+        Directory.CreateDirectory(home)
+        try {
+            let service = Service(home)
+            for form in[]string{"linear", "residual"} {
+                for classWeight in[]string{"null", "\"balanced\"", "{\"red\":2}"} {
+                    let weighted = ChoiceBody(form)
+                    weighted["cv"] = Js.Parse("{\"folds\":2,\"max_epochs\":1}")
+                    if classWeight != "null" {
+                        weighted["class_weight"] = Js.Parse(classWeight)
+                    }
+                    let examples = weighted["examples"]!!.AsArray()
+                    examples[0]!!["weight"] = 2.0
+                    let duplicated = Js.Clone(weighted)!!.AsObject()
+                    let copies = duplicated["examples"]!!.AsArray()
+                    copies[0]!!.AsObject().Remove("weight")
+                    Js.Add(copies, Js.Clone(copies[0]))
+                    let first = service.RegisterFamily("weighted", weighted)
+                    let second = service.RegisterFamily("duplicated", duplicated)
+                    Assert.Equal(Js.Str(first["training_sha256"]), Js.Str(second["training_sha256"]))
+                    Assert.Equal(Js.Str(first["identity"]), Js.Str(second["identity"]))
+                    Assert.Equal(
+                        CanonicalJson.Serialize(first["split_hashes"]),
+                        CanonicalJson.Serialize(second["split_hashes"])
+                    )
+                    let reloaded = Service(home)
+                    Assert.Equal(Js.Str(first["identity"]), reloaded.Family("weighted")!!.Identity)
+                    Assert.Equal(Js.Str(second["identity"]), reloaded.Family("duplicated")!!.Identity)
+                }
+            }
+        } finally {
+            Directory.Delete(home, true)
+        }
+    }
+
+    @Fact
+    public func ChoiceWeightsChangeIdentityAndInvalidFieldsAreRejected() {
+        let service = Service()
+        let original = ChoiceBody("linear")
+        let baseReport = service.RegisterFamily("original", original)
+        let weighted = Js.Clone(original)!!.AsObject()
+        weighted["examples"]!![0]!!["weight"] = 3.0
+        let report = service.RegisterFamily("weighted", weighted)
+        Assert.NotEqual(Js.Str(baseReport["training_sha256"]), Js.Str(report["training_sha256"]))
+        Assert.NotEqual(Js.Str(baseReport["identity"]), Js.Str(report["identity"]))
+        let first = (service.Family("original") as LinearChoiceFamily)!!
+        let second = (service.Family("weighted") as LinearChoiceFamily)!!
+        Assert.NotEqual(first.W[0], second.W[0])
+        let residual = ChoiceBody("residual")
+        residual["cv"] = Js.Parse("{\"folds\":2,\"max_epochs\":1}")
+        let plainResidual = service.RegisterFamily("residual-original", residual)
+        residual["examples"]!![0]!!["weight"] = 3.5
+        let weightedResidual = service.RegisterFamily("residual-weighted", residual)
+        Assert.NotEqual(Js.Str(plainResidual["training_sha256"]), Js.Str(weightedResidual["training_sha256"]))
+        let plainScorer = (service.Family("residual-original") as ResidualChoiceFamily)!!.Scorer
+        let weightedScorer = (service.Family("residual-weighted") as ResidualChoiceFamily)!!.Scorer
+        Assert.NotEqual(plainScorer.Parameters[0], weightedScorer.Parameters[0])
+        for value in[]string{"0", "-1", "null", "true", "\"2\"", "1e400", "100000001"} {
+            let invalid = Js.Clone(original)!!.AsObject()
+            invalid["examples"]!![0]!!["weight"] = Js.Parse(value)
+            Assert.Equal(
+                "family_examples",
+                Assert.Throws[ContractError](() -> service.RegisterFamily("invalid", invalid)).Code
+            )
+        }
+        let excessiveClassWeight = Js.Clone(original)!!.AsObject()
+        excessiveClassWeight["class_weight"] = Js.Parse("{\"red\":100000000}")
+        Assert.Equal(
+            "family_examples",
+            Assert.Throws[ContractError](() -> service.RegisterFamily("too-heavy", excessiveClassWeight)).Code
+        )
+        let tooFew = Js.Clone(original)!!.AsObject()
+        let repeated = tooFew["examples"]!!.AsArray()
+        for i in 3 ... repeated.Count {
+            repeated[i]!!["state"] = Js.Clone(repeated[i % 3]!!["state"])
+        }
+        Assert.Equal(
+            "family_examples",
+            Assert.Throws[ContractError](() -> service.RegisterFamily("too-few", tooFew)).Code
+        )
+        let typo = Js.Clone(original)!!.AsObject()
+        typo["examples"]!![0]!!["wieght"] = 2
+        Assert.Equal("family_examples", Assert.Throws[ContractError](() -> service.RegisterFamily("typo", typo)).Code)
+        let regression = JsonObject()
+        regression["objective"] = "regress"
+        regression["target"] = "value"
+        let rows = JsonArray()
+        for i in 0 ... 10 {
+            let row = JsonObject()
+            row["state"] = Js.FromVector(Option(0))
+            row["value"] = i
+            row["weight"] = 2
+            Js.Add(rows, row)
+        }
+        regression["examples"] = rows
+        Assert.Equal(
+            "family_examples",
+            Assert.Throws[ContractError](() -> service.RegisterFamily("regression", regression)).Code
+        )
+    }
+
+    @Fact
+    public func BalancedClassWeightsUseExampleMass() {
+        let service = Service()
+        for form in[]string{"linear", "residual"} {
+            let balanced = ChoiceBody(form)
+            balanced["cv"] = Js.Parse("{\"folds\":2,\"max_epochs\":1}")
+            balanced["examples"]!![0]!!["weight"] = 2.0
+            balanced["class_weight"] = "balanced"
+            let explicitWeights = Js.Clone(balanced)!!.AsObject()
+            let classWeights = JsonObject()
+            classWeights["red"] = 61.0 / 63.0
+            classWeights["green"] = 61.0 / 60.0
+            classWeights["blue"] = 61.0 / 60.0
+            explicitWeights["class_weight"] = classWeights
+            let a = service.RegisterFamily("balanced", balanced)
+            let b = service.RegisterFamily("explicit", explicitWeights)
+            Assert.Equal(Js.Str(a["training_sha256"]), Js.Str(b["training_sha256"]))
+            Assert.Equal(Js.Str(a["identity"]), Js.Str(b["identity"]))
+        }
+    }
+
+    @Fact
+    public func MixedLabelDuplicatesStayTogetherAndCannotCrossExplicitSplits() {
+        let service = Service()
+        for form in[]string{"linear", "residual"} {
+            let body = ChoiceBody(form)
+            body["cv"] = Js.Parse("{\"folds\":2,\"max_epochs\":1}")
+            let rows = body["examples"]!!.AsArray()
+            rows[1]!!["state"] = Js.Clone(rows[0]!!["state"])
+            let report = service.RegisterFamily("mixed-" + form, body)
+            Assert.NotNull(report["identity"])
+            Assert.Contains("grouped by normalized state", Js.Str(report["settings"]!!["chosen_by"])!!)
+            let split = JsonObject()
+            let train = JsonArray()
+            for i in 0 ... rows.Count {
+                if i != 1 {
+                    Js.Add(train, JsonValue.Create(i))
+                }
+            }
+
+            split["train"] = train
+            split["report"] = Js.Parse("[1]")
+            body["split"] = split
+            Assert.Equal("family_split", Assert.Throws[ContractError](() -> service.RegisterFamily("leak", body)).Code)
+            split["report"] = Js.Parse("[]")
+            Assert.Equal(
+                "family_split",
+                Assert.Throws[ContractError](() -> service.RegisterFamily("excluded", body)).Code
+            )
+            let scaled = rows[0]!!["state"]!!.AsArray()
+            let doubleState = JsonArray()
+            for value in scaled {
+                Js.Add(doubleState, JsonValue.Create(Js.Num(value)!!* 2.0))
+            }
+            rows[1]!!["state"] = doubleState
+            split["report"] = Js.Parse("[1]")
+            Assert.Equal(
+                "family_split",
+                Assert.Throws[ContractError](() -> service.RegisterFamily("scaled", body)).Code
+            )
+        }
+    }
+
+    @Fact
+    public func ExplicitSplitMergesCopiesAndGroupsConnectRepeatedStates() {
+        let service = Service()
+        let weighted = ChoiceBody("linear")
+        let rows = weighted["examples"]!!.AsArray()
+        rows[0]!!["weight"] = 2
+        let split = JsonObject()
+        let train = JsonArray()
+        for i in 0 ... rows.Count {
+            Js.Add(train, JsonValue.Create(i))
+        }
+        split["train"] = train
+        weighted["split"] = split
+        let duplicates = Js.Clone(weighted)!!.AsObject()
+        let copies = duplicates["examples"]!!.AsArray()
+        copies[0]!!.AsObject().Remove("weight")
+        Js.Add(copies, Js.Clone(copies[0]))
+        Js.Add(duplicates["split"]!!["train"]!!.AsArray(), JsonValue.Create(60))
+        let a = service.RegisterFamily("explicit-a", weighted)
+        let b = service.RegisterFamily("explicit-b", duplicates)
+        Assert.Equal(Js.Str(a["identity"]), Js.Str(b["identity"]))
+        Assert.Equal(Js.Str(a["training_sha256"]), Js.Str(b["training_sha256"]))
+
+        let grouped = ChoiceBody("linear")
+        let items = grouped["examples"]!!.AsArray()
+        for i in 0 ... items.Count {
+            items[i]!!["group_id"] = "group-$i"
+        }
+        items[1]!!["state"] = Js.Clone(items[0]!!["state"])
+        items[2]!!["group_id"] = "group-1"
+        let partitions = JsonObject()
+        let allTrain = JsonArray()
+        for i in 0 ... items.Count {
+            if i != 2 {
+                Js.Add(allTrain, JsonValue.Create(i))
+            }
+        }
+        partitions["train"] = allTrain
+        partitions["report"] = Js.Parse("[2]")
+        grouped["split"] = partitions
+        Assert.Equal(
+            "family_split",
+            Assert.Throws[ContractError](() -> service.RegisterFamily("transitive", grouped)).Code
+        )
+    }
+
+    @Fact
+    public func MixedDuplicateTrainingDigestRemainsStableAcrossLookupChanges() {
+        let service = Service()
+        let actual = List[string]()
+        for form in[]string{"linear", "residual"} {
+            let body = ChoiceBody(form)
+            body["cv"] = Js.Parse("{\"folds\":2,\"max_epochs\":1}")
+            body["class_weight"] = "balanced"
+            let rows = body["examples"]!!.AsArray()
+            for i in 0 ... rows.Count {
+                rows[i]!!["group_id"] = "g$i"
+            }
+            rows[1]!!["state"] = Js.Clone(rows[0]!!["state"])
+            rows[2]!!["group_id"] = "g1"
+            rows[0]!!["weight"] = 2.0
+            Js.Add(rows, Js.Clone(rows[0]))
+            let report = service.RegisterFamily("golden", body)
+            actual.Add(Js.Str(report["training_sha256"])!!)
+        }
+        Assert.Equal(
+            []string{
+                "805c1076f2f4c6ed4744a3132dcc3a0c5da978ded88c68d93c44efc651cb0d60",
+                "805c1076f2f4c6ed4744a3132dcc3a0c5da978ded88c68d93c44efc651cb0d60"
+            },
+            actual.ToArray()
+        )
+    }
+
+    @Fact
     public func RegressionCvTranslatorRejectsInvalidIntegersAndShapes() {
         let service = Service()
         for cv in[]string{
@@ -1960,6 +2200,9 @@ public class FamilyServiceTests {
             let choice = ChoiceBody("linear")
             choice["tag"] = tag.ToJson()
             choice["examples"] = Js.Clone(examples)
+            for row in choice["examples"]!!.AsArray() {
+                row.AsObject().Remove("price")
+            }
             let identity = Js.Str(service.RegisterFamily("linear-features", choice)["identity"])!!
             let otherTag = VectorTag(service.Profile.Id, service.Revision, "features", 8, []string{"count", "flag", "time"})
             choice["tag"] = otherTag.ToJson()
@@ -1972,6 +2215,9 @@ public class FamilyServiceTests {
             regression["objective"] = "regress"
             regression["tag"] = tag.ToJson()
             regression["examples"] = Js.Clone(examples)
+            for row in regression["examples"]!!.AsArray() {
+                row.AsObject().Remove("label")
+            }
             regression["target"] = "price"
             regression["cv"] = Js.Parse("{\"folds\":2,\"repeats\":1}")
             regression["alphas"] = Js.Parse("[1]")

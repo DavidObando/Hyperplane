@@ -1495,11 +1495,15 @@ public class DecisionService {
     }
 
     // Trains and commits a family from a `PUT /families/{name}` body; returns the fitting report.
-    // Choice bodies: `examples` ([{state, label, group_id?}]), `options` ([{label, vector}]), `instructions_vec`,
+    // Choice bodies: `examples` ([{state, label, group_id?, weight?}]), `options` ([{label, vector}]), `instructions_vec`,
     // optional `form` (residual|linear), `seed`, `split`, `cv`, `class_weight`. Regression bodies:
     // `objective: "regress"`, `examples` + `target` or `from_store` (index or outcome-store handle) + `target`,
     // optional `form` (ridge|kernel_ridge), `seed`, `split`, `cv`, `alphas`, `prompt`, `inputs`.
-    public func RegisterFamily(name string, body JsonObject, cancellationToken CancellationToken = default(CancellationToken)) JsonObject {
+    public func RegisterFamily(
+        name string,
+        body JsonObject,
+        cancellationToken CancellationToken = default(CancellationToken)
+    ) JsonObject {
         using let operation = OperationScope.Enter(cancellationToken)
         var fitOptions FitOptions? = nil
         if body.ContainsKey("max_degree_of_parallelism") {
@@ -1522,14 +1526,20 @@ public class DecisionService {
         let objective = Js.Str(Js.Get(body, "objective")) ?? "choice"
         let minimumReportRows = if body.ContainsKey("calibration_minimum_report_rows") {
             Js.Int(body["calibration_minimum_report_rows"]) ?? -1
-        } else { 500 }
+        } else {
+            500
+        }
         let calibrationErrorBar = if body.ContainsKey("calibration_error_bar") {
             Js.Num(body["calibration_error_bar"]) ?? Double.NaN
-        } else { 0.05 }
+        } else {
+            0.05
+        }
         FamilyMath.CheckCalibrationCriteria(minimumReportRows, calibrationErrorBar)
         let featureTag = if body.ContainsKey("tag") {
             FeatureTag(body["tag"]) ?? throw ContractError("vector_tag", "Invalid features tag")
-        } else { nil }
+        } else {
+            nil
+        }
         if objective == "regress" {
             return RegisterRegression(name, body, seed, featureTag, minimumReportRows, calibrationErrorBar)
         }
@@ -1544,10 +1554,10 @@ public class DecisionService {
             throw ContractError("family_form", "Choice families use form residual or linear")
         }
         guard let examples = Js.Arr(body["examples"]) else {
-            throw ContractError("family_examples", "Register 10..100000 distinct labeled examples")
+            throw ContractError("family_examples", "Register 10..100000 labeled examples")
         }
         if examples.Count < 10 || examples.Count > 100000 {
-            throw ContractError("family_examples", "Register 10..100000 distinct labeled examples")
+            throw ContractError("family_examples", "Register 10..100000 labeled examples")
         }
         guard let options = Js.Arr(body["options"]) else {
             throw ContractError("family_options", "Provide 2..256 labeled option vectors")
@@ -1578,6 +1588,8 @@ public class DecisionService {
         let originalTexts = [examples.Count]string
         var trainingInputKind = ""
         let target = [examples.Count]int32
+        let exampleWeights = [examples.Count]float64
+        var totalWeight = 0.0
         var grouped = false
         for e in examples {
             if let o = Js.Obj(e) {
@@ -1598,6 +1610,24 @@ public class DecisionService {
             if !example.ContainsKey("state") || !example.ContainsKey("label") {
                 throw ContractError("family_examples", "Each example needs a state and a label")
             }
+            for kv in example {
+                if kv.Key != "state" && kv.Key != "label" && kv.Key != "group_id" && kv.Key != "weight" {
+                    throw ContractError("family_examples", "Unknown choice example field '${kv.Key}'")
+                }
+            }
+            let weight = if example.ContainsKey("weight") {
+                Js.Num(example["weight"]) ?? Double.NaN
+            } else {
+                1.0
+            }
+            if !Double.IsFinite(weight) || weight <= 0.0 {
+                throw ContractError("family_examples", "Example weight must be a positive finite number")
+            }
+            exampleWeights[i] = weight
+            totalWeight += weight
+            if !Double.IsFinite(totalWeight) || totalWeight > 100000000.0 {
+                throw ContractError("family_examples", "Total example weight must not exceed 100000000")
+            }
             let label = IdText(example["label"])
             if !lookup.ContainsKey(label) {
                 throw ContractError("family_examples", "Example label '$label' is not an option label")
@@ -1607,9 +1637,17 @@ public class DecisionService {
             CheckFeatureTags(featureTag, state.Tag)
             let original = Single(state)
             originalTexts[i] = InputText(example["state"]) ?? ""
-            let rowKind = if InputText(example["state"]) != nil { "text" } else { "vector" }
-            if trainingInputKind.Length == 0 { trainingInputKind = rowKind }
-            if trainingInputKind != rowKind { trainingInputKind = "mixed" }
+            let rowKind = if InputText(example["state"]) != nil {
+                "text"
+            } else {
+                "vector"
+            }
+            if trainingInputKind.Length == 0 {
+                trainingInputKind = rowKind
+            }
+            if trainingInputKind != rowKind {
+                trainingInputKind = "mixed"
+            }
             rows[i] = ToDouble(original)
             if let g = groups {
                 guard let id = Js.Str(Js.Get(example, "group_id")) else {
@@ -1632,52 +1670,105 @@ public class DecisionService {
                         throw ContractError("family_cv", "cv must be {\"folds\": 2..20, \"max_epochs\": 1..100}")
                     }
                 }
-                folds = Js.Int(Js.Get(cv, "folds")) ?? (if cv.ContainsKey("folds") {
-                    -1
-                } else {
-                    5
-                })
-                maxEpochs = Js.Int(Js.Get(cv, "max_epochs")) ?? (if cv.ContainsKey("max_epochs") {
-                    -1
-                } else {
-                    24
-                })
+                folds = Js.Int(Js.Get(cv, "folds")) ??
+                    (
+                    if cv.ContainsKey("folds") {
+                        -1
+                    } else {
+                        5
+                    }
+                )
+                maxEpochs = Js.Int(Js.Get(cv, "max_epochs")) ??
+                    (
+                    if cv.ContainsKey("max_epochs") {
+                        -1
+                    } else {
+                        24
+                    }
+                )
                 if folds < 2 || folds > 20 || maxEpochs < 1 || maxEpochs > 100 {
                     throw ContractError("family_cv", "cv must be {\"folds\": 2..20, \"max_epochs\": 1..100}")
                 }
             }
         }
-        var weights []?float64 = nil
+        let normalized = [rows.Length][]float64
+        for i in 0 ... rows.Length {
+            OperationScope.Check()
+            normalized[i] = Unit64Of(rows[i])
+        }
+        let observations = ChoiceExamples(
+            rows,
+            normalized,
+            target,
+            exampleWeights,
+            originalTexts,
+            groups,
+            split,
+            form == "residual"
+        )
+        let weights = observations.Weights
         var weightReport JsonNode? = nil
         if let cw = Js.Get(body, "class_weight") {
             if Js.Str(cw) == "balanced" {
-                weights = FamilyMath.RowWeights(target, true)
+                let totals = [labels.Length]float64
+                var sum = 0.0
+                for i in 0 ... weights.Length {
+                    totals[observations.Labels[i]] += weights[i]
+                    sum += weights[i]
+                }
+                var classCount = 0
+                for total in totals {
+                    if total > 0.0 {
+                        classCount += 1
+                    }
+                }
+                for i in 0 ... weights.Length {
+                    let classTotal = totals[observations.Labels[i]]
+                    let multiplier = sum / (float64(classCount) * classTotal)
+                    weights[i] = if Double.IsFinite(multiplier) {
+                        weights[i] * multiplier
+                    } else {
+                        (weights[i] / classTotal) * (sum / float64(classCount))
+                    }
+                }
                 weightReport = JsonValue.Create("balanced")
             } else if let weightMap = Js.Obj(cw) {
                 let byClass = Dictionary[int32, float64]()
                 for kv in weightMap {
                     let w = Js.Num(kv.Value)
                     if !lookup.ContainsKey(kv.Key) || w == nil || !(w > 0) || !Double.IsFinite(w) {
-                        throw ContractError("family_class_weight", "class_weight must be \"balanced\" or {label: positive weight}")
+                        throw ContractError(
+                            "family_class_weight",
+                            "class_weight must be \"balanced\" or {label: positive weight}"
+                        )
                     }
                     byClass[lookup[kv.Key]] = w
                 }
-                weights = FamilyMath.RowWeights(target, false, byClass)
+                for i in 0 ... weights.Length {
+                    weights[i] *= byClass.GetValueOrDefault(observations.Labels[i], 1.0)
+                }
                 weightReport = Js.Clone(weightMap)
             } else if !Js.IsNull(cw) {
-                throw ContractError("family_class_weight", "class_weight must be \"balanced\" or {label: positive weight}")
+                throw ContractError(
+                    "family_class_weight",
+                    "class_weight must be \"balanced\" or {label: positive weight}"
+                )
             }
         }
-        let effectiveWeights = weights ?? [target.Length]float64
-        if weights == nil {
-            Array.Fill(effectiveWeights, 1.0)
+        var effectiveTotal = 0.0
+        for weight in weights {
+            effectiveTotal += weight
+            if !Double.IsFinite(weight) || weight <= 0.0 || !Double.IsFinite(effectiveTotal) ||
+                effectiveTotal > 100000000.0 {
+                throw ContractError("family_examples", "Effective weights must be positive and total at most 100000000")
+            }
         }
         let trainingDigest = FamilyIdentity.ChoiceTraining(
-            rows,
-            target,
-            effectiveWeights,
-            groups,
-            originalTexts,
+            observations.Raw,
+            observations.Labels,
+            weights,
+            observations.Groups,
+            observations.Texts,
             if anyOptionText {
                 optionTexts
             } else {
@@ -1685,27 +1776,78 @@ public class DecisionService {
             },
             InputText(body["instructions_vec"])
         )
-        for i in 0 ... rows.Length {
-            OperationScope.Check()
-            rows[i] = Unit64Of(rows[i])
-        }
         let family IChoiceFamily = if form == "linear" {
-            LinearChoiceFamily.Fit(name, featureTag ?? TextTag, rows, target, labels, optionVectors, seed, split, groups, folds, weights, weightReport, minimumReportRows: minimumReportRows, calibrationErrorBar: calibrationErrorBar, fitOptions: fitOptions)
+            LinearChoiceFamily.Fit(
+                name,
+                featureTag ?? TextTag,
+                observations.Vectors,
+                observations.Labels,
+                labels,
+                optionVectors,
+                seed,
+                observations.Split,
+                observations.FitGroups,
+                folds,
+                weights,
+                weightReport,
+                minimumReportRows: minimumReportRows,
+                calibrationErrorBar: calibrationErrorBar,
+                fitOptions: fitOptions
+            )
         } else {
-            FitResidual(name, featureTag ?? TextTag, rows, target, labels, optionVectors, question, seed, split, groups, folds, maxEpochs, weights, weightReport, minimumReportRows, calibrationErrorBar, fitOptions)
+            FitResidual(
+                name,
+                featureTag ?? TextTag,
+                observations.Vectors,
+                observations.Labels,
+                labels,
+                optionVectors,
+                question,
+                seed,
+                observations.Split,
+                observations.FitGroups,
+                folds,
+                maxEpochs,
+                weights,
+                weightReport,
+                minimumReportRows,
+                calibrationErrorBar,
+                fitOptions
+            )
         }
         family.Report["training_sha256"] = trainingDigest
+        if observations.StateGrouped {
+            let settings = family.Report["settings"]!!.AsObject()
+            let chosen = Js.Str(settings["chosen_by"])!!
+            let grouping = if observations.Groups != nil {
+                " grouped by normalized state and group_id"
+            } else {
+                " grouped by normalized state"
+            }
+            settings["chosen_by"] = chosen.Replace(" grouped by group_id", grouping)
+        }
         family.Report["calibration_input_kind"] = trainingInputKind
         family.Report["embedding_profile"] = FamilyIdentity.EmbeddingProfile(Profile)
-        if let linear = family as LinearChoiceFamily { linear.MarkFitted() }
-        if let residual = family as ResidualChoiceFamily { residual.MarkFitted() }
+        if let linear = family as LinearChoiceFamily {
+            linear.MarkFitted()
+        }
+        if let residual = family as ResidualChoiceFamily {
+            residual.MarkFitted()
+        }
         CommitFamily(family)
         let report = PublicReport(family.Report)
         report["identity"] = family.Identity
         return report
     }
 
-    private func RegisterRegression(name string, body JsonObject, seed int64, featureTag VectorTag?, minimumReportRows int32, calibrationErrorBar float64) JsonObject {
+    private func RegisterRegression(
+        name string,
+        body JsonObject,
+        seed int64,
+        featureTag VectorTag?,
+        minimumReportRows int32,
+        calibrationErrorBar float64
+    ) JsonObject {
         let form = Js.Str(Js.Get(body, "form")) ?? "ridge"
         if form != "ridge" && form != "kernel_ridge" {
             throw ContractError("family_form", "Regression families support form ridge or kernel_ridge")
@@ -1772,6 +1914,11 @@ public class DecisionService {
             for i in 0 ... examples.Count {
                 guard let example = Js.Obj(examples[i]) else {
                     throw ContractError("family_examples", "Each example needs a state and a numeric '$field'")
+                }
+                for kv in example {
+                    if kv.Key != "state" && kv.Key != field {
+                        throw ContractError("family_examples", "Unknown regression example field '${kv.Key}'")
+                    }
                 }
                 guard let value = Js.Num(Js.Get(example, field)) else {
                     throw ContractError("family_examples", "Each example needs a state and a numeric '$field'")
@@ -1916,8 +2063,25 @@ public class DecisionService {
         return values
     }
 
-    private func FitResidual(name string, tag VectorTag, rows [][]float64, target []int32, labels []string, optionVectors [][]float32, question []float32, seed int64,
-        split FamilySplit?, groups []?string, folds int32, maxEpochs int32, weights []?float64, weightReport JsonNode?, minimumReportRows int32, calibrationErrorBar float64, fitOptions FitOptions?) IChoiceFamily {
+    private func FitResidual(
+        name string,
+        tag VectorTag,
+        rows[][]float64,
+        target[]int32,
+        labels[]string,
+        optionVectors[][]float32,
+        question[]float32,
+        seed int64,
+        split FamilySplit?,
+        groups[]?string,
+        folds int32,
+        maxEpochs int32,
+        weights[]?float64,
+        weightReport JsonNode?,
+        minimumReportRows int32,
+        calibrationErrorBar float64,
+        fitOptions FitOptions?
+    ) IChoiceFamily {
         let states = [rows.Length][]float32
         for i in 0 ... rows.Length {
             let r = [rows[i].Length]float32
@@ -1935,7 +2099,29 @@ public class DecisionService {
             }
             classWeights = byClass
         }
-        return ResidualChoiceFamily.Fit(name, tag, inferenceHead, question, states, target, labels, optionVectors, seed, split, groups, folds, maxEpochs, balanced, classWeights, minimumReportRows: minimumReportRows, calibrationErrorBar: calibrationErrorBar, fitOptions: fitOptions)
+        return ResidualChoiceFamily.FitWeighted(
+            name,
+            tag,
+            inferenceHead,
+            question,
+            states,
+            target,
+            labels,
+            optionVectors,
+            seed,
+            split,
+            groups,
+            folds,
+            maxEpochs,
+            balanced,
+            classWeights,
+            4,
+            OperationScope.Token,
+            minimumReportRows,
+            calibrationErrorBar,
+            fitOptions,
+            weights
+        )
     }
 
     private func PublicReport(report JsonObject) JsonObject {

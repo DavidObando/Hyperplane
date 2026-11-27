@@ -912,7 +912,76 @@ public class ResidualChoiceFamily : IChoiceFamily {
         // out-of-fold logits) and reports calibration and the k=2 gain over the universal head. `vectors` are
         // single-vector states (unit-normalized here); `labels` index `labelNames`/`optionVectors`; `question` is the
         // family instructions vector. CV runs execute in parallel (each run is independently seeded).
-        public func Fit(name string, tag VectorTag, head CosineAbstentionHead, question []float32, vectors [][]float32, labels []int32, labelNames []string, optionVectors [][]float32, seed int64 = 0, split FamilySplit? = nil, groups []?string = nil, folds int32 = 5, maxEpochs int32 = 24, balanced bool = false, classWeights Dictionary[int32, float64]? = nil, patience int32 = 4, cancellationToken CancellationToken = default(CancellationToken), minimumReportRows int32 = 500, calibrationErrorBar float64 = 0.05, fitOptions FitOptions? = nil) ResidualChoiceFamily {
+        public func Fit(
+            name string,
+            tag VectorTag,
+            head CosineAbstentionHead,
+            question[]float32,
+            vectors[][]float32,
+            labels[]int32,
+            labelNames[]string,
+            optionVectors[][]float32,
+            seed int64 = 0,
+            split FamilySplit? = nil,
+            groups[]?string = nil,
+            folds int32 = 5,
+            maxEpochs int32 = 24,
+            balanced bool = false,
+            classWeights Dictionary[int32, float64]? = nil,
+            patience int32 = 4,
+            cancellationToken CancellationToken = default(CancellationToken),
+            minimumReportRows int32 = 500,
+            calibrationErrorBar float64 = 0.05,
+            fitOptions FitOptions? = nil
+        ) ResidualChoiceFamily {
+            return FitWeighted(
+                name,
+                tag,
+                head,
+                question,
+                vectors,
+                labels,
+                labelNames,
+                optionVectors,
+                seed,
+                split,
+                groups,
+                folds,
+                maxEpochs,
+                balanced,
+                classWeights,
+                patience,
+                cancellationToken,
+                minimumReportRows,
+                calibrationErrorBar,
+                fitOptions,
+                nil
+            )
+        }
+
+        internal func FitWeighted(
+            name string,
+            tag VectorTag,
+            head CosineAbstentionHead,
+            question[]float32,
+            vectors[][]float32,
+            labels[]int32,
+            labelNames[]string,
+            optionVectors[][]float32,
+            seed int64,
+            split FamilySplit?,
+            groups[]?string,
+            folds int32,
+            maxEpochs int32,
+            balanced bool,
+            classWeights Dictionary[int32, float64]?,
+            patience int32,
+            cancellationToken CancellationToken,
+            minimumReportRows int32,
+            calibrationErrorBar float64,
+            fitOptions FitOptions?,
+            rowWeights[]?float64
+        ) ResidualChoiceFamily {
             using let operation = OperationScope.Enter(cancellationToken)
             FamilyMath.CheckCalibrationCriteria(minimumReportRows, calibrationErrorBar)
             let watch = Stopwatch.StartNew()
@@ -937,6 +1006,17 @@ public class ResidualChoiceFamily : IChoiceFamily {
                     throw ContractError("family_examples", "Example labels must index the family options")
                 }
             }
+            let stateOwners = Dictionary[int32, int32](ChoiceStateComparer(vectors))
+            for i in 0 ... vectors.Length {
+                OperationScope.Check()
+                if stateOwners.TryGetValue(i, out let owner) {
+                    if groups == nil || groups[i] != groups[owner] {
+                        throw ContractError("family_examples", "Identical states must share a cross-validation group")
+                    }
+                } else {
+                    stateOwners[i] = i
+                }
+            }
             let n = labels.Length
             var train = [n]int32
             var selection = [0]int32
@@ -959,7 +1039,7 @@ public class ResidualChoiceFamily : IChoiceFamily {
                 train = sp.Train
                 selection = sp.Selection
                 reportRows = sp.Report
-                for part in [][]int32{train, selection, reportRows} {
+                for part in[][]int32{train, selection, reportRows} {
                     for i in part {
                         if i < 0 || i >= n {
                             throw ContractError("family_split", "Split indices are out of range")
@@ -982,7 +1062,15 @@ public class ResidualChoiceFamily : IChoiceFamily {
                     throw ContractError("family_examples", "Every label needs at least two train rows")
                 }
             }
-            let weights = FamilyMath.RowWeights(labels, balanced, classWeights)
+            let weights = rowWeights ?? FamilyMath.RowWeights(labels, balanced, classWeights)
+            if weights.Length != labels.Length {
+                throw ContractError("family_examples", "Provide one weight per example")
+            }
+            for weight in weights {
+                if !Double.IsFinite(weight) || weight <= 0.0 {
+                    throw ContractError("family_examples", "Example weights must be positive finite numbers")
+                }
+            }
             let universal = head.Clone()
             let ctx = ResidualContext(universal, question, optionVectors, vectors, true, tag.Representation == "features", fitOptions)
             var trainGroups []?string = nil

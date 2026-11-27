@@ -300,11 +300,33 @@ first case record simply recovers an empty store. Use only one writer instance/p
 
 `service.RegisterFamily(name, body)` trains, persists (when the service has a `home`) and switches in a family:
 
-- Choice: `{"form": "residual" | "linear", "examples": [{"state": [...], "label": "a", "group_id"?: "g"}],
+- Choice: `{"form": "residual" | "linear", "examples": [{"state": [...], "label": "a", "group_id"?: "g", "weight"?: 1.0}],
   "options": [{"label": "a", "vector": [...]}], "instructions_vec": [...], "seed"?, "split"?, "cv"?, "class_weight"?}`
 - Regression: `{"objective": "regress", "examples": [{"state": [...], "price": 12.5}], "target": "price"}`, or
   `{"objective": "regress", "from_store": "<index or outcome-store handle>", "target"?: "<partition>"}`, with
   optional `"form": "ridge" | "kernel_ridge"`, `"alphas"`, `"cv"`.
+
+Choice examples accept positive finite `weight` (default 1). Before fitting, identical raw vectors with the
+same label, original text and group are merged in first-occurrence order by summing weights. Thus two unit
+copies and one weight-2 row give the same fit and training identity, including with `class_weight`. Balanced
+class weights use the total example weight per label across the entire request, including held-out or
+excluded rows (as with the existing class-balancing behavior); explicit class weights multiply example weights.
+Use externally specified class weights if held-out labels must not influence balancing.
+Input and effective weight totals are each capped at 100,000,000. The 10..100,000 input-row limit remains;
+linear fitting also requires at least 10 merged rows and five distinct normalized states per label. Both forms
+require at least two training rows per observed label. Weight does not increase these minimums.
+
+Repeated normalized states with different labels, text, raw vector magnitudes or groups remain separate
+observations. They and caller groups are linked into cross-validation components to prevent state or group
+leakage; an explicit split uses original row indices and must keep identical states in one slice (including
+excluded rows) and groups in one included slice. This can reduce the usable number of CV folds. Calibration
+temperature and reported accuracy/ECE are unweighted over merged observations (residual uses sampled episodes),
+so weights affect fitting and CV loss, not the amount of calibration evidence. Raw rows and effective weights
+enter `training_sha256` after merging; split hashes use merged row indices. Floating-point weight summation is
+order-dependent. Direct `Fit` callers must supply the same group for repeated states; unlike registration,
+direct fits do not coalesce rows. Unknown example fields are rejected; regression does not support example weights.
+Duplicate and state lookup stores row-index metadata rather than serialized vector keys; it compares the
+underlying vectors on hash collisions. Registration still retains raw and normalized vectors while fitting.
 
 Choice fits accept `max_degree_of_parallelism` in the registration body, or
 `fitOptions: FitOptions(2)` in `LinearChoiceFamily.Fit` and `ResidualChoiceFamily.Fit`.
