@@ -1163,6 +1163,92 @@ public class FamilyServiceTests {
     }
 
     @Fact
+    public func StrictRegisteredQuestionsSurviveFamilyReplacementAndDeletion() {
+        let home = Home()
+        try {
+            let head = HeadBundle.Heuristic(8)
+            let reader = DeterministicEmbedder(8)
+            let service = DecisionService(head, reader, home)
+            let scorer = ResidualChoiceScorer.Create(60, 8)
+            let vectors = [][]float32{Option(0), Option(1), Option(2)}
+            let initial = ResidualChoiceFamily("switch", service.TextTag, scorer, head.Head, Option(0), labels, vectors, 1.0, false, false, JsonObject())
+            let fallback = ResidualChoiceFamily("switch", service.TextTag, scorer, head.Head, Option(0), labels, vectors, 1.0, false, true, JsonObject())
+            service.CommitFamily(initial)
+            let q = JsonObject()
+            q["family"] = "switch"
+            q["instructions_vec"] = Js.FromVector(Option(0))
+            q["options"] = Options()
+            q["require_family_scorer"] = true
+            let threeRef = service.RegisterQuestion(q)
+            q["options"]!!.AsArray().RemoveAt(2)
+            let strictRef = service.RegisterQuestion(q)
+            q["require_family_scorer"] = false
+            let permissiveRef = service.RegisterQuestion(q)
+            let strict = Js.Parse("{\"question_ref\":\"$strictRef\"}")!!.AsObject()
+            let permissive = Js.Parse("{\"question_ref\":\"$permissiveRef\"}")!!.AsObject()
+            let named = JsonObject()
+            named["q"] = strict
+            let request = JsonObject()
+            request["state"] = Js.FromVector(Option(0))
+            request["questions"] = named
+            let first = service.Decide(request)["answers"]!!["q"]!!
+            Assert.Equal("family", Js.Str(first["scorer_type"]))
+            Assert.Equal(initial.Identity, Js.Str(first["scorer_identity"]))
+            let index = service.RegisterIndex(Js.FromMatrix([][]float32{Option(0)}), Js.Parse("[\"a\"]"))
+
+            let changedVectors = [][]float32{Option(1), Option(1), Option(2)}
+            let incompatible = ResidualChoiceFamily("switch", service.TextTag, scorer, head.Head, Option(0), labels, changedVectors, 1.0, false, false, JsonObject())
+            Assert.Equal("family_options", Assert.Throws[ContractError](() -> service.CommitFamily(incompatible)).Code)
+            Assert.Equal(initial.Identity, service.Family("switch")!!.Identity)
+            service.CommitFamily(fallback)
+            Assert.Equal(fallback.Identity, service.Family("switch")!!.Identity)
+            Assert.Equal(fallback.Identity, DecisionService(head, reader, home).Family("switch")!!.Identity)
+            Assert.True(Js.Bool(service.Question(strictRef)!!.Definition["require_family_scorer"])!!)
+            Assert.Equal("scorer_unavailable", Assert.Throws[ContractError](() -> service.Decide(request)).Code)
+            Assert.Equal("scorer_unavailable", Assert.Throws[ContractError](() -> service.StreamIndex(index, strict)).Code)
+            q["require_family_scorer"] = true
+            named["q"] = q
+            Assert.Equal("scorer_unavailable", Assert.Throws[ContractError](() -> service.Decide(request)).Code)
+            named["q"] = Js.Parse("{\"question_ref\":\"$threeRef\"}")
+            let three = service.Decide(request)["answers"]!!["q"]!!
+            Assert.Equal("family", Js.Str(three["scorer_type"]))
+            Assert.Equal(fallback.Identity, Js.Str(three["scorer_identity"]))
+            named["q"] = permissive
+            let generic = service.Decide(request)["answers"]!!["q"]!!
+            Assert.Equal("generic", Js.Str(generic["scorer_type"]))
+            Assert.Equal(fallback.Identity, Js.Str(generic["family_identity"]))
+            let genericId = Js.Str(generic["scorer_identity"])
+            Assert.NotEqual(fallback.Identity, genericId)
+            strict["require_family_scorer"] = false
+            named["q"] = strict
+            Assert.Equal(genericId, Js.Str(service.Decide(request)["answers"]!!["q"]!!["scorer_identity"]))
+            strict.Remove("require_family_scorer")
+
+            service.DeleteFamily("switch")
+            Assert.Null(service.Family("switch"))
+            Assert.Null(DecisionService(head, reader, home).Family("switch"))
+            Assert.Equal("scorer_unavailable", Assert.Throws[ContractError](() -> service.Decide(request)).Code)
+            Assert.Equal("scorer_unavailable", Assert.Throws[ContractError](() -> service.StreamIndex(index, strict)).Code)
+            named["q"] = permissive
+            let deleted = service.Decide(request)["answers"]!!["q"]!!
+            Assert.Equal("generic", Js.Str(deleted["scorer_type"]))
+            Assert.Null(Js.Str(deleted["family_identity"]))
+            Assert.Equal(genericId, Js.Str(deleted["scorer_identity"]))
+            let row = Js.Parse(List[string](service.StreamIndex(index, permissive))[0])!!["rows"]!![0]!!
+            Assert.Equal(genericId, Js.Str(row["scorer_identity"]))
+
+            service.CommitFamily(initial)
+            named["q"] = strict
+            let restored = service.Decide(request)["answers"]!!["q"]!!
+            Assert.Equal("family", Js.Str(restored["scorer_type"]))
+            Assert.Equal(initial.Identity, Js.Str(restored["family_identity"]))
+            Assert.Equal(initial.Identity, Js.Str(restored["scorer_identity"]))
+        } finally {
+            Directory.Delete(home, true)
+        }
+    }
+
+    @Fact
     public func RegressionRequestGridsValidateAndForwardKernelGamma() {
         let service = Service()
         for key in []string{"gammas", "scales"} {

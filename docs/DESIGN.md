@@ -243,7 +243,9 @@ generic fallback, family identity still names the fitted family while scorer ide
 head and effective temperature. Optional question-level `require_family_scorer: true` checks the selected
 option scorer before inference and returns `422 / scorer_unavailable` rather than using a generic scorer.
 It is permitted as a `question_ref` override, does not alter scorer or calibration identity, and is not
-a calibration guarantee. Streaming validates this before returning rows. For a native family-backed `Noul` question, scorer identity hashes the
+a calibration guarantee. Family publication rebinds stored questions without enforcing the requirement;
+the retained requirement is checked on subsequent requests against the newly selected scorer. Streaming
+validates this before returning rows. For a native family-backed `Noul` question, scorer identity hashes the
 `hyperplane-family-noul-scorer-v1` domain, family identity, family temperature and generic choice temperature:
 both temperatures affect its probabilities. Custom families without an identity still report a null scorer
 identity. The Decisions API's `noul` maps to Choice scoring and retains the Choice scorer identity.

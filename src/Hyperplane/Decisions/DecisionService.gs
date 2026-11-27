@@ -1123,7 +1123,8 @@ public class DecisionService {
                     if family is IRegressionFamily {
                         throw ContractError("family_questions", "Prepared option questions cannot use a regression family; use a new family name")
                     }
-                    let r = Prepare(definition, Js.Str(Js.Get(definition, "type")) ?? "Choice", family, cache, identity)
+                    // Rebind even when a future request's scorer requirement cannot be satisfied.
+                    let r = Prepare(definition, Js.Str(Js.Get(definition, "type")) ?? "Choice", family, cache, identity, false)
                     rebound[kv.Key] = RegisteredQuestion(definition, r.Scorer, r.Labels, r.Question)
                 }
             }
@@ -1740,8 +1741,11 @@ public class DecisionService {
                 if !questions.ContainsKey(reference) {
                     throw ContractError("question_handle", "Missing or stale question handle", 404)
                 }
-                CheckReferenceOverrides(normalized, false)
-                source = Merge(questions[reference].Definition, normalized)
+                CheckReferenceOverrides(normalized, true)
+                let overrides = normalized.DeepClone().AsObject()
+                // Streaming routes supply IndexApply; keep the referenced definition's actual type.
+                overrides.Remove("type")
+                source = Merge(questions[reference].Definition, overrides)
             }
             let r = Resolve(source, Js.Str(Js.Get(source, "type")) ?? "Choice")
             guard let definition = Js.Clone(source) as JsonObject else {
@@ -1962,10 +1966,11 @@ public class DecisionService {
         kind string,
         entry IFamily?,
         cache Dictionary[string, IChoiceScorer]?,
-        knownIdentity string? = nil
+        knownIdentity string? = nil,
+        enforceRequirement bool = true
     ) ResolvedQuestion {
         let name = Js.Str(Js.Get(question, "family")) ?? ""
-        let requireFamily = RequireFamilyScorer(question)
+        let requireFamily = RequireFamilyScorer(question) && enforceRequirement
         let target = cache ?? prepared
         let calibrationKind = if kind == "IndexApply" {
             "Choice"
@@ -2061,9 +2066,6 @@ public class DecisionService {
                     if Math.Abs(float64(vectors[i][j]) - float64(registered[j])) > 1e-6 + 1e-5 * Math.Abs(float64(registered[j])) {
                         throw ContractError("family_options", "Re-register changed family option vectors")
                     }
-                }
-                if requireFamily && (choiceFamily == nil || (labels.Length == 2 && choiceFamily!!.K2Fallback)) {
-                    throw ContractError("scorer_unavailable", "A family scorer is required but this question uses the generic scorer")
                 }
             }
         }

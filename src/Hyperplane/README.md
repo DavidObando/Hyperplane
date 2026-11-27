@@ -51,7 +51,8 @@ scoring with `422 / scorer_unavailable`, including residual K=2 fallback and mis
 is `false`; a non-boolean gives `422 / scorer_requirement`. The control also works on IndexApply and
 Decisions API option questions, and may be supplied or overridden on a `question_ref` without re-registering.
 It is a scoring requirement, not a calibration guarantee; identities and calibration selection remain
-unchanged. It does not apply to regression or geometry questions.
+unchanged. Replacing or deleting a family rebinds registered questions even if they require its scorer;
+subsequent strict requests fail if the new binding is generic. It does not apply to regression or geometry questions.
 
 `PopulationShift` and `SetMembership` are capped at 512 state rows even for `index_ref` states
 (`413 / space_rows`); population shift allows 512 rows in each population. Bandwidth must be positive
