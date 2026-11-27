@@ -1,0 +1,22 @@
+[
+  {
+    "question": "Classify the sentiment of the message.",
+    "options": ["positive", "negative"],
+    "states": ["The service was wonderful and quick.", "I regret buying this broken product.", "The package arrived on Tuesday.", "Not bad, but not especially good either.", "I love the design, although the battery is disappointing."]
+  },
+  {
+    "question": "Which topic best describes this text?",
+    "options": ["sports", "finance", "technology"],
+    "states": ["The team scored twice in the final match.", "The central bank increased interest rates.", "The software update fixes a security bug.", "The restaurant serves lunch at noon.", "A football club reported rising revenue."]
+  },
+  {
+    "question": "Determine the urgency of this support request.",
+    "options": ["urgent", "not urgent"],
+    "states": ["Production is down and customers cannot sign in.", "Please update my mailing address when convenient.", "I have a question about next month's invoice.", "The server is slow but still processing requests.", "Thank you for your help."]
+  },
+  {
+    "question": "Is the statement about money owed or money received?",
+    "options": ["money owed", "money received"],
+    "states": ["The customer must pay the outstanding invoice.", "The payment was deposited into our account.", "The contract was signed yesterday.", "A refund is due to the buyer.", "We received an invoice for the completed work."]
+  }
+]
