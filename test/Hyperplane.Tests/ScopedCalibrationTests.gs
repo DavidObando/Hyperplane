@@ -431,6 +431,86 @@ public class ScopedCalibrationTests {
     }
 
     @Fact
+    public func NormalizedQuestionsRetainTextSemanticsWithoutReembedding() {
+        let reader = CountingReader()
+        let service = DecisionService(HeadBundle.Heuristic(2), reader)
+        let body = Body("none")
+        body.Remove("target_accuracy")
+        body.Remove("report_states")
+        body.Remove("report_targets")
+        let question = Js.Parse(
+            "{\"type\":\"Choice\",\"family\":\"binary\",\"instructions_vec\":{\"text\":\"instruction\"},\"options\":[\"a\",\"b\"]}"
+        )!!.AsObject()
+        body["question"] = Js.Clone(question)
+        service.RegisterScopedCalibration("binary", body)
+        Assert.Equal(3, reader.SyncCalls)
+        let reference = service.RegisterQuestion(question)
+        Assert.Equal(6, reader.SyncCalls)
+        let definition = service.Question(reference)!!.Definition
+        Assert.Equal("instruction", Js.Str(definition["instructions"]))
+        Assert.Equal(reference, service.RegisterQuestion(definition))
+        Assert.Equal(6, reader.SyncCalls)
+        let byReference = JsonObject()
+        byReference["question_ref"] = reference
+        Assert.Equal("none", Js.Str(Answer(service, byReference, Js.Parse("[1,0]"))["calibration_method"]))
+        Assert.Equal("none", Js.Str(Answer(service, definition, Js.Parse("[1,0]"))["calibration_method"]))
+        let index = service.RegisterIndex(Js.Parse("[[1,0]]"), Js.Parse("[\"x\"]"))
+        byReference["type"] = "IndexApply"
+        let row = Js.Parse(List[string](service.StreamIndex(index, byReference))[0])!!["rows"]!![0]!!
+        Assert.Equal("none", Js.Str(row["calibration_method"]))
+        Assert.Equal(6, reader.SyncCalls)
+        definition["instructions"] = "different instruction"
+        Assert.Null(Answer(service, definition, Js.Parse("[1,0]"))["calibration_method"])
+        Assert.Equal(6, reader.SyncCalls)
+        Assert.Equal("none", Js.Str(Answer(service, question, Js.Parse("[1,0]"))["calibration_method"]))
+        Assert.Equal("none", Js.Str(Answer(service, question, Js.Parse("[1,0]"))["calibration_method"]))
+        Assert.Equal(12, reader.SyncCalls)
+        let vectors = [][]float32{
+            Js.Vector(definition["options"]!![0]!!["vector"])!!,
+            Js.Vector(definition["options"]!![1]!!["vector"])!!
+        }
+        service.CommitFamily(
+            LinearChoiceFamily(
+                "binary",
+                service.TextTag,
+                []string{"a", "b"},
+                vectors,
+                [][]float64{[]float64{1, 0}, []float64{0, 1}},
+                []float64{0, 0},
+                1.0,
+                false,
+                JsonObject()
+            )
+        )
+        Assert.Equal(12, reader.SyncCalls)
+    }
+
+    @Fact
+    public func OptionVectorTakesPrecedenceOverDescriptiveText() {
+        let reader = CountingReader()
+        let service = DecisionService(HeadBundle.Heuristic(2), reader)
+        let question = Question()
+        question["options"]!![0]!!["text"] = "description"
+        let withText = Answer(service, question, Js.Parse("[1,0]"))
+        Assert.Equal(0, reader.SyncCalls)
+        question["options"]!![0]!!.AsObject().Remove("text")
+        let withoutText = Answer(service, question, Js.Parse("[1,0]"))
+        Assert.Equal(Js.Num(withoutText["probabilities"]!!["a"])!!, Js.Num(withText["probabilities"]!!["a"])!!, 12)
+        Assert.Equal(0, reader.SyncCalls)
+        question["options"]!![0]!!["text"] = "description"
+        question["options"]!![0]!!["vector"] = Js.Parse("[0,0]")
+        Assert.Equal(
+            "zero_vector", Assert.Throws[ContractError](() -> Answer(service, question, Js.Parse("[1,0]"))).Code
+        )
+        question["options"]!![0]!!["vector"] = Js.Parse("[1,0]")
+        question["options"]!![0]!!["revision"] = "incompatible"
+        Assert.Equal(
+            "embedder_revision", Assert.Throws[ContractError](() -> Answer(service, question, Js.Parse("[1,0]"))).Code
+        )
+        Assert.Equal(0, reader.SyncCalls)
+    }
+
+    @Fact
     public func DecisionsApiUsesScopedChoiceAndReportsAbstention() {
         let service = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2))
         let external = Js.Parse(

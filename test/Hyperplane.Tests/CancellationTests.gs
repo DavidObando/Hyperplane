@@ -143,6 +143,26 @@ public class CancellationTests {
     }
 
     @Fact
+    public func PreparingTextQuestionsDoesNotBlockUnrelatedRegistryOperations() {
+        let reader = BlockingEmbedder()
+        let service = Service(reader)
+        let question = Js.Parse(
+            "{\"type\":\"Choice\",\"instructions_vec\":[1,0],\"options\":[\"block\",{\"label\":\"b\",\"vector\":[0,1]}]}"
+        )!!.AsObject()
+        let registration = TestWorker.Run(() -> service.RegisterQuestion(question))
+        try {
+            Assert.True(reader.Started.Wait(TimeSpan.FromSeconds(3)))
+            let registry = TestWorker.Run(() -> service.RegisterIndex(Js.Parse("[[1,0]]"), Js.Parse("[\"x\"]")))
+            Assert.True(registry.Wait(TimeSpan.FromSeconds(3)))
+            Assert.NotNull(service.Index(registry.GetAwaiter().GetResult()))
+        } finally {
+            reader.Resume.Set()
+        }
+        Assert.NotNull(registration.GetAwaiter().GetResult())
+        Assert.Equal(1L, service.EmbedCount)
+    }
+
+    @Fact
     public func StreamChecksBetweenBatchesAndDoesNotLeakCancellationToTheCaller() {
         let service = Service()
         let family = ProbeRegressionFamily(service.TextTag)

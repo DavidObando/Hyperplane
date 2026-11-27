@@ -254,7 +254,10 @@ Scoped records bind the private family/model and actual generic-or-family scorer
 baseline temperature, exact ordered labels and option vectors, instruction vector, original option and
 instruction text when supplied, input kind (text versus vector) and input tag. Prewarmed streaming question
 references permit only threshold, row cap and batch size overrides; changed question semantics require
-registration of a new question. Indexes retain their input kind. Untagged vectors are an explicit caller assertion
+registration of a new question. Indexes retain their input kind.
+When an option includes both `vector` and descriptive `text`, the vector is scored and the text is retained
+for semantic binding; the text is not re-embedded. Normalized questions retain instruction text as well.
+Untagged vectors are an explicit caller assertion
 that they use the service profile; their external provenance cannot be verified. Incompatible
 records are ignored, including on K=2 fallback or family/head replacement, and fitting refuses publication if
 the scorer changes during fitting. Family calibration flags are reused only for the full registered options

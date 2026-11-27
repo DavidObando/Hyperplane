@@ -2002,7 +2002,7 @@ public class DecisionService {
             let option = options[i]
             if let o = Js.Obj(option) {
                 let source = if o.ContainsKey("vector") {
-                    option
+                    o["vector"]
                 } else {
                     Js.Get(o, "label")
                 }
@@ -2835,6 +2835,7 @@ public class DecisionService {
         var hasText = false
         if let text = InputText(instruction) ?? Js.Str(Js.Get(q, "instructions")) {
             semantics["instructions"] = text
+            q["instructions"] = text
             hasText = true
         }
         let optionTexts = JsonArray()
@@ -2845,7 +2846,9 @@ public class DecisionService {
             let o = Js.Obj(option)
             let source = if let item = o {
                 if item.ContainsKey("vector") {
-                    option
+                    let vectorInput = item.DeepClone().AsObject()
+                    vectorInput.Remove("text")
+                    vectorInput as JsonNode
                 } else {
                     Js.Get(item, "label")
                 }
