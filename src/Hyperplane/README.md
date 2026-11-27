@@ -144,6 +144,12 @@ usable with unknown training provenance; custom families do not acquire one auto
 Calibration records are bound to family and generic-head identity. See
 [family identity and lineage](https://github.com/DavidObando/Hyperplane/blob/main/docs/DESIGN.md#family-identity-and-lineage)
 for the canonical format and its limits.
+The service snapshots its generic head at construction and built-in families on registration. `Family(name)`
+returns a detached copy; edit it and call `CommitFamily` to publish changes. Changing model parameters removes
+the old training-provenance claim. Create a new service to use an edited generic head. Custom families remain
+caller-owned. Do not mutate inputs concurrently with snapshotting.
+To measure decision latency, allocations and four-worker throughput with a real head, run
+`dotnet run -c Release --project test/Hyperplane.ServerConcurrency -- --identity-benchmark "$HYPERPLANE_VENN1_DIR"`.
 Previously quarantined manifests are not automatically reinstated; validate them before restoring their
 original `.json` names.
 Family deletion removes disk state before the registry.

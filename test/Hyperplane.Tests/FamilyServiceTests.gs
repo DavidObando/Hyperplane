@@ -84,7 +84,9 @@ public class FamilyServiceTests {
             Assert.Equal(2.0, Service(home).Calibration("identity")!!)
             let intercept = reopened.Bundle.Head.NoneIntercept
             reopened.Bundle.Head.NoneIntercept += 0.1
-            Assert.Null(reopened.Calibration("identity"))
+            Assert.Equal(2.0, reopened.Calibration("identity")!!)
+            let changedHead = DecisionService(reopened.Bundle, reopened.Embedder, home)
+            Assert.Null(changedHead.Calibration("identity"))
             reopened.Bundle.Head.NoneIntercept = intercept
             Assert.Equal(2.0, reopened.Calibration("identity")!!)
 
@@ -102,6 +104,85 @@ public class FamilyServiceTests {
         } finally {
             Directory.Delete(home, true)
         }
+    }
+
+    @Fact
+    public func RegistrySnapshotsIsolateMutableHeadsAndFamilyWeights() {
+        let home = Home()
+        try {
+            let service = Service(home)
+            service.SetCalibration("generic", "Choice", 2.0)
+            let genericBefore = Decide(service, "generic", Option(0))
+            service.Bundle.Head.NoneIntercept += 2.0
+            service.Bundle.Head.W1[0] += 1.0f
+            Assert.Equal(2.0, service.Calibration("generic")!!)
+            Assert.Equal(CanonicalJson.Serialize(genericBefore), CanonicalJson.Serialize(Decide(service, "generic", Option(0))))
+            let changedHead = DecisionService(service.Bundle, service.Embedder, home)
+            Assert.Null(changedHead.Calibration("generic"))
+            Assert.NotEqual(
+                Js.Str(genericBefore["scorer_identity"]),
+                Js.Str(Decide(changedHead, "generic", Option(0))["scorer_identity"])
+            )
+            let genericQuestion = JsonObject()
+            genericQuestion["type"] = "Choice"
+            genericQuestion["options"] = Options()
+            genericQuestion["instructions_vec"] = Js.FromVector(Option(0))
+            let genericHandle = service.RegisterQuestion(genericQuestion)
+            let exposedQuestion = service.Question(genericHandle)!!
+            Assert.False(exposedQuestion.Scorer is PreparedQuestion)
+            exposedQuestion.Labels[0] = "changed"
+            exposedQuestion.Definition["family"] = "changed"
+            Assert.NotEqual("changed", service.Question(genericHandle)!!.Labels[0])
+            Assert.Null(Js.Str(service.Question(genericHandle)!!.Definition["family"]))
+
+            let first = service.RegisterFamily("identity", ChoiceBody("linear"))
+            let identity = Js.Str(first["identity"])!!
+            service.SetCalibration("identity", "Choice", 2.0)
+            let before = Decide(service, "identity", Option(0))
+            let detached = (service.Family("identity") as LinearChoiceFamily)!!
+            detached.W[0][0] += 10.0
+            Assert.NotEqual(identity, detached.Identity)
+            Assert.Equal(identity, service.Family("identity")!!.Identity)
+            Assert.Equal(2.0, service.Calibration("identity")!!)
+            Assert.Equal(CanonicalJson.Serialize(before), CanonicalJson.Serialize(Decide(service, "identity", Option(0))))
+            service.CommitFamily(detached)
+            let after = Decide(service, "identity", Option(0))
+            Assert.NotEqual(identity, Js.Str(after["family_identity"]))
+            Assert.Equal("caller", Js.Str(after["family_provenance"]))
+            Assert.Null(service.Calibration("identity"))
+            Assert.Null(service.FamilyLineageHead("identity"))
+            detached.W[0][0] += 10.0
+            Assert.Equal(CanonicalJson.Serialize(after), CanonicalJson.Serialize(Decide(service, "identity", Option(0))))
+            Assert.Equal(Js.Str(after["family_identity"]), Service(home).Family("identity")!!.Identity)
+        } finally {
+            Directory.Delete(home, true)
+        }
+    }
+
+    @Fact
+    public func ResidualRegistrySnapshotDoesNotExposeItsScorer() {
+        let service = Service()
+        service.RegisterFamily("residual", ChoiceBody("residual"))
+        service.SetCalibration("residual", "Choice", 2.0)
+        let before = Decide(service, "residual", Option(0))
+        let detached = (service.Family("residual") as ResidualChoiceFamily)!!
+        detached.Scorer.NoneB2[0] += 1.0
+        detached.Universal.NoneIntercept += 1.0
+        Assert.Equal(2.0, service.Calibration("residual")!!)
+        Assert.Equal(CanonicalJson.Serialize(before), CanonicalJson.Serialize(Decide(service, "residual", Option(0))))
+        let question = JsonObject()
+        question["type"] = "Choice"
+        question["family"] = "residual"
+        question["options"] = Options()
+        question["instructions_vec"] = Js.FromVector(Option(0))
+        let handle = service.RegisterQuestion(question)
+        Assert.False(service.Question(handle)!!.Scorer is ResidualQuestion)
+        service.CommitFamily(detached)
+        let after = Decide(service, "residual", Option(0))
+        Assert.NotEqual(Js.Str(before["family_identity"]), Js.Str(after["family_identity"]))
+        Assert.Equal("caller", Js.Str(after["family_provenance"]))
+        Assert.Null(service.Calibration("residual"))
+        Assert.Null(service.FamilyLineageHead("residual"))
     }
 
     @Fact
@@ -255,6 +336,19 @@ public class FamilyServiceTests {
                 Assert.Equal(id, Js.Str(service.RegisterFamily(form, body)["identity"]))
                 body["examples"]!![0]!!["value"] = 0.25
                 Assert.NotEqual(id, Js.Str(service.RegisterFamily(form, body)["identity"]))
+                let beforeMutation = Decide(service, form, Option(0), "Score")
+                let detached = (service.Family(form) as RegressionFamily)!!
+                if form == "ridge" {
+                    detached.Head.Coef!![0] += 1.0
+                } else {
+                    detached.Head.Dual!![0] += 1.0
+                }
+                Assert.Equal(CanonicalJson.Serialize(beforeMutation), CanonicalJson.Serialize(Decide(service, form, Option(0), "Score")))
+                service.CommitFamily(detached)
+                let afterMutation = Decide(service, form, Option(0), "Score")
+                Assert.NotEqual(Js.Str(beforeMutation["family_identity"]), Js.Str(afterMutation["family_identity"]))
+                Assert.Equal("caller", Js.Str(afterMutation["family_provenance"]))
+                Assert.Null(service.FamilyLineageHead(form))
             }
         } finally {
             Directory.Delete(home, true)

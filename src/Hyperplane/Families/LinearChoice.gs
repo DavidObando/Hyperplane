@@ -49,6 +49,7 @@ public class LinearChoiceFamily : IChoiceFamily {
     private let calibrated bool
     private let report JsonObject
     private var provenance string = "caller"
+    private var verifiedIdentity string? = nil
 
     // Row-major [classes][dimensions] float64 weights and the per-class intercept.
     public let W [][]float64
@@ -72,9 +73,11 @@ public class LinearChoiceFamily : IChoiceFamily {
     public prop Tag VectorTag -> tag
     public prop Report JsonObject -> report
     internal prop Provenance string -> provenance
+    internal prop VerifiedIdentity string? -> verifiedIdentity
 
     internal func MarkFitted() {
         provenance = "fitted"
+        verifiedIdentity = Identity
     }
 
     internal func MarkLoaded() {
@@ -83,6 +86,7 @@ public class LinearChoiceFamily : IChoiceFamily {
         } else {
             "legacy"
         }
+        verifiedIdentity = Identity
     }
     public prop Identity string? -> FamilyIdentity.FromManifest(Manifest(nil), report)
     public prop Labels []string -> labels

@@ -4,6 +4,12 @@ using System.Text.Json.Nodes;
 using Hyperplane;
 using Hyperplane.Server;
 
+if (args is ["--identity-benchmark", var headDirectory])
+{
+    IdentityPerformanceProbe.Run(headDirectory);
+    return;
+}
+
 if (args is ["--family-identity", var manifestPath])
 {
     var manifest = JsonNode.Parse(File.ReadAllText(manifestPath))!.AsObject();

@@ -170,8 +170,18 @@ implementations default to a null identity and are labeled `custom`; caller-prov
 by the built-in loaders. Public built-in family constructors copy their supplied reports and do not accept
 training/split digests from them as verified fitting provenance; they are labeled `caller` until reloaded,
 when their unverified provenance is labeled `legacy`. The separately managed `OutcomeHeadFamily` is
-not part of this registry or identity protocol. Public model arrays and reports must not be mutated while a
-family is registered or being published.
+not part of this registry or identity protocol.
+
+`DecisionService` snapshots the generic head at construction and built-in families at registration or load.
+Inference, identity and calibration bindings use those private snapshots; changing `Bundle.Head` afterwards
+does not change that service. Construct another service to use an edited head. `Family(name)` returns a
+detached built-in family: edit it and call `CommitFamily` to publish a replacement. A modified fitted or
+legacy model loses its unverified training/split claims and is published as `caller`, with no training lineage.
+`IFamily.Identity` on a caller-owned built-in remains computed from its current mutable contents. Generic and
+residual scorers returned by `Question` are opaque views rather than exposing registry-owned mutable weights.
+Do not mutate inputs concurrently with snapshotting or publication. Snapshot copies and identity hashes are
+paid at construction/registration rather than on every decision; `Family` also makes a copy. Custom families
+remain caller-owned, are not snapshotted, and their identity and scorer mutability remain their responsibility.
 Numerical training can differ across runtime/platform implementations, so the format is portable but does not
 promise bit-identical trained weights across different numerical environments.
 

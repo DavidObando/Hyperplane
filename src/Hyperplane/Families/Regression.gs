@@ -185,6 +185,7 @@ public class RegressionFamily : IRegressionFamily {
     private let tag VectorTag
     private let report JsonObject
     private var provenance string = "caller"
+    private var verifiedIdentity string? = nil
 
     public let Head RegressionHead
 
@@ -201,9 +202,11 @@ public class RegressionFamily : IRegressionFamily {
     public prop Tag VectorTag -> tag
     public prop Report JsonObject -> report
     internal prop Provenance string -> provenance
+    internal prop VerifiedIdentity string? -> verifiedIdentity
 
     internal func MarkFitted() {
         provenance = "fitted"
+        verifiedIdentity = Identity
     }
 
     internal func MarkLoaded() {
@@ -212,6 +215,7 @@ public class RegressionFamily : IRegressionFamily {
         } else {
             "legacy"
         }
+        verifiedIdentity = Identity
     }
     public prop Identity string? -> FamilyIdentity.FromManifest(Manifest(nil), report)
     public prop TextOnly bool -> Head.Inputs.Length > 0

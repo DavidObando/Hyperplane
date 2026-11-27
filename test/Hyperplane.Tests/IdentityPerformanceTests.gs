@@ -1,0 +1,86 @@
+package Hyperplane.Tests
+
+import Hyperplane
+import System
+import System.Text.Json.Nodes
+import Xunit
+
+public class IdentityPerformanceTests {
+    @Fact
+    public func GenericDecisionsDoNotRehashTheHead() {
+        CheckAllocations(false)
+    }
+
+    @Fact
+    public func LinearDecisionsDoNotRehashTheFamilyOrHead() {
+        CheckAllocations(true)
+    }
+
+    private func CheckAllocations(linear bool) {
+        let dimensions = 768
+        let head = CosineAbstentionHead(1.0, 0.0, dimensions, 512)
+        let service = DecisionService(HeadBundle(nil, head, 1.0, 1.0, 0.0, false))
+        let labels = [16]string
+        let options = [16][]float32
+        let weights = [16][]float64
+        for i in 0 ... labels.Length {
+            labels[i] = "label_$i"
+            options[i] = [dimensions]float32
+            options[i][i] = 1.0f
+            weights[i] = [dimensions]float64
+            weights[i][i] = 1.0
+        }
+        let family = LinearChoiceFamily(
+            "linear",
+            service.TextTag,
+            labels,
+            options,
+            weights,
+            [16]float64,
+            1.0,
+            false,
+            JsonObject()
+        )
+        service.CommitFamily(family)
+        let request = Request(
+            options,
+            labels,
+            if linear {
+                "linear"
+            } else {
+                nil
+            }
+        )
+        service.Decide(request)
+        service.Decide(request)
+        let start = GC.GetAllocatedBytesForCurrentThread()
+        for i in 0 ... 6 {
+            service.Decide(request)
+        }
+        let bytes = (GC.GetAllocatedBytesForCurrentThread() - start) / 6
+        Assert.True(bytes < 1500000L, "Decision allocated $bytes bytes; model hashing should not occur per request")
+    }
+
+    private func Request(options[][]float32, labels[]string, family string?) JsonObject {
+        let choices = JsonArray()
+        for i in 0 ... 3 {
+            let option = JsonObject()
+            option["label"] = labels[i]
+            option["vector"] = Js.FromVector(options[i])
+            choices.Add(option)
+        }
+        let question = JsonObject()
+        question["type"] = "Choice"
+        question["options"] = choices
+        question["instructions_vec"] = Js.FromVector(options[0])
+        if let name = family {
+            question["family"] = name
+        }
+        let questions = JsonObject()
+        questions["q"] = question
+        let request = JsonObject()
+        request["state"] = Js.FromVector(options[0])
+        request["questions"] = questions
+        return request
+    }
+}

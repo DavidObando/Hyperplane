@@ -857,6 +857,7 @@ public class ResidualChoiceFamily : IChoiceFamily {
     private let k2Fallback bool
     private let report JsonObject
     private var provenance string = "caller"
+    private var verifiedIdentity string? = nil
 
     public init(name string, tag VectorTag, scorer ResidualChoiceScorer, universal CosineAbstentionHead, question []float32, labels []string, optionVectors [][]float32, temperature float64, calibrated bool, k2Fallback bool, report JsonObject) {
         this.name = name
@@ -878,9 +879,11 @@ public class ResidualChoiceFamily : IChoiceFamily {
     public prop Tag VectorTag -> tag
     public prop Report JsonObject -> report
     internal prop Provenance string -> provenance
+    internal prop VerifiedIdentity string? -> verifiedIdentity
 
     internal func MarkFitted() {
         provenance = "fitted"
+        verifiedIdentity = Identity
     }
 
     internal func MarkLoaded() {
@@ -889,6 +892,7 @@ public class ResidualChoiceFamily : IChoiceFamily {
         } else {
             "legacy"
         }
+        verifiedIdentity = Identity
     }
     public prop Identity string? -> FamilyIdentity.FromManifest(Manifest(nil), report)
     public prop Labels []string -> labels

@@ -32,6 +32,13 @@ public data class StateValue(Rows[][]float32, Plural bool)
 
 internal data class CalibrationRecord(Temperature float64, Binding string?)
 
+// Do not expose a registry-owned scorer's mutable head or residual parameters through Question().
+internal class RegistryScorerView : IChoiceScorer {
+    private let scorer IChoiceScorer
+    public init(scorer IChoiceScorer) { this.scorer = scorer }
+    public func Logits(state []float32) []float64 -> scorer.Logits(state)
+}
+
 // Answers typed questions over vectors (Venn `DecisionService`): Choice, Score, Noul and IndexApply through the
 // generic head or a registered family, NearestReference / SetMembership / PopulationShift over geometry, and
 // nearest_outcome through the outcome service. Raises `ContractError` for invalid requests. Thread-safe.
@@ -50,6 +57,9 @@ public class DecisionService {
     public const MaximumTextLength = 32768
 
     private let gate Object = Object()
+    private let inferenceHead CosineAbstentionHead
+    private let genericConfiguration string
+    private let genericBinding string
     private let readerGate Object = Object()
     private let familyWriter Object = Object()
     private let calibrationWriter Object = Object()
@@ -59,6 +69,7 @@ public class DecisionService {
     private var prepared Dictionary[string, IChoiceScorer] = Dictionary[string, IChoiceScorer]()
     private var calibrations Dictionary[string, CalibrationRecord] = Dictionary[string, CalibrationRecord]()
     private let families Dictionary[string, IFamily] = Dictionary[string, IFamily]()
+    private let familyIdentities Dictionary[IFamily, string] = Dictionary[IFamily, string]()
     private let familyEvents Dictionary[string, string] = Dictionary[string, string]()
     private let familyBindings Dictionary[string, string] = Dictionary[string, string]()
     private let familyStore FamilyStore?
@@ -80,6 +91,9 @@ public class DecisionService {
             throw ArgumentException("The head expects ${bundle.Head.Dimensions}-dimensional vectors but the profile has ${p.Dimensions}")
         }
         Bundle = bundle
+        inferenceHead = bundle.Head.Clone()
+        genericConfiguration = CalculateGenericConfiguration(inferenceHead)
+        genericBinding = "generic:" + genericConfiguration
         Outcomes = outcomes ?? OutcomeService()
         Home = home
         if let h = home {
@@ -122,7 +136,7 @@ public class DecisionService {
             }
             let store = FamilyStore(Path.Combine(registry, "families"))
             familyStore = store
-            let loader = familyLoader ?? FamilyFormats.Loader(bundle.Head)
+            let loader = familyLoader ?? FamilyFormats.Loader(inferenceHead.Clone())
             let loaded = store.LoadAll((manifest, basePath) -> {
                 let family = loader(manifest, basePath)
                 if family.Tag.Profile != Profile.Id || family.Tag.Revision != Profile.Revision ||
@@ -134,9 +148,14 @@ public class DecisionService {
                 return family
             })
             for family in loaded {
-                families[family.Name] = family
-                familyBindings[family.Name] = BindingForFamily(family)
-                RecordFamilyLineage(family)
+                let snapshot = FamilySnapshot.CopyFamily(family)
+                let identity = if FamilySnapshot.IsBuiltin(snapshot) { snapshot.Identity } else { nil }
+                families[snapshot.Name] = snapshot
+                if FamilySnapshot.IsBuiltin(snapshot) {
+                    if let id = identity { familyIdentities[snapshot] = id }
+                }
+                familyBindings[snapshot.Name] = BindingForFamily(snapshot, identity)
+                RecordFamilyLineage(snapshot, identity)
             }
         } else {
             calibrationPath = nil
@@ -439,34 +458,27 @@ public class DecisionService {
         }
     }
 
-    private func BindingForFamily(family IFamily) string {
-        if family is LinearChoiceFamily || family is ResidualChoiceFamily || family is RegressionFamily {
-            if let identity = family.Identity {
-                return "family:" + identity + ":generic:" + GenericConfiguration()
+    private func BindingForFamily(family IFamily, identity string?) string {
+        if FamilySnapshot.IsBuiltin(family) {
+            if let id = identity {
+                return "family:" + id + ":generic:" + genericConfiguration
             }
         }
         return "runtime:" + Guid.NewGuid().ToString("N")
     }
 
-    // Callers hold gate; generic calibrations are bound to the actual head, not its name or path.
+    // Callers hold gate; bindings describe the private model snapshots, not caller-owned arrays.
     private func CurrentBinding(family string) string {
-        if families.TryGetValue(family, out let entry) {
-            if entry is LinearChoiceFamily || entry is ResidualChoiceFamily || entry is RegressionFamily {
-                if let identity = entry.Identity {
-                    return "family:" + identity + ":generic:" + GenericConfiguration()
-                }
-            }
-        }
         if familyBindings.TryGetValue(family, out let binding) {
             return binding
         }
-        return "generic:" + GenericConfiguration()
+        return genericBinding
     }
 
-    private func GenericConfiguration(head CosineAbstentionHead? = nil) string {
+    private func CalculateGenericConfiguration(head CosineAbstentionHead) string {
         let content = JsonObject()
         content["format"] = "hyperplane-generic-configuration-v1"
-        content["head"] = FamilyIdentity.GenericHead(head ?? Bundle.Head)
+        content["head"] = FamilyIdentity.GenericHead(head)
         content["choice_temperature"] = GenericTemperature
         return Hashing.Sha256Hex(CanonicalJson.Serialize(content))
     }
@@ -532,12 +544,14 @@ public class DecisionService {
     // ---- Families ------------------------------------------------------------------------------------------
 
     public func Family(name string) IFamily? {
+        var family IFamily? = nil
         lock gate {
             if families.TryGetValue(name, out let f) {
-                return f
+                family = f
             }
-            return nil
         }
+        if let f = family { return FamilySnapshot.CopyFamily(f) }
+        return nil
     }
 
     public func FamilyLineageHead(name string) string? {
@@ -549,15 +563,15 @@ public class DecisionService {
         }
     }
 
-    private func RecordFamilyLineage(family IFamily) {
+    private func RecordFamilyLineage(family IFamily, identity string?) {
         familyEvents.Remove(family.Name)
         if FamilyProvenance(family) != "fitted" {
             return
         }
-        guard let identity = family.Identity, let training = Js.Str(family.Report["training_sha256"]) else {
+        guard let id = identity, let training = Js.Str(family.Report["training_sha256"]) else {
             return
         }
-        if !FamilyIdentity.IsSha256(identity) || !FamilyIdentity.HasProvenance(family.Report) {
+        if !FamilyIdentity.IsSha256(id) || !FamilyIdentity.HasProvenance(family.Report) {
             return
         }
         let provenance = JsonObject()
@@ -567,7 +581,7 @@ public class DecisionService {
         trainingPayload["training_sha256"] = training
         let parent = FamilyHistory.Append("families", "training_data", trainingPayload, provenance, true)
         let payload = JsonObject()
-        payload["family_identity"] = identity
+        payload["family_identity"] = id
         payload["training_sha256"] = training
         familyEvents[family.Name] = FamilyHistory.Append("families", "fitted_family", payload, provenance, true, parent)
     }
@@ -590,10 +604,14 @@ public class DecisionService {
             throw ContractError("embedder_revision", "The family's vectors are not from this service's profile")
         }
         using let writer = OperationScope.Acquire(familyWriter)
+        let snapshot = FamilySnapshot.CopyFamily(family)
+        OperationScope.Check()
+        let identity = if FamilySnapshot.IsBuiltin(snapshot) { snapshot.Identity } else { nil }
+        let binding = BindingForFamily(snapshot, identity)
         if let store = familyStore {
-            store.CommitWithPublication(family, publish -> PublishFamily(family.Name, family, publish), OperationScope.Token)
+            store.CommitWithPublication(snapshot, publish -> PublishFamily(snapshot.Name, snapshot, identity, binding, publish), OperationScope.Token)
         } else {
-            PublishFamily(family.Name, family, () -> OperationScope.Check())
+            PublishFamily(snapshot.Name, snapshot, identity, binding, () -> OperationScope.Check())
         }
     }
 
@@ -603,7 +621,7 @@ public class DecisionService {
         }
     }
 
-    private func PublishFamily(name string, family IFamily?, persist Action) {
+    private func PublishFamily(name string, family IFamily?, identity string?, binding string?, persist Action) {
         while true {
             OperationScope.Check()
             let (version, snapshot) = QuestionSnapshot()
@@ -625,10 +643,16 @@ public class DecisionService {
                     continue
                 }
                 persist()
+                if families.TryGetValue(name, out let previous) {
+                    familyIdentities.Remove(previous)
+                }
                 if let entry = family {
                     families[name] = entry
-                    familyBindings[name] = BindingForFamily(entry)
-                    RecordFamilyLineage(entry)
+                    if FamilySnapshot.IsBuiltin(entry) {
+                        if let id = identity { familyIdentities[entry] = id }
+                    }
+                    familyBindings[name] = binding!!
+                    RecordFamilyLineage(entry, identity)
                 } else {
                     families.Remove(name)
                     familyBindings.Remove(name)
@@ -647,13 +671,15 @@ public class DecisionService {
     public func DeleteFamily(name string, cancellationToken CancellationToken = default(CancellationToken)) {
         using let operation = OperationScope.Enter(cancellationToken)
         using let writer = OperationScope.Acquire(familyWriter)
-        if Family(name) == nil {
+        var exists = false
+        lock gate { exists = families.ContainsKey(name) }
+        if !exists {
             throw ContractError("family_name", "Family is not registered", 404)
         }
         if let store = familyStore {
-            store.DeleteWithPublication(name, publish -> PublishFamily(name, nil, publish))
+            store.DeleteWithPublication(name, publish -> PublishFamily(name, nil, nil, nil, publish))
         } else {
-            PublishFamily(name, nil, () -> OperationScope.Check())
+            PublishFamily(name, nil, nil, nil, () -> OperationScope.Check())
         }
     }
 
@@ -667,7 +693,7 @@ public class DecisionService {
             throw ContractError("family_state", "Vectors do not match the family's profile")
         }
         let rows = family.AnswersWithCancellation(values, texts, OperationScope.Token)
-        let identity = family.Identity
+        let identity = IdentityOf(family)
         let provenance = FamilyProvenance(family)
         for row in rows {
             ApplyFamilyIdentity(row, identity, provenance)
@@ -854,6 +880,8 @@ public class DecisionService {
             },
             InputText(body["instructions_vec"])
         )
+        if let linear = family as LinearChoiceFamily { linear.MarkFitted() }
+        if let residual = family as ResidualChoiceFamily { residual.MarkFitted() }
         CommitFamily(family)
         let report = PublicReport(family.Report)
         report["identity"] = family.Identity
@@ -1029,6 +1057,7 @@ public class DecisionService {
         }
         let family = RegressionFamily.Fit(name, TextTag, values, y, form, seed, split, folds, repeats, alphas, extra, names, gammas, scales)
         family.Report["training_sha256"] = FamilyIdentity.RegressionTraining(originalValues, y, extra, texts)
+        family.MarkFitted()
         family.Report["source"] = source
         CommitFamily(family)
         let report = PublicReport(family.Report)
@@ -1074,7 +1103,7 @@ public class DecisionService {
             }
             classWeights = byClass
         }
-        return ResidualChoiceFamily.Fit(name, TextTag, Bundle.Head, question, states, target, labels, optionVectors, seed, split, groups, folds, maxEpochs, balanced, classWeights)
+        return ResidualChoiceFamily.Fit(name, TextTag, inferenceHead, question, states, target, labels, optionVectors, seed, split, groups, folds, maxEpochs, balanced, classWeights)
     }
 
     private func PublicReport(report JsonObject) JsonObject {
@@ -1188,7 +1217,17 @@ public class DecisionService {
     public func Question(handle string) RegisteredQuestion? {
         lock gate {
             if questions.TryGetValue(handle, out let q) {
-                return q
+                var scorer = q.Scorer
+                let name = Js.Str(Js.Get(q.Definition, "family")) ?? ""
+                let registered = families.GetValueOrDefault(name)
+                if (scorer is PreparedQuestion && Object.ReferenceEquals((scorer as PreparedQuestion)!!.Head, inferenceHead)) ||
+                    (scorer is ResidualQuestion && registered != nil && FamilySnapshot.IsBuiltin(registered!!)) {
+                    scorer = RegistryScorerView(scorer)
+                }
+                return RegisteredQuestion(
+                    (Js.Clone(q.Definition) as JsonObject)!!, scorer,
+                    q.Labels.ToArray(), q.Question.ToArray()
+                )
             }
             return nil
         }
@@ -1222,7 +1261,15 @@ public class DecisionService {
     }
 
     private func ApplyFamilyMetadata(row JsonObject, family IFamily) {
-        ApplyFamilyIdentity(row, family.Identity, FamilyProvenance(family))
+        ApplyFamilyIdentity(row, IdentityOf(family), FamilyProvenance(family))
+    }
+
+    private func IdentityOf(family IFamily?) string? {
+        guard let entry = family else { return nil }
+        lock gate {
+            if familyIdentities.TryGetValue(entry, out let identity) { return identity }
+        }
+        return entry.Identity
     }
 
     private func ApplyFamilyIdentity(row JsonObject, identity string?, provenance string) {
@@ -1247,12 +1294,17 @@ public class DecisionService {
         calibrated bool,
         entry IFamily?
     ) ResolvedQuestion {
-        let identity = entry?.Identity
+        let identity = IdentityOf(entry)
         let generic = scorer is PreparedQuestion
         let scorerIdentity = if generic {
             let content = JsonObject()
             content["format"] = "hyperplane-generic-scorer-v1"
-            content["configuration"] = GenericConfiguration((scorer as PreparedQuestion)!!.Head)
+            let head = (scorer as PreparedQuestion)!!.Head
+            content["configuration"] = if Object.ReferenceEquals(head, inferenceHead) {
+                genericConfiguration
+            } else {
+                CalculateGenericConfiguration(head)
+            }
             content["temperature"] = temperature
             Hashing.Sha256Hex(CanonicalJson.Serialize(content))
         } else {
@@ -1389,7 +1441,7 @@ public class DecisionService {
             if target.Count >= PreparedCapacity {
                 target.Remove(target.Keys.First())
             }
-            target[key] = scorer ?? PreparedQuestion(Bundle.Head, q, vectors)
+            target[key] = scorer ?? PreparedQuestion(inferenceHead, q, vectors)
             Interlocked.Increment(&PrewarmCount)
         }
         let result = target[key]
@@ -1437,7 +1489,7 @@ public class DecisionService {
 
     private func RegressionLines(family IRegressionFamily, rows [][]float32, ids []string, batch int32, cancellationToken CancellationToken) sequence[string] {
         cancellationToken.ThrowIfCancellationRequested()
-        let identity = family.Identity
+        let identity = IdentityOf(family)
         let provenance = FamilyProvenance(family)
         var offset = 0
         while offset < rows.Length {
