@@ -682,15 +682,15 @@ public class DecisionService {
             bytes.AddRange(Encoding.UTF8.GetBytes("hyperplane-text-index-v1"))
         }
         let handle = Hashing.Sha256Hex(bytes.ToArray())
-        lock gate {
-            OperationScope.Check()
-            let entry = IndexEntry(handle, rows, names, outcomeList)
-            entry.SetTag(values.Tag)
-            entry.InputKind = values.InputKind
-            indexes[handle] = entry
-            PublishRegistry()
-            return handle
-        }
+        Monitor.Enter(gate)
+        defer Monitor.Exit(gate)
+        OperationScope.Check()
+        let entry = IndexEntry(handle, rows, names, outcomeList)
+        entry.SetTag(values.Tag)
+        entry.InputKind = values.InputKind
+        indexes[handle] = entry
+        PublishRegistry()
+        return handle
     }
 
     public func Index(handle string?) IndexEntry {
@@ -720,19 +720,21 @@ public class DecisionService {
 
     public func DeleteIndex(handle string, cancellationToken CancellationToken = default(CancellationToken)) bool {
         using let operation = OperationScope.Enter(cancellationToken)
-        lock gate {
-            OperationScope.Check()
-            let removed = indexes.Remove(handle)
-            if removed { PublishRegistry() }
-            return removed
+        Monitor.Enter(gate)
+        defer Monitor.Exit(gate)
+        OperationScope.Check()
+        let removed = indexes.Remove(handle)
+        if removed {
+            PublishRegistry()
         }
+        return removed
     }
 
     public prop IndexCount int32 {
         get {
-            lock gate {
-                return indexes.Count
-            }
+            Monitor.Enter(gate)
+            defer Monitor.Exit(gate)
+            return indexes.Count
         }
     }
 

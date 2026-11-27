@@ -1,6 +1,7 @@
 // NativeAOT parity smoke for Hyperplane. Exercises the core library without downloads and prints a
 // deterministic summary; CI diffs the `dotnet run` (JIT) output against the NativeAOT binary's output.
 using System.Globalization;
+using System.Reflection;
 using System.Text.Json.Nodes;
 using Hyperplane;
 
@@ -177,6 +178,48 @@ var featureStore = new InMemoryOutcomeStore(featureTag);
 featureTag.Fields[0] = "changed";
 Check("feature tags detached", service.Index(featureIndex).Tag!.Fields[0] == "host"
     && featureStore.Tag.Fields[0] == "host");
+using (var cancel = new CancellationTokenSource())
+using (var started = new ManualResetEventSlim())
+using (var finished = new ManualResetEventSlim())
+using (var release = new ManualResetEventSlim())
+{
+    var gate = typeof(DecisionService).GetField("gate", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(service)!;
+    Exception? failure = null;
+    var worker = new Thread(() =>
+    {
+        started.Set();
+        try { service.DeleteIndex(featureIndex, cancel.Token); }
+        catch (Exception e) { failure = e; }
+        finished.Set();
+        release.Wait();
+    }) { IsBackground = true };
+    bool blocked;
+    Monitor.Enter(gate);
+    try
+    {
+        worker.Start();
+        blocked = started.Wait(TimeSpan.FromSeconds(5)) &&
+            SpinWait.SpinUntil(() => (worker.ThreadState & System.Threading.ThreadState.WaitSleepJoin) != 0,
+                TimeSpan.FromSeconds(5));
+        cancel.Cancel();
+    }
+    finally { Monitor.Exit(gate); }
+    try
+    {
+        var canceled = finished.Wait(TimeSpan.FromSeconds(5)) && failure is OperationCanceledException;
+        var read = Task.Run(() => service.IndexCount);
+        var released = read.Wait(TimeSpan.FromSeconds(5)) && read.Result == 1;
+        Check("defer releases lock on cancellation", blocked && canceled && released);
+        if (!released) throw new InvalidOperationException("The index lock was not released.");
+    }
+    finally
+    {
+        release.Set();
+        worker.Join(TimeSpan.FromSeconds(5));
+    }
+}
+Check("packaged index lock cleanup", service.IndexCount == 1 && service.DeleteIndex(featureIndex)
+    && service.IndexCount == 0 && !service.DeleteIndex(featureIndex));
 var request = Js.Parse(
     "{\"model\": \"" + service.Profile.Id + "\", \"state\": \"The invoice is overdue\", \"questions\": {"
     + "\"kind\": {\"type\": \"choice\", \"instructions\": \"Topic?\", \"criteria\": {\"billing\": \"Money\", \"support\": \"Help\", \"other\": null}},"
