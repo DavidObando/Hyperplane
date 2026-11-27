@@ -35,6 +35,259 @@ public class TableEmbedder : IEmbedder {
 
 public class DecisionTests {
     @Fact
+    public func NonStringReferencesDoNotCacheReaderDependentPlans() {
+        for value in[]string{"null", "0", "false", "{}", "[]"} {
+            for key in[]string{"question_ref", "QUESTION_REF"} {
+                for tail in[]string{
+                    "\"instructions\":\"prompt\",\"options\":[{\"label\":\"a\",\"vector\":[1,0]},{\"label\":\"b\",\"vector\":[0,1]}]",
+                    "\"instructions_vec\":[1,1],\"options\":[\"a\",\"b\"]"
+                } {
+                    let reader = CountingReader()
+                    let service = DecisionService(HeadBundle.Heuristic(2), reader)
+                    let body = "{\"state\":[1,0],\"questions\":{\"q\":{\"$key\":$value,$tail}}}"
+                    let request = JsonNode.Parse(body, JsonNodeOptions{PropertyNameCaseInsensitive: true})
+                    reader.Row = []float32{1, 0}
+                    service.Decide(request)
+                    let calls = reader.SyncCalls
+                    Assert.True(calls > 0)
+                    reader.Row = []float32{0, 1}
+                    let actual = Js.Write(service.Decide(request))
+                    Assert.Equal(calls * 2, reader.SyncCalls)
+                    let coldReader = CountingReader()
+                    coldReader.Row = []float32{0, 1}
+                    let cold = DecisionService(HeadBundle.Heuristic(2), coldReader)
+                    Assert.Equal(Js.Write(cold.Decide(request)), actual)
+                    Assert.Equal(calls, coldReader.SyncCalls)
+                }
+            }
+        }
+    }
+
+    @Fact
+    public func ReferenceOverrideCaseIsValidatedOnColdAndWarmRequests() {
+        let warm = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2))
+        let cold = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2))
+        let definition = Js.Parse(
+            "{\"instructions_vec\":[1,1],\"options\":[{\"label\":\"a\",\"vector\":[1,0]},{\"label\":\"b\",\"vector\":[0,1]}]}"
+        )!!.AsObject()
+        let reference = warm.RegisterQuestion(definition)
+        Assert.Equal(reference, cold.RegisterQuestion(definition))
+        let valid = "{\"state\":[1,0],\"questions\":{\"q\":{\"question_ref\":\"$reference\",\"threshold\":0.5,\"row_cap\":1,\"batch_size\":1,\"require_family_scorer\":false}}}"
+        let normal = JsonNode.Parse(valid, JsonNodeOptions{PropertyNameCaseInsensitive: true})
+        warm.Decide(normal)
+        for key in[]string{"question_ref", "threshold", "row_cap", "batch_size", "require_family_scorer"} {
+            let modified = valid.Replace("\"$key\"", "\"${key.ToUpperInvariant()}\"")
+            let invalid = JsonNode.Parse(modified, JsonNodeOptions{PropertyNameCaseInsensitive: true})
+            Assert.Equal("prewarm_override", Assert.Throws[ContractError](() -> cold.Decide(invalid)).Code)
+            Assert.Equal("prewarm_override", Assert.Throws[ContractError](() -> warm.Decide(invalid)).Code)
+        }
+        Assert.Equal(Js.Write(cold.Decide(normal)), Js.Write(warm.Decide(normal)))
+        using let cancel = CancellationTokenSource()
+        cancel.Cancel()
+        Assert.ThrowsAny[OperationCanceledException](() -> warm.Decide(normal, cancel.Token))
+    }
+
+    @Fact
+    public func SignedZeroChangesAreNotReusedAsIdenticalBindings() {
+        let service = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2))
+        let request = Js.Parse(
+            "{\"state\":[1,0],\"questions\":{\"q\":{\"instructions_vec\":[-0.0,1],\"options\":[{\"label\":\"a\",\"vector\":[1,0]},{\"label\":\"b\",\"vector\":[0,1]}]}}}"
+        )!!
+        service.Decide(request)
+        let previous = service.PrewarmCount
+        request["questions"]!!["q"]!!["instructions_vec"]!![0] = Js.Parse("0.0")
+        service.Decide(request)
+        Assert.True(service.PrewarmCount > previous)
+    }
+
+    @Fact
+    public func CachedJsonOptionsDoNotChangePropertyLookup() {
+        let body = "{\"state\":[1,0],\"questions\":{\"q\":{\"FAMILY\":\"cache\",\"instructions_vec\":[1,1],\"options\":[{\"label\":\"a\",\"vector\":[1,0]},{\"label\":\"b\",\"vector\":[0,1]}]}}}"
+        let service = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2), allowUnboundCalibration: true)
+        let fresh = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2), allowUnboundCalibration: true)
+        service.SetCalibration("cache", "Choice", 2.0)
+        fresh.SetCalibration("cache", "Choice", 2.0)
+        let insensitive = JsonNode.Parse(body, JsonNodeOptions{PropertyNameCaseInsensitive: true})
+        let sensitive = JsonNode.Parse(body)
+        let insensitiveResult = Js.Write(service.Decide(insensitive))
+        let expected = Js.Write(fresh.Decide(sensitive))
+        Assert.NotEqual(expected, insensitiveResult)
+        Assert.Equal(expected, Js.Write(service.Decide(sensitive)))
+    }
+
+    @Fact
+    public func TextQuestionsRemainReaderDependentAndNumericLabelsRemainDistinct() {
+        let reader = CountingReader()
+        let service = DecisionService(HeadBundle.Heuristic(2), reader)
+        let text = Js.Parse(
+            "{\"state\":[1,0],\"questions\":{\"q\":{\"instructions\":\"prompt\",\"options\":[\"a\",\"b\"]}}}"
+        )
+        service.Decide(text)
+        let calls = reader.SyncCalls
+        service.Decide(text)
+        Assert.True(reader.SyncCalls > calls)
+        let numeric = Js.Parse(
+            "{\"state\":[1,0],\"questions\":{\"q\":{\"instructions_vec\":[1,1],\"options\":[{\"label\":1,\"vector\":[1,0]},{\"label\":\"b\",\"vector\":[0,1]}]}}}"
+        )!!
+        Assert.NotNull(service.Decide(numeric)["answers"]!!["q"]!!["probabilities"]!!["1"])
+        numeric["questions"]!!["q"]!!["options"]!![0]!!["label"] = Js.Parse("1.0")
+        Assert.NotNull(service.Decide(numeric)["answers"]!!["q"]!!["probabilities"]!!["1.0"])
+    }
+
+    @Fact
+    public func CachedPlansFollowFamilyReplacementAndReferenceOverrides() {
+        let service = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2))
+        let vectors = [][]float32{[]float32{1, 0}, []float32{0, 1}}
+        let labels = []string{"a", "b"}
+        let first = LinearChoiceFamily(
+            "cached",
+            service.TextTag,
+            labels,
+            vectors,
+            [][]float64{[]float64{3, 0}, []float64{0, 1}},
+            []float64{0, 0},
+            1,
+            false,
+            JsonObject()
+        )
+        let second = LinearChoiceFamily(
+            "cached",
+            service.TextTag,
+            labels,
+            vectors,
+            [][]float64{[]float64{0, 1}, []float64{3, 0}},
+            []float64{0, 0},
+            1,
+            false,
+            JsonObject()
+        )
+        service.CommitFamily(first)
+        let question = Js.Parse(
+            "{\"family\":\"cached\",\"instructions_vec\":[1,1],\"options\":[{\"label\":\"a\",\"vector\":[1,0]},{\"label\":\"b\",\"vector\":[0,1]}]}"
+        )!!.AsObject()
+        let reference = service.RegisterQuestion(question)
+        let request = JsonObject()
+        request["state"] = Js.Parse("[1,0]")
+        let named = JsonObject()
+        named["q"] = question
+        request["questions"] = named
+        let before = Js.Write(service.Decide(request)["answers"]!!["q"]!!)
+        let typedBefore = Js.Write(service.Decide([]float32{1, 0}, reference)["answers"]!!["q"]!!)
+        service.CommitFamily(second)
+        let after = Js.Write(service.Decide(request)["answers"]!!["q"]!!)
+        let typedAfter = Js.Write(service.Decide([]float32{1, 0}, reference)["answers"]!!["q"]!!)
+        Assert.NotEqual(before, after)
+        Assert.NotEqual(typedBefore, typedAfter)
+        Assert.Equal(after, typedAfter)
+        named["q"] = Js.Parse("{\"question_ref\":\"$reference\",\"options\":[]}")
+        Assert.Equal("prewarm_override", Assert.Throws[ContractError](() -> service.Decide(request)).Code)
+    }
+
+    @Fact
+    public func ConcurrentEquivalentInlineRequestsRemainIndependent() {
+        let service = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2))
+        let body = "{\"state\":[1,0],\"questions\":{\"q\":{\"instructions_vec\":[1,1],\"options\":[{\"label\":\"a\",\"vector\":[1,0]},{\"label\":\"b\",\"vector\":[0,1]}]}}}"
+        let expected = Js.Write(service.Decide(Js.Parse(body)))
+        let workers = [16]Task
+        for i in 0 ... workers.Length {
+            workers[i] = Task.Run(
+                () -> {
+                    for _ in 0 ... 20 {
+                        Assert.Equal(expected, Js.Write(service.Decide(Js.Parse(body))))
+                    }
+                }
+            )
+        }
+        Task.WaitAll(workers)
+    }
+
+    @Fact
+    public func CachedInlineContentTracksMutationAndCalibration() {
+        let service = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2), allowUnboundCalibration: true)
+        let request = Js.Parse(
+            "{\"state\":[1,0],\"questions\":{\"q\":{\"family\":\"cache\",\"instructions_vec\":[1,1],\"options\":[{\"label\":\"a\",\"vector\":[1,0]},{\"label\":\"b\",\"vector\":[0,1]}]}}}"
+        )!!
+        let original = Js.Write(service.Decide(request))
+        Assert.Equal(original, Js.Write(service.Decide(Js.Clone(request))))
+        request["questions"]!!["q"]!!["options"]!![0]!!["label"] = "changed"
+        let changed = service.Decide(request)
+        Assert.NotNull(changed["answers"]!!["q"]!!["probabilities"]!!["changed"])
+        request["questions"]!!["q"]!!["options"]!![0]!!["vector"] = Js.Parse("[0,1]")
+        let changedVector = Js.Write(service.Decide(request))
+        Assert.NotEqual(Js.Write(changed), changedVector)
+        service.SetCalibration("cache", "Choice", 2.0)
+        Assert.NotEqual(changedVector, Js.Write(service.Decide(request)))
+    }
+
+    @Fact
+    public func TypedDecideMatchesJsonAndValidatesStateAndCancellation() {
+        let service = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2))
+        let question = Js.Parse(
+            "{\"instructions_vec\":[1,1],\"options\":[{\"label\":\"a\",\"vector\":[1,0]},{\"label\":\"b\",\"vector\":[0,1]}]}"
+        )!!.AsObject()
+        let reference = service.RegisterQuestion(question)
+        let json = JsonObject()
+        json["state"] = Js.Parse("[1,0]")
+        json["questions"] = JsonObject()
+        json["questions"]!!["q"] = JsonObject()
+        json["questions"]!!["q"]!!["question_ref"] = reference
+        let expected = Js.Write(service.Decide(json))
+        Assert.Equal(expected, Js.Write(service.Decide([]float32{1, 0}, reference)))
+        Assert.Equal("invalid_vector", Assert.Throws[ContractError](() -> service.Decide([]float32{1}, reference)).Code)
+        Assert.Equal(
+            "invalid_vector",
+            Assert.Throws[ContractError](() -> service.Decide([]float32{Single.NaN, 0}, reference)).Code
+        )
+        Assert.Equal("zero_vector", Assert.Throws[ContractError](() -> service.Decide([]float32{0, 0}, reference)).Code)
+        Assert.Equal(
+            "question_handle",
+            Assert.Throws[ContractError](() -> service.Decide([]float32{1, 0}, "missing")).Code
+        )
+        using let cancel = CancellationTokenSource()
+        cancel.Cancel()
+        Assert.ThrowsAny[OperationCanceledException](() -> service.Decide([]float32{1, 0}, reference, cancel.Token))
+    }
+
+    @Fact
+    public func DecisionAllocationBudgetAt768Dimensions() {
+        let service = DecisionService(HeadBundle.Heuristic(768), DeterministicEmbedder(768))
+        let vector = [768]float32
+        vector[0] = 1
+        let question = JsonObject()
+        question["instructions_vec"] = Js.FromVector(vector)
+        let options = JsonArray()
+        for i in 0 ... 4 {
+            let option = JsonObject()
+            option["label"] = "c$i"
+            option["vector"] = Js.FromVector(vector)
+            Js.Add(options, option)
+        }
+        question["options"] = options
+        let reference = service.RegisterQuestion(question)
+        let request = JsonObject()
+        request["state"] = Js.FromVector(vector)
+        let named = JsonObject()
+        named["q"] = question
+        request["questions"] = named
+        for _ in 0 ... 5 {
+            service.Decide(request)
+            service.Decide(vector, reference)
+        }
+        let inlineStart = GC.GetAllocatedBytesForCurrentThread()
+        for _ in 0 ... 10 {
+            service.Decide(request)
+        }
+        let inlineBytes = (GC.GetAllocatedBytesForCurrentThread() - inlineStart) / 10
+        let typedStart = GC.GetAllocatedBytesForCurrentThread()
+        for _ in 0 ... 10 {
+            service.Decide(vector, reference)
+        }
+        let typedBytes = (GC.GetAllocatedBytesForCurrentThread() - typedStart) / 10
+        Assert.True(inlineBytes < 100000, "inline allocated $inlineBytes bytes")
+        Assert.True(typedBytes < 30000, "typed allocated $typedBytes bytes")
+    }
+
+    @Fact
     public func QuestionEmbeddingDoesNotHoldTheRegistryGate() {
         let embedder = BlockingEmbedder()
         let service = DecisionService(HeadBundle.Heuristic(2), embedder)

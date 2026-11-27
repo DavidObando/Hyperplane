@@ -4,6 +4,7 @@ import Hyperplane
 import System
 import System.Collections.Generic
 import System.IO
+import System.Reflection
 import System.Text.Json.Nodes
 import System.Threading
 import Xunit
@@ -69,6 +70,195 @@ public class SnapshotProbe : IChoiceFamily, IChoiceScorer {
 }
 
 public class ConcurrentSnapshotTests {
+    private func InlinePlanCount(service DecisionService) int32 {
+        let field = typeof(DecisionService).GetField("registry", BindingFlags.Instance | BindingFlags.NonPublic)!!
+        let snapshot = (field.GetValue(service) as DecisionRegistry)!!
+        let plans = typeof(DecisionRegistry).GetField("InlinePlans")!!.GetValue(snapshot) as System
+            .Collections
+            .ICollection
+        return plans!!.Count
+    }
+
+    @Fact
+    public func OversizedRequestFamilyIsNotRetainedByInlineCache() {
+        let service = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2))
+        let request = Js.Parse(
+            "{\"state\":[1,0],\"family\":\"x\",\"questions\":{\"q\":{\"family\":\"local\",\"instructions_vec\":[1,1],\"options\":[{\"label\":\"a\",\"vector\":[1,0]},{\"label\":\"b\",\"vector\":[0,1]}]}}}"
+        )!!
+        request["family"] = String('x', 131073)
+        let first = Js.Write(service.Decide(request))
+        Assert.Equal(first, Js.Write(service.Decide(request)))
+        Assert.Equal(0, InlinePlanCount(service))
+        request["family"] = String('x', 131072)
+        Assert.Equal(first, Js.Write(service.Decide(request)))
+        Assert.Equal(1, InlinePlanCount(service))
+    }
+
+    @Fact
+    public func InlineComparisonDoesNotBlockOtherReadersOrRegistryPublication() {
+        let service = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2))
+        let request = Js.Parse(
+            "{\"state\":[1,0],\"questions\":{\"q\":{\"instructions_vec\":[1,1],\"options\":[{\"label\":\"a\",\"vector\":[1,0]},{\"label\":\"b\",\"vector\":[0,1]}]}}}"
+        )!!
+        let expected = Js.Write(service.Decide(request))
+        using let reached = ManualResetEventSlim()
+        using let resume = ManualResetEventSlim()
+        let deciding = TestWorker.Run(
+            () -> {
+                using let probe = OperationProbe.Enter(
+                    (phase string) -> {
+                        if phase == "inline-plan-compare" {
+                            reached.Set()
+                            if !resume.Wait(TimeSpan.FromSeconds(10)) {
+                                throw TimeoutException()
+                            }
+                        }
+                    }
+                )
+                return service.Decide(request)
+            }
+        )
+        try {
+            Assert.True(reached.Wait(TimeSpan.FromSeconds(5)))
+            let another = TestWorker.Run(() -> service.Decide(Js.Clone(request)))
+            Assert.True(another.Wait(TimeSpan.FromSeconds(3)), "Inline hit held the cache gate")
+            Assert.Equal(expected, Js.Write(another.Result))
+            let writer = TestWorker.Run(() -> service.SetCalibration("unrelated", "Choice", 2.0))
+            Assert.True(writer.Wait(TimeSpan.FromSeconds(3)), "Inline comparison blocked registry publication")
+        } finally {
+            resume.Set()
+            deciding.GetAwaiter().GetResult()
+        }
+        Assert.Equal(expected, Js.Write(deciding.Result))
+    }
+
+    @Fact
+    public func ConcurrentInlinePublicationRetriesAndDeduplicates() {
+        for duplicate in[]bool{true, false} {
+            let service = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2))
+            let request = Js.Parse(
+                "{\"state\":[1,0],\"questions\":{\"q\":{\"instructions_vec\":[1,1],\"options\":[{\"label\":\"a\",\"vector\":[1,0]},{\"label\":\"b\",\"vector\":[0,1]}]}}}"
+            )!!
+            let other = Js.Clone(request)!!
+            if !duplicate {
+                other["questions"]!!["q"]!!["options"]!![0]!!["label"] = "other"
+            }
+            using let reached = ManualResetEventSlim()
+            using let resume = ManualResetEventSlim()
+            let deciding = TestWorker.Run(
+                () -> {
+                    using let probe = OperationProbe.Enter(
+                        (phase string) -> {
+                            if phase == "inline-plan-publish" {
+                                reached.Set()
+                                if !resume.Wait(TimeSpan.FromSeconds(10)) {
+                                    throw TimeoutException()
+                                }
+                            }
+                        }
+                    )
+                    return service.Decide(request)
+                }
+            )
+            try {
+                Assert.True(reached.Wait(TimeSpan.FromSeconds(5)))
+                let competing = TestWorker.Run(() -> service.Decide(other))
+                Assert.True(competing.Wait(TimeSpan.FromSeconds(3)), "Publication blocked competing work")
+                Assert.Equal(1, InlinePlanCount(service))
+            } finally {
+                resume.Set()
+                deciding.GetAwaiter().GetResult()
+            }
+            Assert.Equal(
+                if duplicate {
+                    1
+                } else {
+                    2
+                },
+                InlinePlanCount(service)
+            )
+            Assert.Equal(Js.Write(deciding.Result), Js.Write(service.Decide(request)))
+            for i in 0 ... 6 {
+                other["questions"]!!["q"]!!["options"]!![0]!!["label"] = "variant-$i"
+                service.Decide(other)
+            }
+            Assert.True(InlinePlanCount(service) <= 4)
+        }
+    }
+
+    @Fact
+    public func InlineComparisonObservesCancellation() {
+        let service = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2))
+        let request = Js.Parse(
+            "{\"state\":[1,0],\"questions\":{\"q\":{\"instructions_vec\":[1,1],\"options\":[{\"label\":\"a\",\"vector\":[1,0]},{\"label\":\"b\",\"vector\":[0,1]}]}}}"
+        )!!
+        service.Decide(request)
+        using let reached = ManualResetEventSlim()
+        using let resume = ManualResetEventSlim()
+        using let cancel = CancellationTokenSource()
+        let deciding = TestWorker.Run(
+            () -> {
+                using let probe = OperationProbe.Enter(
+                    (phase string) -> {
+                        if phase == "inline-plan-compare" {
+                            reached.Set()
+                            if !resume.Wait(TimeSpan.FromSeconds(10)) {
+                                throw TimeoutException()
+                            }
+                        }
+                    }
+                )
+                return service.Decide(request, cancel.Token)
+            }
+        )
+        try {
+            Assert.True(reached.Wait(TimeSpan.FromSeconds(5)))
+            cancel.Cancel()
+        } finally {
+            resume.Set()
+        }
+        let error = Assert.ThrowsAny[OperationCanceledException](() -> deciding.GetAwaiter().GetResult())
+        Assert.Equal(cancel.Token, error.CancellationToken)
+        service.Decide(request)
+    }
+
+    @Fact
+    public func CanceledInlinePublicationDoesNotPublishPlan() {
+        let service = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2))
+        let request = Js.Parse(
+            "{\"state\":[1,0],\"questions\":{\"q\":{\"instructions_vec\":[1,1],\"options\":[{\"label\":\"a\",\"vector\":[1,0]},{\"label\":\"b\",\"vector\":[0,1]}]}}}"
+        )!!
+        using let reached = ManualResetEventSlim()
+        using let resume = ManualResetEventSlim()
+        using let cancel = CancellationTokenSource()
+        let deciding = TestWorker.Run(
+            () -> {
+                using let probe = OperationProbe.Enter(
+                    (phase string) -> {
+                        if phase == "inline-plan-publish" {
+                            reached.Set()
+                            if !resume.Wait(TimeSpan.FromSeconds(10)) {
+                                throw TimeoutException()
+                            }
+                        }
+                    }
+                )
+                return service.Decide(request, cancel.Token)
+            }
+        )
+        try {
+            Assert.True(reached.Wait(TimeSpan.FromSeconds(5)))
+            cancel.Cancel()
+        } finally {
+            resume.Set()
+        }
+        let error = Assert.ThrowsAny[OperationCanceledException](() -> deciding.GetAwaiter().GetResult())
+        Assert.Equal(cancel.Token, error.CancellationToken)
+        Assert.Equal(0, InlinePlanCount(service))
+        service.Decide(request)
+        Assert.Equal(1, InlinePlanCount(service))
+    }
+
     @Fact
     public func DiagnosticsFilterCustomIdentitiesWithoutChangingAnswers() {
         let events = List[DecisionDiagnostic]()

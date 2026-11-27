@@ -275,6 +275,18 @@ var questionRef = service.RegisterQuestion(new JsonObject
     ["options"] = Js.Clone(choice["options"]),
 });
 Line("question.handle", questionRef);
+var typedRef = service.RegisterQuestion(new JsonObject
+{
+    ["type"] = "Choice",
+    ["instructions_vec"] = Js.FromVector(question),
+    ["options"] = Js.Clone(choice["options"]),
+});
+var typedRequest = new JsonObject
+{
+    ["state"] = Js.FromVector(rows[0]),
+    ["questions"] = new JsonObject { ["q"] = new JsonObject { ["question_ref"] = typedRef } },
+};
+Check("typed decision matches JSON", Canon(service.Decide(rows[0], typedRef)) == Canon(service.Decide(typedRequest)));
 var streamed = service.StreamIndex(handle, new JsonObject { ["question_ref"] = questionRef, ["batch_size"] = 16 }).ToArray();
 var streamedRows = streamed.Sum(l => Js.Arr(Js.Parse(l)!["rows"])!.Count);
 Line("index_apply.lines", streamed.Length.ToString(CultureInfo.InvariantCulture));
