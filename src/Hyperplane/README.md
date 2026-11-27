@@ -146,8 +146,10 @@ Calibration records are bound to family and generic-head identity. See
 for the canonical format and its limits.
 The service snapshots its generic head at construction and built-in families on registration. `Family(name)`
 returns a detached copy; edit it and call `CommitFamily` to publish changes. Changing model parameters removes
-the old training-provenance claim. Create a new service to use an edited generic head. Custom families remain
-caller-owned. Do not mutate inputs concurrently with snapshotting.
+the old training-provenance claim. `RegressionAnswers` scores caller-owned built-in regression families using
+a detached snapshot, stripping stale provenance from that snapshot without modifying the caller's family.
+Registered decisions retain their cached fast path. Create a new service to use an edited generic head. Custom
+families remain caller-owned. Do not mutate inputs concurrently with snapshotting.
 To measure decision latency, allocations and four-worker throughput with a real head, run
 `dotnet run -c Release --project test/Hyperplane.ServerConcurrency -- --identity-benchmark "$HYPERPLANE_VENN1_DIR"`.
 Previously quarantined manifests are not automatically reinstated; validate them before restoring their

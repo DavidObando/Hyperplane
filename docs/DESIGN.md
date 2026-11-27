@@ -177,11 +177,15 @@ Inference, identity and calibration bindings use those private snapshots; changi
 does not change that service. Construct another service to use an edited head. `Family(name)` returns a
 detached built-in family: edit it and call `CommitFamily` to publish a replacement. A modified fitted or
 legacy model loses its unverified training/split claims and is published as `caller`, with no training lineage.
+`RegressionAnswers` also snapshots caller-owned built-in regression families before scoring, so scores and
+metadata describe the same model. Editing a fitted or legacy family strips its unverified training/split
+claims from that snapshot without changing the caller's object; unchanged verified claims remain intact.
 `IFamily.Identity` on a caller-owned built-in remains computed from its current mutable contents. Generic and
 residual scorers returned by `Question` are opaque views rather than exposing registry-owned mutable weights.
 Do not mutate inputs concurrently with snapshotting or publication. Snapshot copies and identity hashes are
-paid at construction/registration rather than on every decision; `Family` also makes a copy. Custom families
-remain caller-owned, are not snapshotted, and their identity and scorer mutability remain their responsibility.
+paid at construction/registration rather than on every registered decision; `Family` and caller-owned built-in
+regression scoring also make copies. Custom families remain caller-owned, are not snapshotted, and their identity
+and scorer mutability remain their responsibility.
 Direct built-in `Save` and `FamilyStore.Commit` reject training or split claims if the current identity differs
 from the fitted/loaded identity, or if those claims were caller-supplied. Refit, or remove both
 `training_sha256` and `split_hashes` before saving without verified training provenance.

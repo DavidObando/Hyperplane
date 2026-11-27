@@ -573,6 +573,102 @@ public class FamilyServiceTests {
     }
 
     @Fact
+    public func DetachedRidgeScoringUsesTruthfulSnapshot() { CheckDetachedRegression("ridge") }
+
+    @Fact
+    public func DetachedKernelScoringUsesTruthfulSnapshot() { CheckDetachedRegression("kernel_ridge") }
+
+    @Fact
+    public func CustomRegressionScoringRemainsCallerOwned() {
+        let service = Service()
+        let family = ProbeRegressionFamily(service.TextTag)
+        let answer = service.RegressionAnswers(family, [][]float32{Option(0)})[0]
+        Assert.Equal(1, family.Calls)
+        Assert.Equal("custom", Js.Str(answer["family_provenance"]))
+        Assert.Null(Js.Str(answer["family_identity"]))
+    }
+
+    private func CheckDetachedRegression(form string) {
+        let home = Home()
+        try {
+            let service = Service(home)
+            let examples = JsonArray()
+            let random = Random(23)
+            for i in 0 ... 30 {
+                let row = JsonObject()
+                row["state"] = Js.FromVector(Noisy(i % 3, random))
+                row["value"] = i
+                Js.Add(examples, row)
+            }
+            let body = JsonObject()
+            body["objective"] = "regress"
+            body["form"] = form
+            body["target"] = "value"
+            body["examples"] = examples
+            body["alphas"] = Js.Parse("[1]")
+            body["gammas"] = Js.Parse("[1]")
+            body["cv"] = Js.Parse("{\"folds\":2,\"repeats\":1}")
+            let report = service.RegisterFamily(form, body)
+            let id = Js.Str(report["identity"])!!
+            let family = (service.Family(form) as RegressionFamily)!!
+            let inputs = [][]float32{Option(0), Option(1)}
+            using let cancellation = CancellationTokenSource()
+            cancellation.Cancel()
+            Assert.ThrowsAny[OperationCanceledException](() -> service.RegressionAnswers(family, inputs, nil, cancellation.Token))
+            let unchanged = service.RegressionAnswers(family, inputs)
+            for answer in unchanged {
+                Assert.Equal("fitted", Js.Str(answer["family_provenance"]))
+                Assert.Equal(id, Js.Str(answer["family_identity"]))
+                Assert.Equal(id, Js.Str(answer["scorer_identity"]))
+            }
+            Assert.Equal(Js.Num(Decide(service, form, Option(0), "Score")["score"]), Js.Num(unchanged[0]["score"]))
+
+            let path = Path.Combine(home, "legacy")
+            let manifest = family.Save(path)
+            manifest.Remove("identity")
+            manifest.Remove("training_sha256")
+            manifest.Remove("split_hashes")
+            manifest["report"]!!.AsObject().Remove("training_sha256")
+            manifest["report"]!!.AsObject().Remove("split_hashes")
+            let legacy = RegressionFamily.Load(manifest, path)
+            let legacyAnswer = service.RegressionAnswers(legacy, inputs)[0]
+            Assert.Equal("legacy", Js.Str(legacyAnswer["family_provenance"]))
+            Assert.Equal(legacy.Identity, Js.Str(legacyAnswer["family_identity"]))
+
+            if form == "ridge" { family.Head.Coef!![0] += 1.0 }
+            else { family.Head.Dual!![0] += 1.0 }
+            let callerIdentity = family.Identity
+            let digest = Js.Str(family.Report["training_sha256"])
+            let direct = family.Answers(inputs, nil)
+            let changed = service.RegressionAnswers(family, inputs)
+            for i in 0 ... inputs.Length {
+                Assert.Equal("caller", Js.Str(changed[i]["family_provenance"]))
+                Assert.NotEqual(callerIdentity, Js.Str(changed[i]["family_identity"]))
+                Assert.Equal(Js.Str(changed[i]["family_identity"]), Js.Str(changed[i]["scorer_identity"]))
+                Assert.Equal(Js.Num(direct[i]["score"]), Js.Num(changed[i]["score"]))
+            }
+            Assert.Equal(callerIdentity, family.Identity)
+            Assert.Equal(digest, Js.Str(family.Report["training_sha256"]))
+            let caller = RegressionFamily("manual", family.Tag, family.Head, family.Report)
+            caller.Report["training_sha256"] = Js.Clone(family.Report["training_sha256"])
+            caller.Report["split_hashes"] = Js.Clone(family.Report["split_hashes"])
+            let callerAnswer = service.RegressionAnswers(caller, inputs)[0]
+            Assert.Equal("caller", Js.Str(callerAnswer["family_provenance"]))
+            Assert.NotEqual(caller.Identity, Js.Str(callerAnswer["family_identity"]))
+            let registry = Decide(service, form, Option(0), "Score")
+            Assert.Equal(id, Js.Str(registry["family_identity"]))
+            Assert.Equal("fitted", Js.Str(registry["family_provenance"]))
+            service.CommitFamily(family)
+            let committed = Decide(service, form, Option(0), "Score")
+            Assert.Equal(Js.Str(changed[0]["family_identity"]), Js.Str(committed["family_identity"]))
+            Assert.Equal(Js.Num(changed[0]["score"]), Js.Num(committed["score"]))
+            Assert.Equal("caller", Js.Str(committed["family_provenance"]))
+        } finally {
+            Directory.Delete(home, true)
+        }
+    }
+
+    @Fact
     public func RegressionIdentitiesSurviveCrossProcessAndTrackTargets() {
         let home = Home()
         try {

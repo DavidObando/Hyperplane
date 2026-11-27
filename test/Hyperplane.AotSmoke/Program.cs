@@ -290,6 +290,16 @@ Line("regression.identity", regression.Identity ?? "<unavailable>");
 Line("regression.training.sha256", Js.Str(regression.Report["training_sha256"]) ?? "<unavailable>");
 Line("regression.predict", string.Join(",", prices.Select(F)));
 Check("regression recovers targets", Math.Abs(prices[2] - 20.0) < 2.0);
+var regressionRows = new[] { x[0].Select(v => (float)v).ToArray() };
+var fittedAnswer = service.RegressionAnswers(regression, regressionRows, null, default)[0];
+regression.Head.Coef![0] += 0.5;
+var editedAnswer = service.RegressionAnswers(regression, regressionRows, null, default)[0];
+var fittedProvenance = Js.Str(fittedAnswer["family_provenance"]);
+var editedProvenance = Js.Str(editedAnswer["family_provenance"]);
+Line("regression.answer.provenance", $"{fittedProvenance},{editedProvenance}");
+Check("edited regression loses fitted provenance",
+    fittedProvenance == "fitted" && editedProvenance == "caller" &&
+    Js.Str(fittedAnswer["family_identity"]) != Js.Str(editedAnswer["family_identity"]));
 
 // 9. Event history/temperature calibration on synthetic logits.
 var calRng = new Rng(5);

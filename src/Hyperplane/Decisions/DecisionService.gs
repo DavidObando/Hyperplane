@@ -692,9 +692,21 @@ public class DecisionService {
         if !VectorMath.CheckRows(values, Dimensions) {
             throw ContractError("family_state", "Vectors do not match the family's profile")
         }
-        let rows = family.AnswersWithCancellation(values, texts, OperationScope.Token)
-        let identity = IdentityOf(family)
-        let provenance = FamilyProvenance(family)
+        var scorer = family
+        var cachedIdentity string? = nil
+        if family is RegressionFamily {
+            lock gate {
+                if familyIdentities.TryGetValue(family, out let registered) {
+                    cachedIdentity = registered
+                }
+            }
+            if cachedIdentity == nil {
+                scorer = (FamilySnapshot.CopyFamily(family) as IRegressionFamily)!!
+            }
+        }
+        let rows = scorer.AnswersWithCancellation(values, texts, OperationScope.Token)
+        let identity = cachedIdentity ?? scorer.Identity
+        let provenance = FamilyProvenance(scorer)
         for row in rows {
             ApplyFamilyIdentity(row, identity, provenance)
         }

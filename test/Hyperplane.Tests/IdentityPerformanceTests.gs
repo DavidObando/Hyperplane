@@ -7,6 +7,38 @@ import Xunit
 
 public class IdentityPerformanceTests {
     @Fact
+    public func RegisteredRegressionDecisionsDoNotCopyOrRehashTheModel() {
+        let dimensions = 768
+        let service = DecisionService(HeadBundle.Heuristic(dimensions))
+        let basis = [512][]float64
+        for i in 0 ... basis.Length {
+            basis[i] = [dimensions]float64
+            basis[i][i] = 1.0
+        }
+        let head = RegressionHead(
+            "kernel_ridge", true, nil, nil, basis, [512]float64, 0.0, 1.0, nil, nil, nil,
+            []string{}, []float64{-1, 1}, false
+        )
+        service.CommitFamily(RegressionFamily("regression", service.TextTag, head, JsonObject()))
+        let vector = [dimensions]float32
+        vector[0] = 1.0f
+        let question = JsonObject()
+        question["type"] = "Score"
+        question["family"] = "regression"
+        let questions = JsonObject()
+        questions["q"] = question
+        let request = JsonObject()
+        request["state"] = Js.FromVector(vector)
+        request["questions"] = questions
+        service.Decide(request)
+        service.Decide(request)
+        let start = GC.GetAllocatedBytesForCurrentThread()
+        for i in 0 ... 6 { service.Decide(request) }
+        let bytes = (GC.GetAllocatedBytesForCurrentThread() - start) / 6
+        Assert.True(bytes < 1500000L, "Registry regression allocated $bytes bytes per decision")
+    }
+
+    @Fact
     public func GenericDecisionsDoNotRehashTheHead() {
         CheckAllocations(false)
     }
