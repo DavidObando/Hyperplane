@@ -99,7 +99,7 @@ fields rather than claiming `false`.
 `CachedEmbedder.Embed` and `EmbedAsync` use the inner vector-only batch APIs. Information requests refresh
 vector-only cache hits when the reader can provide information, retaining the newly computed vector with
 its information. New vector-only entries use `.vector` files; information-bearing entries are stored
-atomically in separate information-category files. For competing results the cache selects a single
+atomically in separate information-category files. In memory, each key retains only the best
 vector-and-info pair, preferring a known truncation warning, then more complete information; it never
 combines fields from different vectors. This can leave a token count unreported when only another vector
 has that count. Existing `.embedding`, `.embedding-partial` and vector-only `.f32` entries remain readable;

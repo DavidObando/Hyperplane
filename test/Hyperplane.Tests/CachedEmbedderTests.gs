@@ -4,6 +4,7 @@ import Hyperplane
 import System
 import System.Diagnostics
 import System.IO
+import System.Runtime.CompilerServices
 import System.Text.Json.Nodes
 import System.Threading
 import System.Threading.Tasks
@@ -129,6 +130,8 @@ public class PartialRaceReader : IEmbedderWithInfo {
                 EmbeddingRow([]float32{1, 0}, EmbeddingInfo(23, nil))
             } else if mode == "true" {
                 EmbeddingRow([]float32{0, 1}, EmbeddingInfo(nil, true))
+            } else if mode == "true2" {
+                EmbeddingRow([]float32{1, 0}, EmbeddingInfo(nil, true))
             } else if mode == "false" {
                 EmbeddingRow([]float32{0.6F, 0.8F}, EmbeddingInfo(12, false))
             } else {
@@ -147,6 +150,75 @@ public class PartialRaceReader : IEmbedderWithInfo {
 }
 
 public class CachedEmbedderTests {
+    @MethodImpl(MethodImplOptions.NoInlining)
+    private func UpgradeAndRelease(cache CachedEmbedder) WeakReference {
+        let vector = cache.Embed([]string{"upgrade"})[0]
+        let reference = WeakReference(vector)
+        cache.EmbedWithInfo([]string{"upgrade"})
+        return reference
+    }
+
+    @MethodImpl(MethodImplOptions.NoInlining)
+    private func EvictAndRelease(cache CachedEmbedder) WeakReference {
+        let vector = cache.Embed([]string{"evicted"})[0]
+        let reference = WeakReference(vector)
+        cache.Embed([]string{"replacement"})
+        return reference
+    }
+
+    @Fact
+    public func UpgradesAndEvictionReleaseObsoleteVectors() {
+        let reader = InformedReader()
+        let cache = CachedEmbedder(reader, capacity: 1)
+        let upgraded = UpgradeAndRelease(cache)
+        for i in 0 ... 3 {
+            GC.Collect()
+            GC.WaitForPendingFinalizers()
+        }
+        Assert.False(upgraded.IsAlive)
+        Assert.True(cache.EmbedWithInfo([]string{"upgrade"})[0].Info!!.Truncated!!)
+        let evicted = EvictAndRelease(cache)
+        for i in 0 ... 3 {
+            GC.Collect()
+            GC.WaitForPendingFinalizers()
+        }
+        Assert.False(evicted.IsAlive)
+        let previousCalls = reader.VectorCalls
+        cache.Embed([]string{"evicted"})
+        Assert.Equal(previousCalls + 1, reader.VectorCalls)
+        GC.KeepAlive(cache)
+    }
+
+    @Fact
+    public func SamePriorityRacesKeepTheFirstCompletedVectorAndInformation() {
+        for firstFinisher in[]string{"true", "true2"} {
+            let reader = PartialRaceReader()
+            let cache = CachedEmbedder(reader)
+            reader.Mode = if firstFinisher == "true" {
+                "true2"
+            } else {
+                "true"
+            }
+            reader.AfterInfo = () -> {
+                reader.AfterInfo = nil
+                reader.Mode = firstFinisher
+                cache.EmbedWithInfoAsync([]string{"race"}).GetAwaiter().GetResult()
+            }
+            let first = cache.EmbedWithInfo([]string{"race"})[0]
+            let second = cache.EmbedWithInfo([]string{"race"})[0]
+            let vector = if firstFinisher == "true" {
+                []float32{0, 1}
+            } else {
+                []float32{1, 0}
+            }
+            Assert.Equal(vector, first.Vector)
+            Assert.Equal(vector, second.Vector)
+            Assert.True(first.Info!!.Truncated!!)
+            Assert.Null(first.Info!!.TokenCount)
+            Assert.Equal(2, reader.Calls)
+        }
+    }
+
     @Fact
     public func SeparateProcessesPreserveIncomparablePartialInformation() {
         let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))

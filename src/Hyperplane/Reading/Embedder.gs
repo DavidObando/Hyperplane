@@ -115,22 +115,18 @@ public shared class Hashing {
 
 internal data class CachedEmbedding(Row EmbeddingRow, InfoChecked bool)
 
-internal class CachedEmbeddingCandidates {
-    public let Items Dictionary[int32, CachedEmbedding] = Dictionary[int32, CachedEmbedding]()
-}
-
 // Wraps an embedder with an in-memory LRU cache and an optional directory of float32 blobs.
 public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability {
     private let inner IEmbedder
     private let capacity int32
     private let directory string?
     private let gate Object = Object()
-    private let entries Dictionary[
+    private let entries Dictionary[string, LinkedListNode[KeyValuePair[string, CachedEmbedding]]] = Dictionary[
         string,
-        LinkedListNode[KeyValuePair[string, CachedEmbeddingCandidates]]
-    ] = Dictionary[string, LinkedListNode[KeyValuePair[string, CachedEmbeddingCandidates]]]()
-    private let order LinkedList[KeyValuePair[string, CachedEmbeddingCandidates]] = LinkedList[
-        KeyValuePair[string, CachedEmbeddingCandidates]
+        LinkedListNode[KeyValuePair[string, CachedEmbedding]]
+    ]()
+    private let order LinkedList[KeyValuePair[string, CachedEmbedding]] = LinkedList[
+        KeyValuePair[string, CachedEmbedding]
     ]()
 
     public var Hits int64 = 0
@@ -298,7 +294,7 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability {
             if entries.TryGetValue(key, out let node) {
                 order.Remove(node)
                 order.AddFirst(node)
-                memory = Best(node.Value.Value)
+                memory = node.Value.Value
             }
         }
         if let cached = memory && !withInfo {
@@ -430,19 +426,15 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability {
     private func Remember(key string, value CachedEmbedding) CachedEmbedding {
         lock gate {
             if entries.TryGetValue(key, out let existing) {
-                let candidates = existing.Value.Value
-                let priority = Priority(value)
-                if !candidates.Items.ContainsKey(priority) {
-                    candidates.Items[priority] = value
-                }
                 order.Remove(existing)
-                order.AddFirst(existing)
-                return Best(candidates)
+                if Priority(existing.Value.Value) >= Priority(value) {
+                    order.AddFirst(existing)
+                    return existing.Value.Value
+                }
+                entries.Remove(key)
             }
 
-            let candidates = CachedEmbeddingCandidates()
-            candidates.Items[Priority(value)] = value
-            let node = order.AddFirst(KeyValuePair[string, CachedEmbeddingCandidates](key, candidates))
+            let node = order.AddFirst(KeyValuePair[string, CachedEmbedding](key, value))
             entries[key] = node
             while entries.Count > capacity {
                 let last = order.Last!!
@@ -451,15 +443,6 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability {
             }
             return value
         }
-    }
-
-    private func Best(candidates CachedEmbeddingCandidates) CachedEmbedding {
-        for i in 0 ... 7 {
-            if candidates.Items.TryGetValue(6 - i, out let found) {
-                return found
-            }
-        }
-        throw InvalidOperationException("Empty embedding cache entry")
     }
 
     private func HasInfo(row EmbeddingRow) bool {
