@@ -13,6 +13,17 @@ import Xunit
 
 public class ServerTests {
     @Fact
+    public func ScorerRequirementFailsBeforeStreamingHeaders() {
+        let service = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2))
+        let handle = service.RegisterIndex(Js.Parse("[[1,0]]"), Js.Parse("[\"a\"]"))
+        using let server = HyperplaneServer(service)
+        let body = "{\"type\":\"index_apply\",\"family\":\"missing\",\"instructions_vec\":[1,0],\"options\":[[1,0],[0,1]],\"require_family_scorer\":true}"
+        let response = server.Handle(ServerRequest("POST", "/index-apply/$handle", body).With("Host", "localhost"))
+        Assert.Equal(422, response.Status)
+        Assert.Equal("scorer_unavailable", Js.Str(Js.Parse(response.Body)!!["error"]!!["code"]))
+    }
+
+    @Fact
     public async func StoppingTheListenerCancelsAnInFlightEmbedding() {
         await TestWorker.Run(() -> CheckStoppingTheListener())
     }

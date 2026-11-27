@@ -102,6 +102,12 @@ public class ScopedCalibrationTests {
             Assert.Equal("platt", Js.Str(Js.Parse(fetched.Body)!!["method"]))
             let answer = Answer(service, question, state)
             Assert.Equal("platt", Js.Str(answer["calibration_method"]))
+            let strictQuestion = Js.Clone(question)!!.AsObject()
+            strictQuestion["require_family_scorer"] = true
+            let strictAnswer = Answer(service, strictQuestion, state)
+            Assert.Equal("family", Js.Str(strictAnswer["scorer_type"]))
+            Assert.Equal(Js.Str(answer["scorer_identity"]), Js.Str(strictAnswer["scorer_identity"]))
+            Assert.Equal("platt", Js.Str(strictAnswer["calibration_method"]))
             Assert.True(Js.Bool(answer["calibrated"])!!)
             Assert.NotEqual(Js.Num(baseline["probabilities"]!!["a"]), Js.Num(answer["probabilities"]!!["a"]))
             Assert.Equal(Js.Num(baseline["probabilities"]!!["none"])!!, Js.Num(answer["probabilities"]!!["none"])!!, 12)
@@ -113,6 +119,7 @@ public class ScopedCalibrationTests {
             let reference = reopened.RegisterQuestion(question)
             let byReference = JsonObject()
             byReference["question_ref"] = reference
+            byReference["require_family_scorer"] = true
             Assert.Equal("platt", Js.Str(Answer(reopened, byReference, state)["calibration_method"]))
 
             let index = reopened.RegisterIndex(Js.Parse("[[1,0],[0,1]]"), Js.Parse("[\"x\",\"y\"]"))

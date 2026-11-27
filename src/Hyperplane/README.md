@@ -41,6 +41,18 @@ Vectors from any other reader must use an `experimental:` profile and a fitted f
 question is an `instructions_vec`. `DecisionsApi.Decide(service, request)` accepts the Decisions API wire
 format (`model`, `state`, `questions` of `choice`/`score`/`noul` with text `criteria`) and needs a reader.
 
+Option-scored answers report `scorer_type: "family" | "generic"` and `scorer_identity` (native answer fields,
+including each IndexApply row; Decisions API `hyperplane` and `venn` metadata). `family_identity` describes
+the requested registered family even when the generic scorer actually answers. A residual family with
+`k2_fallback` enabled uses the generic scorer for exactly two options; unregistered names also use it.
+
+Set the optional boolean `require_family_scorer: true` on an option-scored question to reject generic
+scoring with `422 / scorer_unavailable`, including residual K=2 fallback and missing families. The default
+is `false`; a non-boolean gives `422 / scorer_requirement`. The control also works on IndexApply and
+Decisions API option questions, and may be supplied or overridden on a `question_ref` without re-registering.
+It is a scoring requirement, not a calibration guarantee; identities and calibration selection remain
+unchanged. It does not apply to regression or geometry questions.
+
 `PopulationShift` and `SetMembership` are capped at 512 state rows even for `index_ref` states
 (`413 / space_rows`); population shift allows 512 rows in each population. Bandwidth must be positive
 and finite. `NearestReference` scores references once and sorts evidence (not quadratic), retaining the

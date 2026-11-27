@@ -1065,6 +1065,104 @@ public class FamilyServiceTests {
     }
 
     @Fact
+    public func FamilyScorerRequirementCoversChoicesReferencesAndStreams() {
+        let table = JsonObject()
+        table["red text"] = Js.FromVector(Option(0))
+        table["green text"] = Js.FromVector(Option(1))
+        table["blue text"] = Js.FromVector(Option(2))
+        table["question"] = Js.FromVector(Option(0))
+        let head = HeadBundle.Heuristic(8)
+        let service = DecisionService(head, TableEmbedder(table, 8))
+        let family = ResidualChoiceFamily(
+            "residual", service.TextTag, ResidualChoiceScorer.Create(60, 8),
+            head.Head, Option(0), labels, [][]float32{Option(0), Option(1), Option(2)},
+            1.0, false, true, JsonObject()
+        )
+        service.CommitFamily(family)
+        let question = JsonObject()
+        question["family"] = "residual"
+        question["instructions_vec"] = Js.FromVector(Option(0))
+        question["options"] = Options()
+        let named = JsonObject()
+        named["q"] = question
+        let request = JsonObject()
+        request["state"] = Js.FromVector(Option(0))
+        request["questions"] = named
+
+        question["require_family_scorer"] = true
+        let normal = service.Decide(request)["answers"]!!["q"]!!
+        Assert.Equal("family", Js.Str(normal["scorer_type"]))
+        Assert.Equal(family.Identity, Js.Str(normal["scorer_identity"]))
+        let normalRef = service.RegisterQuestion(question)
+        let normalReference = Js.Parse("{\"question_ref\":\"$normalRef\"}")!!.AsObject()
+        named["q"] = normalReference
+        Assert.Equal("family", Js.Str(service.Decide(request)["answers"]!!["q"]!!["scorer_type"]))
+        Assert.Equal(normalRef, service.RegisterQuestion(normalReference))
+
+        question["options"]!!.AsArray().RemoveAt(2)
+        named["q"] = question
+        Assert.Equal("scorer_unavailable", Assert.Throws[ContractError](() -> service.Decide(request)).Code)
+        Assert.Equal("scorer_unavailable", Assert.Throws[ContractError](() -> service.RegisterQuestion(question)).Code)
+        question["require_family_scorer"] = false
+        let fallback = service.Decide(request)["answers"]!!["q"]!!
+        let scorerId = Js.Str(fallback["scorer_identity"])
+        Assert.Equal("generic", Js.Str(fallback["scorer_type"]))
+        Assert.Equal(family.Identity, Js.Str(fallback["family_identity"]))
+        Assert.NotEqual(family.Identity, scorerId)
+        let fallbackRef = service.RegisterQuestion(question)
+        let reference = Js.Parse("{\"question_ref\":\"$fallbackRef\"}")!!.AsObject()
+        named["q"] = reference
+        Assert.Equal(scorerId, Js.Str(service.Decide(request)["answers"]!!["q"]!!["scorer_identity"]))
+        reference["require_family_scorer"] = true
+        Assert.Equal("scorer_unavailable", Assert.Throws[ContractError](() -> service.Decide(request)).Code)
+        Assert.Equal("scorer_unavailable", Assert.Throws[ContractError](() -> service.RegisterQuestion(reference)).Code)
+        reference["require_family_scorer"] = "true"
+        Assert.Equal("scorer_requirement", Assert.Throws[ContractError](() -> service.Decide(request)).Code)
+        question["family"] = "missing"
+        question["require_family_scorer"] = true
+        named["q"] = question
+        Assert.Equal("scorer_unavailable", Assert.Throws[ContractError](() -> service.Decide(request)).Code)
+        question["family"] = "residual"
+
+        let index = service.RegisterIndex(Js.FromMatrix([][]float32{Option(0), Option(1)}), Js.Parse("[\"a\",\"b\"]"))
+        question["type"] = "IndexApply"
+        request["state"] = Js.Parse("{\"index_ref\":\"$index\"}")
+        Assert.Equal("scorer_unavailable", Assert.Throws[ContractError](() -> service.Decide(request)).Code)
+        Assert.Equal("scorer_unavailable", Assert.Throws[ContractError](() -> service.StreamIndex(index, question)).Code)
+        question["require_family_scorer"] = false
+        let inline = service.Decide(request)["answers"]!!["q"]!!
+        Assert.Equal("generic", Js.Str(inline["scorer_type"]))
+        for line in service.StreamIndex(index, question) {
+            for row in Js.Arr(Js.Parse(line)!!["rows"])!! {
+                Assert.Equal("generic", Js.Str(row!!["scorer_type"]))
+                Assert.Equal(scorerId, Js.Str(row!!["scorer_identity"]))
+            }
+        }
+        reference["require_family_scorer"] = true
+        Assert.Equal("scorer_unavailable", Assert.Throws[ContractError](() -> service.StreamIndex(index, reference)).Code)
+        reference["require_family_scorer"] = false
+        Assert.Equal("generic", Js.Str(Js.Parse(List[string](service.StreamIndex(index, reference))[0])!!["rows"]!![0]!!["scorer_type"]))
+        Assert.ThrowsAny[OperationCanceledException](() -> service.StreamIndex(index, reference, CancellationToken(true)))
+        normalReference["require_family_scorer"] = true
+        let familyStream = Js.Parse(List[string](service.StreamIndex(index, normalReference))[0])!!["rows"]!![0]!!
+        Assert.Equal("family", Js.Str(familyStream["scorer_type"]))
+        Assert.Equal(family.Identity, Js.Str(familyStream["scorer_identity"]))
+
+        let api = Js.Parse("{\"model\":\"${service.Profile.Id}\",\"state\":{\"vector\":[1,0,0,0.5,0,0,0,0]},\"questions\":{\"q\":{\"type\":\"choice\",\"family\":\"residual\",\"instructions\":\"question\",\"criteria\":{\"red\":\"red text\",\"green\":\"green text\"}}}}")!!.AsObject()
+        let apiQuestion = api["questions"]!!["q"]!!.AsObject()
+        let answer = DecisionsApi.Decide(service, api)["answers"]!!["q"]!!
+        for key in []string{"hyperplane", "venn"} {
+            Assert.Equal("generic", Js.Str(answer[key]!!["scorer_type"]))
+            Assert.Equal(family.Identity, Js.Str(answer[key]!!["family_identity"]))
+            Assert.NotEqual(family.Identity, Js.Str(answer[key]!!["scorer_identity"]))
+        }
+        apiQuestion["require_family_scorer"] = true
+        Assert.Equal("scorer_unavailable", Assert.Throws[ContractError](() -> DecisionsApi.Decide(service, api)).Code)
+        apiQuestion["criteria"]!!["blue"] = "blue text"
+        Assert.Equal("family", Js.Str(DecisionsApi.Decide(service, api)["answers"]!!["q"]!!["hyperplane"]!!["scorer_type"]))
+    }
+
+    @Fact
     public func RegressionRequestGridsValidateAndForwardKernelGamma() {
         let service = Service()
         for key in []string{"gammas", "scales"} {

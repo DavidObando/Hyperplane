@@ -45,6 +45,10 @@ The server has no semantic text reader of its own. Embed text with the pinned `v
 
 Errors are `{"error": {"code", "message"}}` with 4xx/5xx statuses. Bodies are capped at 8 MB.
 Deleting a missing/stale index returns `404 / index_handle`, including the losing request of concurrent deletes.
+Option answers expose `scorer_type` as `family` or `generic` (in Decisions API `hyperplane`/`venn`
+metadata or each index-stream row). Set `require_family_scorer: true` on the question or question reference
+to reject a generic fallback with `422 / scorer_unavailable` before streaming starts; see the
+[library README](../Hyperplane/README.md#deciding) for details.
 
 For calibration, send `question`, 200..10000 plural `states`, and integer `targets` in option order
 (the final index is `none`). Choose `method: "temperature"`, `"platt"` or `"none"`; optionally provide
