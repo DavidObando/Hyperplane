@@ -5,6 +5,7 @@ import Cider.Native
 import Hyperplane
 import Hyperplane.Cider
 import System
+import System.Globalization
 import System.IO
 import System.Linq
 import System.Text.Json.Nodes
@@ -15,6 +16,16 @@ public class GgufFactAttribute : FactAttribute {
     public init() {
         if String.IsNullOrEmpty(Environment.GetEnvironmentVariable("HYPERPLANE_TEST_GGUF")) {
             Skip = "Set HYPERPLANE_TEST_GGUF to run native embedding integration tests"
+        }
+    }
+}
+
+public class VulkanGgufFactAttribute : FactAttribute {
+    public init() {
+        if String.IsNullOrEmpty(Environment.GetEnvironmentVariable("HYPERPLANE_TEST_GGUF")) || String.IsNullOrEmpty(
+            Environment.GetEnvironmentVariable("HYPERPLANE_TEST_VULKAN_DEVICE")
+        ) {
+            Skip = "Set HYPERPLANE_TEST_GGUF and HYPERPLANE_TEST_VULKAN_DEVICE for native Vulkan tests"
         }
     }
 }
@@ -81,6 +92,37 @@ public class FakeCiderBackend : IEmbeddingBackend, ITokenCountingBackend, IDispo
 }
 
 public class CiderEmbedderTests {
+    private func NativeVulkanIdentity(path string, deviceName string) ReaderIdentity {
+        let device = LlamaDeviceOptions.Gpu(deviceName, gpuLayers: -1, requireGpu: true)
+        device.Backend = "vulkan"
+        let opts = EmbeddingOptions()
+        opts.TruncateToContext = true
+        using let native = LlamaEmbedder(path, nCtx: 128U, nBatch: 128U, device: device)
+        using let reader = CiderEmbedder(native, nil, false, nil, nil, nil, opts, false, 128)
+        return reader.ReaderIdentity!!
+    }
+
+    @VulkanGgufFact
+    public func NativeVulkanIdentityIsCultureInvariant() {
+        let path = Environment.GetEnvironmentVariable("HYPERPLANE_TEST_GGUF")!!
+        let device = Environment.GetEnvironmentVariable("HYPERPLANE_TEST_VULKAN_DEVICE")!!
+        let original = CultureInfo.CurrentCulture
+        try {
+            CultureInfo.CurrentCulture = CultureInfo.InvariantCulture
+            let first = NativeVulkanIdentity(path, device)
+            let custom = (CultureInfo.InvariantCulture.Clone() as CultureInfo)!!
+            custom.NumberFormat.NegativeSign = "minus"
+            CultureInfo.CurrentCulture = custom
+            let second = NativeVulkanIdentity(path, device)
+            Assert.True(first.Complete)
+            Assert.Contains("/layers=-1", first.Device!!)
+            Assert.Equal(Js.Write(first.ToJson()), Js.Write(second.ToJson()))
+            Assert.Equal(EmbeddingKeys.ReaderKey(first, "example"), EmbeddingKeys.ReaderKey(second, "example"))
+        } finally {
+            CultureInfo.CurrentCulture = original
+        }
+    }
+
     private func NativeCpuIdentity(path string) ReaderIdentity {
         using let reader = CiderEmbedder.FromGguf(path, nGpuLayers: 0, nCtx: 128U)
         return reader.ReaderIdentity!!

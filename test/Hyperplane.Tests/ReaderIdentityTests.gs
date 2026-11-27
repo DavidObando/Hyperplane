@@ -3,6 +3,7 @@ package Hyperplane.Tests
 import Hyperplane
 import Hyperplane.Cider
 import System
+import System.Collections.Generic
 import System.Diagnostics
 import System.IO
 import System.Text.Json.Nodes
@@ -24,6 +25,20 @@ public class IdentifiedReader : IEmbedder, IReaderIdentity {
         Calls += 1
         return inner.Embed(texts, cancellationToken)
     }
+}
+
+public class ChangingIdentifiedReader : IEmbedder, IReaderIdentity {
+    private let inner DeterministicEmbedder = DeterministicEmbedder(8)
+    public var Identity ReaderIdentity
+
+    public init(identity ReaderIdentity) {
+        Identity = identity
+    }
+    public prop Profile EmbedderProfile -> inner.Profile
+    public prop ReaderIdentity ReaderIdentity? -> Identity
+
+    public func Embed(texts[]string, cancellationToken CancellationToken = default(CancellationToken))[][]float32 ->
+    inner.Embed(texts, cancellationToken)
 }
 
 public class ReaderIdentityTests {
@@ -142,6 +157,125 @@ public class ReaderIdentityTests {
                 Directory.Delete(directory, true)
             }
         }
+    }
+
+    @Fact
+    public func RegressionFromTextIndexesKeepsOriginalReaderProvenance() {
+        let cpu = IdentifiedReader(Identity())
+        let gpu = IdentifiedReader(Identity("vulkan", "Vulkan1"))
+        let first = DecisionService(HeadBundle.Heuristic(8), cpu)
+        let second = DecisionService(HeadBundle.Heuristic(8), gpu)
+        let texts = JsonArray()
+        let ids = JsonArray()
+        let outcomes = JsonArray()
+        for i in 0 ... 30 {
+            Js.Add(texts, JsonValue.Create("text $i"))
+            Js.Add(ids, JsonValue.Create("id $i"))
+            Js.Add(outcomes, JsonValue.Create(float64(i % 3)))
+        }
+
+        let state = JsonObject()
+        state["texts"] = texts
+        let firstIndex = first.RegisterIndex(state, ids, outcomes)
+        let secondIndex = second.RegisterIndex(state, ids, outcomes)
+        Assert.NotEqual(firstIndex, secondIndex)
+        let body = Js.Parse(
+            "{\"objective\":\"regress\",\"alphas\":[1],\"cv\":{\"folds\":2,\"repeats\":1}}"
+        )!!.AsObject()
+        body["from_store"] = firstIndex
+        let cpuFamily = first.RegisterFamily("price", body)
+        body["from_store"] = secondIndex
+        let gpuFamily = second.RegisterFamily("price", body)
+        Assert.Equal(Js.Str(cpuFamily["training_sha256"]), Js.Str(gpuFamily["training_sha256"]))
+        Assert.NotEqual(Js.Str(cpuFamily["identity"]), Js.Str(gpuFamily["identity"]))
+        Assert.Equal("cpu", Js.Str(cpuFamily["reader_identity"]!!["backend"]))
+        Assert.Equal("vulkan", Js.Str(gpuFamily["reader_identity"]!!["backend"]))
+        let indexedRequest = Js.Parse(
+            "{\"state\":{\"index_ref\":\"$firstIndex\"},\"questions\":{\"q\":{\"type\":\"Score\",\"family\":\"price\"}}}"
+        )
+        Assert.Equal("cpu", Js.Str(first.Decide(indexedRequest)["answers"]!!["q"]!!["reader_identity"]!!["backend"]))
+        let stream = List[string](
+            first.StreamIndex(firstIndex, Js.Parse("{\"type\":\"Score\",\"family\":\"price\"}")!!.AsObject())
+        )
+        Assert.Equal("cpu", Js.Str(Js.Parse(stream[0])!!["rows"]!![0]!!["reader_identity"]!!["backend"]))
+        let nearest = Js.Parse(
+            "{\"state\":[1,0,0,0,0,0,0,0],\"questions\":{\"q\":{\"type\":\"NearestReference\",\"index_ref\":\"$firstIndex\"}}}"
+        )
+        Assert.Equal("cpu", Js.Str(first.Decide(nearest)["answers"]!!["q"]!!["reader_identity"]!!["backend"]))
+
+        let withoutIdentity = DecisionService(HeadBundle.Heuristic(8), DeterministicEmbedder(8))
+        body["from_store"] = withoutIdentity.RegisterIndex(state, ids, outcomes)
+        Assert.True(Js.IsNull(withoutIdentity.RegisterFamily("unknown", body)["reader_identity"]))
+        let vectors = Js.FromMatrix(
+            cpu.Embed(
+                []string{
+                    "text 0",
+                    "text 1",
+                    "text 2",
+                    "text 3",
+                    "text 4",
+                    "text 5",
+                    "text 6",
+                    "text 7",
+                    "text 8",
+                    "text 9",
+                    "text 10",
+                    "text 11",
+                    "text 12",
+                    "text 13",
+                    "text 14",
+                    "text 15",
+                    "text 16",
+                    "text 17",
+                    "text 18",
+                    "text 19",
+                    "text 20",
+                    "text 21",
+                    "text 22",
+                    "text 23",
+                    "text 24",
+                    "text 25",
+                    "text 26",
+                    "text 27",
+                    "text 28",
+                    "text 29"
+                }
+            )
+        )
+        let vectorOnly = DecisionService(HeadBundle.Heuristic(8), profile: cpu.Profile)
+        body["from_store"] = vectorOnly.RegisterIndex(vectors, ids, outcomes)
+        Assert.True(Js.IsNull(vectorOnly.RegisterFamily("vectors", body)["reader_identity"]))
+        let apiRequest = Js.Parse(
+            "{\"model\":\"${cpu.Profile.Id}\",\"state\":{\"vector\":[1,0,0,0,0,0,0,0]},\"questions\":{\"q\":{\"type\":\"score\",\"family\":\"vectors\"}}}"
+        )
+        let api = DecisionsApi.Decide(vectorOnly, apiRequest)["answers"]!!["q"]!!
+        Assert.True(Js.IsNull(api["hyperplane"]!!["reader_identity"]))
+        Assert.True(Js.IsNull(api["venn"]!!["reader_identity"]))
+    }
+
+    @Fact
+    public func TextIndexKeepsItsReaderEvenIfProviderLaterChanges() {
+        let reader = ChangingIdentifiedReader(Identity())
+        let service = DecisionService(HeadBundle.Heuristic(8), reader)
+        let texts = JsonArray()
+        let ids = JsonArray()
+        let outcomes = JsonArray()
+        for i in 0 ... 30 {
+            Js.Add(texts, JsonValue.Create("text $i"))
+            Js.Add(ids, JsonValue.Create("id $i"))
+            Js.Add(outcomes, JsonValue.Create(float64(i % 3)))
+        }
+        let state = JsonObject()
+        state["texts"] = texts
+        let cpuIndex = service.RegisterIndex(state, ids, outcomes)
+        reader.Identity = Identity("vulkan", "Vulkan1")
+        let gpuIndex = service.RegisterIndex(state, ids, outcomes)
+        Assert.NotEqual(cpuIndex, gpuIndex)
+        let body = Js.Parse(
+            "{\"objective\":\"regress\",\"from_store\":\"$cpuIndex\",\"alphas\":[1],\"cv\":{\"folds\":2,\"repeats\":1}}"
+        )!!.AsObject()
+        let report = service.RegisterFamily("price", body)
+        Assert.Equal("cpu", Js.Str(report["reader_identity"]!!["backend"]))
     }
 
     @Fact

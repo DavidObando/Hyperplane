@@ -78,9 +78,12 @@ native default-device selection can also leave backend/device unknown. Unknown f
 checked. Identity does not guarantee bit-identical output across driver or native-library versions.
 
 Text-fitted families persist the reader identity in their v3 identity and report; it describes only text
-embedded by the service, not caller-supplied vectors in mixed or vector-only training. Native answers
-report it for embedded text, and Decisions API answers put it in `hyperplane` and `venn`. Model metadata
-describes the configured reader even for vector input. Existing v1/v2 families remain readable; old
+embedded by the service, not caller-supplied vectors in mixed or vector-only training. This includes regression
+families fitted from text indexes; the index retains its original reader identity, and its handle binds that
+identity. App-owned outcome stores do not provide reader provenance. Native answers and index streams report
+the identity for embedded state, question, option or index text, including prepared question references;
+Decisions API answers put it in `hyperplane` and `venn`. Descriptive text alongside a supplied vector is not
+treated as embedded. Model metadata describes the configured reader even for vector input. Existing v1/v2 families remain readable; old
 families bound to path-based experimental profiles need their original profile or a refit. Serving does
 not enforce identity matching: compare the stored family reader with the active reader before using text.
 

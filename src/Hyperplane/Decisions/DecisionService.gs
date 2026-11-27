@@ -12,6 +12,7 @@ import System.Threading
 public data class IndexEntry(Handle string, Vectors [][]float32, Ids []string, Outcomes JsonArray?) {
     private var tag VectorTag? = nil
     internal var InputKind string = "vector"
+    internal var ReaderIdentity ReaderIdentity? = nil
     public prop Tag VectorTag? {
         get {
             if let value = tag { return value.Copy() }
@@ -24,7 +25,9 @@ public data class IndexEntry(Handle string, Vectors [][]float32, Ids []string, O
 }
 
 // A prepared option question registered with `RegisterQuestion`.
-public data class RegisteredQuestion(Definition JsonObject, Scorer IChoiceScorer, Labels []string, Question []float32)
+public data class RegisteredQuestion(Definition JsonObject, Scorer IChoiceScorer, Labels []string, Question []float32) {
+    internal var ReaderIdentity ReaderIdentity? = nil
+}
 
 // A question resolved to a scorer, with its labels, temperature and calibration flag.
 public data class ResolvedQuestion(
@@ -448,7 +451,7 @@ public class DecisionService {
         return m
     }
 
-    private func ActualReaderIdentity() ReaderIdentity? {
+    internal func ActualReaderIdentity() ReaderIdentity? {
         if let provider = Embedder as IReaderIdentity { return provider.ReaderIdentity }
         return nil
     }
@@ -699,11 +702,15 @@ public class DecisionService {
         key.Add(Js.Clone(outcomeList))
         let bytes = List[byte](Hashing.Float32Bytes(rows))
         bytes.AddRange(Encoding.UTF8.GetBytes(CanonicalJson.Serialize(key)))
+        let indexReader = if values.InputKind == "text" { ActualReaderIdentity() } else { nil }
         if let tag = values.Tag {
             bytes.AddRange(Encoding.UTF8.GetBytes(CanonicalJson.Serialize(tag.ToJson())))
         }
         if values.InputKind == "text" {
             bytes.AddRange(Encoding.UTF8.GetBytes("hyperplane-text-index-v1"))
+            if let identity = indexReader {
+                bytes.AddRange(Encoding.UTF8.GetBytes(CanonicalJson.Serialize(identity.ToJson())))
+            }
         }
         let handle = Hashing.Sha256Hex(bytes.ToArray())
         Monitor.Enter(gate)
@@ -712,6 +719,7 @@ public class DecisionService {
         let entry = IndexEntry(handle, rows, names, outcomeList)
         entry.SetTag(values.Tag)
         entry.InputKind = values.InputKind
+        entry.ReaderIdentity = indexReader
         indexes[handle] = entry
         PublishRegistry()
         return handle
@@ -732,6 +740,7 @@ public class DecisionService {
         let copy = IndexEntry(entry.Handle, rows, entry.Ids.ToArray(), Js.Clone(entry.Outcomes) as JsonArray)
         copy.SetTag(entry.Tag)
         copy.InputKind = entry.InputKind
+        copy.ReaderIdentity = entry.ReaderIdentity
         return copy
     }
 
@@ -1415,7 +1424,9 @@ public class DecisionService {
                     }
                     // Rebind even when a future request's scorer requirement cannot be satisfied.
                     let r = Prepare(definition, Js.Str(Js.Get(definition, "type")) ?? "Choice", family, cache, identity, false)
-                    rebound[kv.Key] = RegisteredQuestion(definition, r.Scorer, r.Labels, r.Question)
+                    let updated = RegisteredQuestion(definition, r.Scorer, r.Labels, r.Question)
+                    updated.ReaderIdentity = kv.Value.ReaderIdentity
+                    rebound[kv.Key] = updated
                 }
             }
             lock gate {
@@ -1927,6 +1938,8 @@ public class DecisionService {
         var y []float64 = [0]float64
         var texts []?string = nil
         var anyReaderText = false
+        var indexReaderIdentity ReaderIdentity? = nil
+        var fromTextIndex = false
         let source = JsonObject()
         if hasExamples {
             guard let field = targetName else {
@@ -1989,6 +2002,8 @@ public class DecisionService {
                 }
             }
             if let index = entry {
+                fromTextIndex = index.InputKind == "text"
+                indexReaderIdentity = index.ReaderIdentity
                 CheckFeatureTags(featureTag, index.Tag)
                 CheckRegressionRows(form, index.Vectors.Length)
                 guard let outcomes = index.Outcomes else {
@@ -2068,7 +2083,9 @@ public class DecisionService {
         let family = RegressionFamily.Fit(name, featureTag ?? TextTag, values, y, form, seed, split, folds, repeats, alphas, extra, names, gammas, scales, minimumReportRows: minimumReportRows, calibrationErrorBar: calibrationErrorBar)
         family.Report["training_sha256"] = trainingDigest
         family.Report["embedding_profile"] = FamilyIdentity.EmbeddingProfile(Profile)
-        if anyReaderText {
+        if fromTextIndex {
+            if let identity = indexReaderIdentity { family.Report["reader_identity"] = identity.ToJson() }
+        } else if anyReaderText {
             if let identity = ActualReaderIdentity() { family.Report["reader_identity"] = identity.ToJson() }
         }
         family.MarkFitted()
@@ -2246,12 +2263,14 @@ public class DecisionService {
         if kind != "Choice" && kind != "Score" && kind != "Noul" && kind != "IndexApply" {
             throw ContractError("prewarm_type", "This type has no option prewarm handle")
         }
-        let normalized = ReadQuestion(question, Revision)
+        let reads = List[bool]()
+        let normalized = ReadQuestion(question, Revision, reads)
         while true {
             let snapshot = Registry()
             var localCache Dictionary[string, IChoiceScorer]
             lock snapshot.CacheGate { localCache = Dictionary[string, IChoiceScorer](snapshot.Cache) }
             var source = normalized
+            var questionReader = if reads.Count > 0 { ActualReaderIdentity() } else { nil }
             if let reference = Js.Str(Js.Get(normalized, "question_ref")) {
                 if !snapshot.Questions.ContainsKey(reference) {
                     throw ContractError("question_handle", "Missing or stale question handle", 404)
@@ -2261,6 +2280,7 @@ public class DecisionService {
                 // Streaming routes supply IndexApply; keep the referenced definition's actual type.
                 overrides.Remove("type")
                 source = Merge(snapshot.Questions[reference].Definition, overrides)
+                questionReader = snapshot.Questions[reference].ReaderIdentity
             }
             let r = Resolve(source, Js.Str(Js.Get(source, "type")) ?? "Choice", snapshot, localCache)
             guard let definition = Js.Clone(source) as JsonObject else {
@@ -2268,7 +2288,14 @@ public class DecisionService {
             }
             definition.Remove("question_ref")
             definition.Remove("threshold")
-            let handle = CanonicalJson.Sha256(definition)
+            let handle = if let identity = questionReader {
+                let key = JsonArray()
+                Js.Add(key, Js.Clone(definition))
+                Js.Add(key, identity.ToJson())
+                CanonicalJson.Sha256(key)
+            } else {
+                CanonicalJson.Sha256(definition)
+            }
             lock gate {
                 OperationScope.Check()
                 if !Object.ReferenceEquals(registry, snapshot) { continue }
@@ -2281,7 +2308,9 @@ public class DecisionService {
                     }
                     prepared = Dictionary[string, IChoiceScorer](snapshot.Cache)
                 }
-                questions[handle] = RegisteredQuestion(definition, r.Scorer, r.Labels, r.Question)
+                let registered = RegisteredQuestion(definition, r.Scorer, r.Labels, r.Question)
+                registered.ReaderIdentity = questionReader
+                questions[handle] = registered
                 questionVersion += 1
                 PublishRegistry()
                 return handle
@@ -2299,10 +2328,12 @@ public class DecisionService {
                     (scorer is ResidualQuestion && registered != nil && FamilySnapshot.IsBuiltin(registered)) {
                     scorer = RegistryScorerView(scorer)
                 }
-                return RegisteredQuestion(
+                let result = RegisteredQuestion(
                     (Js.Clone(q.Definition) as JsonObject)!!, scorer,
                     q.Labels.ToArray(), q.Question.ToArray()
                 )
+                result.ReaderIdentity = q.ReaderIdentity
+                return result
             }
             return nil
         }
@@ -2686,12 +2717,15 @@ public class DecisionService {
         using let operation = OperationScope.Enter(cancellationToken)
         let snapshot = Registry()
         let index = SnapshotIndex(snapshot, handle)
-        var q = ReadQuestion(question, Revision)
+        let reads = List[bool]()
+        var q = ReadQuestion(question, Revision, reads)
+        var reader = if reads.Count > 0 { ActualReaderIdentity() } else { index.ReaderIdentity }
         if let reference = Js.Str(Js.Get(question, "question_ref")) {
             if !snapshot.Questions.ContainsKey(reference) {
                 throw ContractError("question_handle", "Missing question handle", 404)
             }
             CheckReferenceOverrides(question, true)
+            if let identity = snapshot.Questions[reference].ReaderIdentity { reader = identity }
             q = Merge(snapshot.Questions[reference].Definition, question)
         }
         let requireFamily = RequireFamilyScorer(q)
@@ -2707,7 +2741,7 @@ public class DecisionService {
             if family.TextOnly {
                 throw ContractError("family_state", "This family answers from text; index rows carry vectors only")
             }
-            return RegressionLines(family, rows, index.Ids, batch, OperationScope.Token, SnapshotIdentity(snapshot, family))
+            return RegressionLines(family, rows, index.Ids, batch, OperationScope.Token, SnapshotIdentity(snapshot, family), reader)
         }
         let r = Resolve(q, "IndexApply", snapshot)
         if let cf = snapshot.Families.GetValueOrDefault(Js.Str(Js.Get(q, "family")) ?? "") as IChoiceFamily {
@@ -2727,7 +2761,8 @@ public class DecisionService {
             index.InputKind,
             OperationScope.Token,
             familyName,
-            entry
+            entry,
+            reader
         )
     }
 
@@ -2737,7 +2772,8 @@ public class DecisionService {
         ids[]string,
         batch int32,
         cancellationToken CancellationToken,
-        identity string?
+        identity string?,
+        reader ReaderIdentity?
     ) sequence[string] {
         cancellationToken.ThrowIfCancellationRequested()
         let provenance = FamilyProvenance(family)
@@ -2752,6 +2788,7 @@ public class DecisionService {
             let list = JsonArray()
             for i in 0 ... answers.Length {
                 ApplyFamilyIdentity(answers[i], identity, provenance)
+                if let actual = reader { answers[i]["reader_identity"] = actual.ToJson() }
                 answers[i]["id"] = ids[offset + i]
                 list.Add(answers[i])
             }
@@ -2773,7 +2810,8 @@ public class DecisionService {
         inputKind string,
         cancellationToken CancellationToken,
         familyName string,
-        entry IFamily?
+        entry IFamily?,
+        reader ReaderIdentity?
     ) sequence[string] {
         cancellationToken.ThrowIfCancellationRequested()
         var offset = 0
@@ -2790,6 +2828,7 @@ public class DecisionService {
             for i in 0 ... count {
                 OperationScope.Check()
                 let row = ChoiceAnswer(r, RowLogits(r.Scorer, rows[offset + i]), tag, inputKind, threshold)
+                if let actual = reader { row["reader_identity"] = actual.ToJson() }
                 if offset == 0 && i == 0 {
                     Served(events, familyName, entry, r, row)
                 }
@@ -2973,13 +3012,23 @@ public class DecisionService {
             nil
         }
         let normalized = JsonObject()
+        let questionReaders = Dictionary[string, ReaderIdentity]()
         for kv in named {
             normalized[kv.Key] = if let q = Js.Obj(kv.Value) {
                 let kind = Js.Str(Js.Get(q, "type"))
                 if kind == "PopulationShift" || kind == "SetMembership" {
                     CheckSpaceRows(values.Rows.Length)
                 }
-                ReadQuestion(q, revision)
+                let reads = List[bool]()
+                let result = ReadQuestion(q, revision, reads)
+                var reader = if reads.Count > 0 { ActualReaderIdentity() } else { nil }
+                if let handle = Js.Str(Js.Get(q, "question_ref")) {
+                    if snapshot.Questions.TryGetValue(handle, out let registered) {
+                        reader = registered.ReaderIdentity
+                    }
+                }
+                if let identity = reader { questionReaders[kv.Key] = identity }
+                result
             } else {
                 Js.Clone(kv.Value)
             }
@@ -2988,9 +3037,9 @@ public class DecisionService {
             OperationScope.Check()
             let answer = AnswerQuestion(kv.Value, family, values, index, texts, revision, snapshot, events)
             ApplyTextInformation(answer, values)
-            if values.EmbeddingRows != nil {
-                if let identity = ActualReaderIdentity() { answer["reader_identity"] = identity.ToJson() }
-            }
+            var reader = if values.EmbeddingRows != nil { ActualReaderIdentity() } else { index?.ReaderIdentity }
+            if questionReaders.TryGetValue(kv.Key, out let questionReader) { reader = questionReader }
+            if let identity = reader { answer["reader_identity"] = identity.ToJson() }
             answers[kv.Key] = answer
         }
         let onDemand = Js.Str(state) != nil ||
@@ -3339,6 +3388,7 @@ public class DecisionService {
         result["evidence_ids"] = evidence
         result["margin"] = nearest.Margin
         result["none_semantics"] = "cannot affirm nearest outcome; not calibrated corpus-wide OOD"
+        if let identity = store.ReaderIdentity { result["reader_identity"] = identity.ToJson() }
         return result
     }
 
@@ -3506,7 +3556,7 @@ public class DecisionService {
     // ---- Helpers -------------------------------------------------------------------------------------------
 
     // Reading can invoke a slow embedder. Only the resulting vectors enter registry critical sections.
-    private func ReadQuestion(question JsonObject, revision string) JsonObject {
+    private func ReadQuestion(question JsonObject, revision string, reads List[bool]? = nil) JsonObject {
         let q = question.DeepClone().AsObject()
         if q.ContainsKey("question_ref") {
             return q
@@ -3521,6 +3571,9 @@ public class DecisionService {
         }
         if field.Length > 0 && q.ContainsKey(field) {
             let value = Vector(q[field], revision)
+            if value.InputKind == "text" {
+                if let tracked = reads { tracked.Add(true) }
+            }
             let converted = if value.Plural {
                 Js.FromMatrix(value.Rows) as JsonNode
             } else {
@@ -3557,7 +3610,7 @@ public class DecisionService {
             hasText = true
         }
         let optionTexts = JsonArray()
-        q["instructions_vec"] = Js.FromVector(One(instruction, "instructions", "Instructions must be one vector"))
+        q["instructions_vec"] = Js.FromVector(ReadQuestionOne(instruction, "instructions", "Instructions must be one vector", reads))
         let converted = JsonArray()
         for i in 0 ... options.Count {
             let option = options[i]
@@ -3587,7 +3640,7 @@ public class DecisionService {
             } else {
                 Js.Str(option) ?? "$i"
             }
-            value["vector"] = Js.FromVector(One(source, "options", "Each option must be one vector"))
+            value["vector"] = Js.FromVector(ReadQuestionOne(source, "options", "Each option must be one vector", reads))
             if let text = optionText { value["text"] = text }
             Js.Add(converted, value)
         }
@@ -3598,6 +3651,15 @@ public class DecisionService {
             q["_calibration_semantics"] = semantics
         }
         return q
+    }
+
+    private func ReadQuestionOne(value JsonNode?, code string, message string, reads List[bool]?) []float32 {
+        let state = Vector(value)
+        if state.Plural { throw ContractError(code, message) }
+        if state.InputKind == "text" {
+            if let tracked = reads { tracked.Add(true) }
+        }
+        return state.Rows[0]
     }
 
     private func CheckSpaceRows(count int32) {

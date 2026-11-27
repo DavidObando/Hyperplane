@@ -4,6 +4,7 @@ import Cider
 import Cider.Native
 import Hyperplane
 import System
+import System.Globalization
 import System.IO
 import System.Text
 import System.Text.RegularExpressions
@@ -275,10 +276,12 @@ public class CiderEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IRea
                     let devices = StringBuilder()
                     for device in placement.Devices {
                         let label = device.BackendName + "/" + device.Name + "/" + device.Description
-                        devices.Append(label.Length).Append(":").Append(label)
+                        devices.Append(label.Length.ToString(CultureInfo.InvariantCulture)).Append(":").Append(label)
                     }
                     backendName = "cider-native-0.1.33/llama.cpp/" + placement.BackendLabel
-                    deviceName = devices.ToString() + "/layers=" + llama.NGpuLayers.ToString()
+                    deviceName = devices.ToString() + "/layers=" + llama.NGpuLayers.ToString(
+                        CultureInfo.InvariantCulture
+                    )
                 }
             }
             identity = ReaderIdentity(
