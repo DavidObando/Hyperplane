@@ -141,6 +141,10 @@ next startup can retry after access is restored.
 Long-running entry points accept optional cancellation tokens. An execution-context scope carries the token
 through nested numerical helpers and parallel CV workers, which also use `ParallelOptions.CancellationToken`.
 Rows, folds, permutations, optimizer/line-search iterations, epochs and batches check cooperatively.
+Outcome-store distance sorting checks inside comparisons and unwraps the sorting framework's exception
+wrapper to preserve `OperationCanceledException`. Memory-policy generation checks each option/evidence
+aggregation and every 256 entries of the pooled-neighbor selection scan, including after adapter search
+returns, so a large single search batch cannot mask cancellation until fitting begins.
 Streaming restores the caller's context before yielding each chunk. Cancellation before publication cleans up
 staged weights; after the manifest switch, the matching registry publication completes without interruption.
 Custom regression/store adapters have backward-compatible cancellation hooks; noncooperative external calls

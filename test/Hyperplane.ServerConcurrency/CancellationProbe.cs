@@ -11,6 +11,12 @@ internal static class CancellationProbe
                 Check(_ => { while (true) Thread.SpinWait(1000); }, TimeSpan.FromMilliseconds(100));
                 throw new InvalidOperationException("Noncooperative probe unexpectedly completed");
             }
+            if (name is "pooled" or "builtin-search")
+            {
+                CheckNeighborTraining(name == "builtin-search");
+                Console.WriteLine($"cancellation probe passed: {name}");
+                return 0;
+            }
 
             var n = name == "ridge" ? 60000 : name is "population" or "kernel" ? 512 : 12000;
             var d = name is "ridge" or "kernel" ? 32 : 8;
@@ -47,7 +53,8 @@ internal static class CancellationProbe
         }
     }
 
-    private static void Check(Action<CancellationToken> action, TimeSpan timeout)
+    private static void Check(Action<CancellationToken> action, TimeSpan timeout,
+        ManualResetEventSlim? phase = null, Action<OperationCanceledException>? canceled = null)
     {
         using var source = new CancellationTokenSource();
         using var entered = new ManualResetEventSlim();
@@ -60,8 +67,11 @@ internal static class CancellationProbe
         {
             if (!entered.Wait(TimeSpan.FromSeconds(3)))
                 throw new TimeoutException("Numerical worker did not start");
+            if (phase is not null && !phase.Wait(TimeSpan.FromSeconds(3)))
+                throw new TimeoutException("Numerical worker did not reach the requested phase");
             if (task.Wait(TimeSpan.FromMilliseconds(50)))
                 throw new InvalidOperationException("Numerical work completed before cancellation");
+            var clock = System.Diagnostics.Stopwatch.StartNew();
             source.Cancel();
             try
             {
@@ -77,13 +87,83 @@ internal static class CancellationProbe
                 task.GetAwaiter().GetResult();
                 throw new InvalidOperationException("Numerical work ignored cancellation");
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException error)
+            {
+                canceled?.Invoke(error);
+                Console.WriteLine($"cancellation observed in {clock.Elapsed.TotalMilliseconds:F1} ms");
+            }
         }
         finally
         {
             source.Cancel();
         }
         // A noncooperative worker cannot be aborted safely in-process; returning exits this isolated process.
+    }
+
+    private static void CheckNeighborTraining(bool builtin)
+    {
+        using var store = new NeighborTrainingStore(builtin);
+        var service = new OutcomeService();
+        var handle = service.RegisterStore(store);
+        var options = Enumerable.Range(0, builtin ? 1 : 32).Select(i => $"option-{i}").ToArray();
+        Check(token => service.RegisterFamily("pooled-canceled", handle, options, k: 1024, cancellationToken: token),
+            TimeSpan.FromSeconds(3), store.PhaseStarted, error =>
+            {
+                var frame = builtin ? "InMemoryOutcomeStore.Search" : "ComputeMemoryPolicy";
+                if (error.StackTrace?.Contains(frame, StringComparison.Ordinal) != true)
+                    throw new InvalidOperationException($"Cancellation missed the requested neighbor phase ({frame})", error);
+            });
+        try
+        {
+            service.Family("pooled-canceled");
+            throw new InvalidOperationException("Canceled pooled training published a family");
+        }
+        catch (ContractError) { }
+    }
+
+    private sealed class NeighborTrainingStore : IOutcomeStore, IDisposable
+    {
+        private readonly InMemoryOutcomeStore? builtin;
+        public readonly ManualResetEventSlim PhaseStarted = new();
+        public VectorTag Tag => new("experimental:test", "0123456789abcdef0123456789abcdef01234567", "unit", 2);
+        public string ReadAfterWrite => "immediate";
+        public string Distance => "squared_l2";
+
+        public NeighborTrainingStore(bool useBuiltin)
+        {
+            if (useBuiltin)
+            {
+                builtin = new InMemoryOutcomeStore(Tag);
+                for (var i = 0; i < 32768; i++)
+                    builtin.Add($"case-{i}", "option-0", [1, (i % 1024) / 1024f], i % 7);
+            }
+        }
+
+        public Dictionary<string, OptionCases> Export()
+        {
+            if (builtin is not null) return builtin.Export();
+            var vectors = Enumerable.Range(0, 1024).Select(_ => new float[] { 1, 0 }).ToArray();
+            var outcomes = Enumerable.Range(0, 1024).Select(i => (double)(i % 7)).ToArray();
+            return Enumerable.Range(0, 32).ToDictionary(i => $"option-{i}", _ => new OptionCases(vectors, outcomes));
+        }
+
+        public Dictionary<string, Evidence[][]> Search(
+            float[][] queries, string[] options, int k, System.Text.Json.Nodes.JsonObject? filters, bool exactMatch)
+        {
+            if (builtin is not null)
+            {
+                PhaseStarted.Set();
+                return builtin.Search(queries, options, k, filters, exactMatch);
+            }
+            // Share immutable evidence so the measured phase is aggregation/selection, not adapter allocation.
+            var evidence = Enumerable.Range(0, k).Select(i => new Evidence($"case-{i}", i % 7, 0)).ToArray();
+            var rows = Enumerable.Repeat(evidence, queries.Length).ToArray();
+            var found = options.ToDictionary(option => option, _ => rows);
+            PhaseStarted.Set();
+            return found;
+        }
+
+        public void Dispose() => PhaseStarted.Dispose();
     }
 
     private static (double[][] X, float[][] States, int[] Labels, double[] Y) Data(int n, int dimensions)

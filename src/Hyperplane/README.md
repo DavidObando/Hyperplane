@@ -66,6 +66,8 @@ vector/index/question/calibration registration, decisions, family training/commi
 `DecisionsApi.Decide`, `OutcomeService.RegisterFamily`/`DecideBatch`, family `Fit` methods, space operations,
 temperature fitting, L-BFGS and dense solves also accept tokens.
 Tokens flow through nested helpers, parallel CV workers, epochs, batches and optimizer/line-search iterations.
+Outcome training also checks during builtin neighbor search/sorting, post-search evidence aggregation and
+pooled-baseline selection, rather than only between search batches. Distance ties retain insertion order.
 Cancellation throws `OperationCanceledException`, including while waiting for the reader or store locks.
 Stream tokens remain effective during enumeration, without leaking cancellation into unrelated caller work.
 

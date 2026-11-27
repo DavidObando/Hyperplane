@@ -293,6 +293,41 @@ public class CancellationTests {
     }
 
     @Fact
+    public async func CancelsPooledNeighborTrainingAfterSearchWithoutPublishing() {
+        await CancelRunning("pooled")
+    }
+
+    @Fact
+    public async func CancelsTrainingDuringBuiltinNeighborSearchWithoutPublishing() {
+        await CancelRunning("builtin-search")
+    }
+
+    @Fact
+    public func NeighborSortingStopsDuringComparisonAndPreservesTheCancellationException() {
+        using let source = CancellationTokenSource()
+        using let operation = OperationScope.Enter(source.Token)
+        let order = [4096]int32
+        for i in 0 ... order.Length {
+            order[i] = order.Length - i
+        }
+        var comparisons = 0
+        let error = Assert.ThrowsAny[OperationCanceledException](
+            () -> OutcomeNeighborOrder.Sort(
+                order,
+                (a, b) -> {
+                    comparisons += 1
+                    if comparisons == 64 {
+                        source.Cancel()
+                    }
+                    return a.CompareTo(b)
+                }
+            )
+        )
+        Assert.Equal(64, comparisons)
+        Assert.Equal(source.Token, error.CancellationToken)
+    }
+
+    @Fact
     public async func CancelsRidgeAndKernelCrossValidationDuringTraining() {
         await CancelRunning("ridge")
         await CancelRunning("kernel")

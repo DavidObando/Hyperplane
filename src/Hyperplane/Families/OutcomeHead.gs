@@ -320,16 +320,19 @@ public shared class OutcomeHeads {
             Array.Copy(x, begin, block, 0, count)
             let found = store.SearchWithCancellation(block, options, k, nil, exactMatch, OperationScope.Token)
             for row in 0 ... count {
+                OperationScope.Check()
                 let pool = List[KeyValuePair[float64, float64]]()
                 let u = [options.Length]float64
                 var best = Double.NegativeInfinity
                 var bestIndex = -1
                 for index in 0 ... options.Length {
+                    OperationScope.Check()
                     let evidence = found[options[index]][row]
                     var mean float64? = nil
                     if evidence.Length > 0 {
                         var acc = 0.0
                         for e in evidence {
+                            OperationScope.Check()
                             acc += e.Outcome
                             pool.Add(KeyValuePair[float64, float64](e.Distance, e.Outcome))
                         }
@@ -353,8 +356,12 @@ public shared class OutcomeHeads {
                     let take = Math.Min(k, pool.Count)
                     var acc = 0.0
                     for _ in 0 ... take {
+                        OperationScope.Check()
                         var pick = -1
                         for i in 0 ... pool.Count {
+                            if (i & 255) == 0 {
+                                OperationScope.Check()
+                            }
                             if !used[i] && (pick < 0 || pool[i].Key < pool[pick].Key) {
                                 pick = i
                             }
@@ -367,6 +374,7 @@ public shared class OutcomeHeads {
             }
             begin += count
         }
+        OperationScope.Check()
         return MemoryPolicy(greedy, utilities, baseline)
     }
 
@@ -374,6 +382,9 @@ public shared class OutcomeHeads {
     public func AdvantageWeights(outcomes []float64, baseline []float64, split []int32, goal string = "maximize", clip float64 = 20.0) ([]float64, float64) {
         let train = List[float64]()
         for i in 0 ... outcomes.Length {
+            if (i & 255) == 0 {
+                OperationScope.Check()
+            }
             if split[i] == 0 {
                 train.Add(outcomes[i])
             }
@@ -389,6 +400,9 @@ public shared class OutcomeHeads {
         }
         let w = [outcomes.Length]float64
         for i in 0 ... w.Length {
+            if (i & 255) == 0 {
+                OperationScope.Check()
+            }
             w[i] = float64(float32(Math.Min(Math.Exp(sign * (outcomes[i] - baseline[i]) / tau), clip)))
         }
         return (w, tau)

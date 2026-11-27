@@ -9,6 +9,25 @@ import Xunit
 
 public class OutcomeTests {
     @Fact
+    public func NeighborOrderingKeepsInsertionTiesAndPooledBaselinesStable() {
+        let store = InMemoryOutcomeStore(Tag(2))
+        store.Add("a-first", "a", []float32{0, 1}, 10)
+        store.Add("a-second", "a", []float32{0, -1}, 20)
+        store.Add("b-first", "b", []float32{0, 1}, 90)
+        store.Add("b-second", "b", []float32{-1, 0}, 80)
+        let states = [][]float32{[]float32{1, 0}}
+        let options = []string{"a", "b"}
+        let found = store.Search(states, options, 2, nil, false)
+        Assert.Equal("a-first", found["a"][0][0].Id)
+        Assert.Equal("a-second", found["a"][0][1].Id)
+        let policy = OutcomeHeads.ComputeMemoryPolicy(store, states, options, 2)
+        Assert.Equal(15.0, policy.Baseline[0])
+        Assert.Equal(15.0, policy.Utilities[0][0])
+        Assert.Equal(85.0, policy.Utilities[0][1])
+        Assert.Equal(1, policy.Greedy[0])
+    }
+
+    @Fact
     public func ExactMatchingHonorsFiltersAcrossDuplicateFingerprints() {
         let store = InMemoryOutcomeStore(Tag(2))
         store.Add("dev", "a", []float32{1, 0}, 1, Js.Parse("{\"env\":\"dev\"}")!!.AsObject())

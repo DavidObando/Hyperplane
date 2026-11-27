@@ -141,6 +141,9 @@ public class OutcomeService {
         var agree = 0
         let counts = [options.Length]int32
         for i in 0 ... policy.Greedy.Length {
+            if (i & 255) == 0 {
+                OperationScope.Check()
+            }
             if policy.Greedy[i] == records.Action[i] {
                 agree += 1
             }
@@ -416,6 +419,7 @@ public class OutcomeService {
             let supported = [opts.Length]bool
             let utilities = [opts.Length]float64?
             for oi in 0 ... opts.Length {
+                OperationScope.Check()
                 let evidence = neighbors[opts[oi]][row]
                 if evidence.Length > kk {
                     throw Fail("Outcome adapter returned invalid evidence cases")
@@ -424,6 +428,9 @@ public class OutcomeService {
                 let distances = [evidence.Length]float64
                 let ids = JsonArray()
                 for e in 0 ... evidence.Length {
+                    if (e & 255) == 0 {
+                        OperationScope.Check()
+                    }
                     outcomes[e] = evidence[e].Outcome
                     distances[e] = evidence[e].Distance
                     if !Double.IsFinite(outcomes[e]) || !Double.IsFinite(distances[e]) {

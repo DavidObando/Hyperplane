@@ -145,8 +145,12 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
         let result = Dictionary[string, [][]Evidence]()
         using let reader = OperationScope.Acquire(gate)
         for option in options {
+            OperationScope.Check()
             let rows = [queries.Length][]Evidence
             for r in 0 ... rows.Length {
+                if (r & 255) == 0 {
+                    OperationScope.Check()
+                }
                 rows[r] = []Evidence{}
             }
             result[option] = rows
@@ -191,9 +195,12 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
                 }
                 let idx = [eligible.Count]int32
                 for e in 0 ... idx.Length {
+                    if (e & 255) == 0 {
+                        OperationScope.Check()
+                    }
                     idx[e] = e
                 }
-                Array.Sort(
+                OutcomeNeighborOrder.Sort(
                     idx,
                     (a, b) -> {
                         let c = distances[a].CompareTo(distances[b])
@@ -206,12 +213,16 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
                 )
                 let evidence = [count]Evidence
                 for e in 0 ... count {
+                    if (e & 255) == 0 {
+                        OperationScope.Check()
+                    }
                     let pos = positions[idx[e]]
                     evidence[e] = Evidence(p.Ids[pos], p.Outcomes[pos], distances[idx[e]])
                 }
                 rows[r] = evidence
             }
         }
+        OperationScope.Check()
         return result
     }
 
