@@ -54,8 +54,16 @@ public class InformedReader : IEmbedderWithInfo {
     public var LastTexts[]string = []string{}
     public var AfterRead Action? = nil
     public var AfterVector Action? = nil
+    public var OnProfile Action? = nil
+    public var ProfileAccesses int32 = 0
     public var Partial bool = false
-    public prop Profile EmbedderProfile -> reader.Profile
+    public prop Profile EmbedderProfile {
+        get {
+            ProfileAccesses += 1
+            OnProfile?.Invoke()
+            return reader.Profile
+        }
+    }
 
     public func Embed(texts[]string, cancellationToken CancellationToken = default(CancellationToken))[][]float32 {
         cancellationToken.ThrowIfCancellationRequested()
@@ -151,6 +159,224 @@ public class PartialRaceReader : IEmbedderWithInfo {
 }
 
 public class CachedEmbedderTests {
+    @Fact
+    public func CachedDuplicatesReadDiskOnceInAllHitAndMixedBatches() {
+        for asynchronous in[]bool{false, true} {
+            for mixed in[]bool{false, true} {
+                let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
+                let locked = List[FileStream]()
+                try {
+                    let reader = InformedReader()
+                    CachedEmbedder(reader, directory: directory).EmbedWithInfo([]string{"hi", "ok"})
+                    let path = Path.Combine(
+                        directory,
+                        EmbeddingKeys.Key(reader.Profile, "hi") + ".embedding-false-complete"
+                    )
+                    let otherPath = Path.Combine(
+                        directory,
+                        EmbeddingKeys.Key(reader.Profile, "ok") + ".embedding-false-complete"
+                    )
+                    let cache = CachedEmbedder(reader, directory: directory)
+                    reader.ProfileAccesses = 0
+                    reader.OnProfile = () -> {
+                        // The first lookup accesses the profile for the key and twice for the stored vector.
+                        // Lock before the next key is computed: any duplicate disk read then fails.
+                        if reader.ProfileAccesses == 4 {
+                            locked.Add(FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None))
+                        } else if reader.ProfileAccesses == 7 {
+                            reader.OnProfile = nil
+                            locked.Add(FileStream(otherPath, FileMode.Open, FileAccess.Read, FileShare.None))
+                        }
+                    }
+                    let texts = if mixed {
+                        []string{"hi", "ok", "hi", "ok", "new text", "new text", "hi"}
+                    } else {
+                        []string{"hi", "ok", "hi", "ok"}
+                    }
+                    let rows = if asynchronous {
+                        cache.EmbedWithInfoAsync(texts).GetAwaiter().GetResult()
+                    } else {
+                        cache.EmbedWithInfo(texts)
+                    }
+                    Assert.Equal(2, locked.Count)
+                    Assert.Same(rows[0], rows[2])
+                    Assert.Same(rows[1], rows[3])
+                    Assert.False(rows[0].Info!!.Truncated!!)
+                    Assert.Equal(2, rows[0].Info!!.TokenCount!!)
+                    if mixed {
+                        Assert.Same(rows[0], rows[6])
+                        Assert.Same(rows[4], rows[5])
+                        Assert.True(rows[4].Info!!.Truncated!!)
+                        Assert.Equal([]string{"new text"}, reader.LastTexts)
+                    }
+                    Assert.Equal(
+                        if mixed {
+                            6L
+                        } else {
+                            4L
+                        },
+                        cache.Hits
+                    )
+                    Assert.Equal(
+                        if mixed {
+                            1L
+                        } else {
+                            0L
+                        },
+                        cache.Misses
+                    )
+                    Assert.Equal(
+                        if mixed {
+                            2
+                        } else {
+                            1
+                        },
+                        reader.Calls
+                    )
+                } finally {
+                    for stream in locked {
+                        stream.Dispose()
+                    }
+                    if Directory.Exists(directory) {
+                        Directory.Delete(directory, true)
+                    }
+                }
+            }
+        }
+    }
+
+    @Fact
+    public func CachedDuplicatesKeepOnePairWhileLaterBatchesSeeExternalWarnings() {
+        for asynchronous in[]bool{false, true} {
+            let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
+            try {
+                let reader = InformedReader()
+                CachedEmbedder(reader, directory: directory).EmbedWithInfo([]string{"hi"})
+                let path = Path.Combine(directory, EmbeddingKeys.Key(reader.Profile, "hi") + ".embedding-true-complete")
+                let cache = CachedEmbedder(reader, directory: directory)
+                reader.ProfileAccesses = 0
+                reader.OnProfile = () -> {
+                    if reader.ProfileAccesses == 4 {
+                        reader.OnProfile = nil
+                        let bytes = [20]byte
+                        Buffer.BlockCopy(BitConverter.GetBytes(1), 0, bytes, 0, 4)
+                        Buffer.BlockCopy(BitConverter.GetBytes(19), 0, bytes, 4, 4)
+                        Buffer.BlockCopy(BitConverter.GetBytes(1), 0, bytes, 8, 4)
+                        Buffer.BlockCopy([]float32{0, 1}, 0, bytes, 12, 8)
+                        File.WriteAllBytes(path, bytes)
+                    }
+                }
+                let rows = if asynchronous {
+                    cache.EmbedWithInfoAsync([]string{"hi", "hi"}).GetAwaiter().GetResult()
+                } else {
+                    cache.EmbedWithInfo([]string{"hi", "hi"})
+                }
+                Assert.Same(rows[0], rows[1])
+                Assert.False(rows[0].Info!!.Truncated!!)
+                Assert.Equal(2, rows[0].Info!!.TokenCount!!)
+                let next = cache.EmbedWithInfo([]string{"hi"})[0]
+                Assert.True(next.Info!!.Truncated!!)
+                Assert.Equal(19, next.Info!!.TokenCount!!)
+                Assert.Equal([]float32{0, 1}, next.Vector)
+                Assert.Equal(1, reader.Calls)
+            } finally {
+                if Directory.Exists(directory) {
+                    Directory.Delete(directory, true)
+                }
+            }
+        }
+    }
+
+    @Fact
+    public func CancellationDuringLastCachedDuplicateIsObserved() {
+        for asynchronous in[]bool{false, true} {
+            let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
+            try {
+                let reader = InformedReader()
+                CachedEmbedder(reader, directory: directory).EmbedWithInfo([]string{"hi"})
+                let cache = CachedEmbedder(reader, directory: directory)
+                using let source = CancellationTokenSource()
+                reader.ProfileAccesses = 0
+                reader.OnProfile = () -> {
+                    if reader.ProfileAccesses == 4 {
+                        reader.OnProfile = nil
+                        source.Cancel()
+                    }
+                }
+                if asynchronous {
+                    Assert.ThrowsAny[OperationCanceledException](
+                        () -> cache.EmbedWithInfoAsync([]string{"hi", "hi"}, source.Token).GetAwaiter().GetResult()
+                    )
+                } else {
+                    Assert.ThrowsAny[OperationCanceledException](
+                        () -> cache.EmbedWithInfo([]string{"hi", "hi"}, source.Token)
+                    )
+                }
+                Assert.True(source.IsCancellationRequested)
+                Assert.Equal(1, reader.Calls)
+            } finally {
+                if Directory.Exists(directory) {
+                    Directory.Delete(directory, true)
+                }
+            }
+        }
+    }
+
+    @Fact
+    public func VectorBatchesDeduplicateHitsAndKeepTheirLruRecency() {
+        for asynchronous in[]bool{false, true} {
+            let reader = CountingReader()
+            let cache = CachedEmbedder(reader, capacity: 2)
+            let initial = cache.Embed([]string{"a", "b"})
+            let rows = if asynchronous {
+                cache.EmbedAsync([]string{"a", "b", "a"}).GetAwaiter().GetResult()
+            } else {
+                cache.Embed([]string{"a", "b", "a"})
+            }
+            Assert.Same(initial[0], rows[0])
+            Assert.Same(rows[0], rows[2])
+            Assert.Same(initial[1], rows[1])
+            cache.Embed([]string{"c"})
+            cache.Embed([]string{"a"})
+            cache.Embed([]string{"b"})
+            Assert.Equal(4L, cache.Misses)
+            Assert.Equal(4L, cache.Hits)
+            Assert.Equal(3, reader.SyncCalls)
+            Assert.Equal(0, reader.AsyncCalls)
+
+            let mixedReader = CountingReader()
+            let mixedCache = CachedEmbedder(mixedReader)
+            let cached = mixedCache.Embed([]string{"a"})[0]
+            let mixed = if asynchronous {
+                mixedCache.EmbedAsync([]string{"a", "new", "a", "new"}).GetAwaiter().GetResult()
+            } else {
+                mixedCache.Embed([]string{"a", "new", "a", "new"})
+            }
+            Assert.Same(cached, mixed[0])
+            Assert.Same(mixed[0], mixed[2])
+            Assert.Same(mixed[1], mixed[3])
+            Assert.Equal([]string{"new"}, mixedReader.LastTexts)
+            Assert.Equal(3L, mixedCache.Hits)
+            Assert.Equal(2L, mixedCache.Misses)
+            Assert.Equal(
+                if asynchronous {
+                    1
+                } else {
+                    2
+                },
+                mixedReader.SyncCalls
+            )
+            Assert.Equal(
+                if asynchronous {
+                    1
+                } else {
+                    0
+                },
+                mixedReader.AsyncCalls
+            )
+        }
+    }
+
     @Fact
     public func MaximumPriorityHotHitsAvoidDiskReadsAndHonorCancellation() {
         let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))

@@ -204,8 +204,9 @@ per instance, but their scorers and regression answers must support concurrent c
 scorers are detached from registry-owned index rows.
 Text inputs contain 1..32768 UTF-16 code units (`text_length`). Every embedder's outputs are checked for row
 count, dimensions, finite coordinates and nonzero norm before use or publication.
-`CachedEmbedder` deduplicates misses within each batch and forwards its async path to the inner `EmbedAsync`;
-`Misses` counts unique backend rows and `Hits` includes reuse within a batch.
+`CachedEmbedder` looks up each cached key once per batch, reusing its vector-and-info pair for duplicates,
+and deduplicates misses. Later batches can observe cache updates from other instances. It forwards its async
+path to the inner `EmbedAsync`; `Misses` counts unique backend rows and `Hits` includes reuse within a batch.
 
 ## Host-built feature vectors
 
