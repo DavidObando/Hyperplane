@@ -102,7 +102,9 @@ its information. New vector-only entries use `.vector` files; information-bearin
 atomically in separate information-category files. In memory, each key retains only the best
 vector-and-info pair, preferring a known truncation warning, then more complete information; it never
 combines fields from different vectors. This can leave a token count unreported when only another vector
-has that count. Existing `.embedding`, `.embedding-partial` and vector-only `.f32` entries remain readable;
+has that count. A complete truncation warning is the highest priority and can be served without disk
+reads; lower-priority information hits recheck disk for a warning from another instance. Existing
+`.embedding`, `.embedding-partial` and vector-only `.f32` entries remain readable;
 vector-only entries are refreshed when possible and otherwise remain unknown. Concurrent processes using
 this version and the same cache directory preserve distinct information categories without a shared lock,
 using atomic same-directory replacement for each file. This requires a filesystem with atomic rename

@@ -117,6 +117,7 @@ internal data class CachedEmbedding(Row EmbeddingRow, InfoChecked bool)
 
 // Wraps an embedder with an in-memory LRU cache and an optional directory of float32 blobs.
 public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability {
+    private const MaxInformationPriority = 6
     private let inner IEmbedder
     private let capacity int32
     private let directory string?
@@ -297,7 +298,7 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability {
                 memory = node.Value.Value
             }
         }
-        if let cached = memory && !withInfo {
+        if let cached = memory && (!withInfo || Priority(cached) == MaxInformationPriority) {
             return cached
         }
         if let d = directory {
@@ -457,7 +458,7 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability {
             if let cut = info.Truncated {
                 if cut {
                     return if info.TokenCount != nil {
-                        6
+                        MaxInformationPriority
                     } else {
                         5
                     }

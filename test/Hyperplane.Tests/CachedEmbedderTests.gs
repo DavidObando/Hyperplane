@@ -2,6 +2,7 @@ package Hyperplane.Tests
 
 import Hyperplane
 import System
+import System.Collections.Generic
 import System.Diagnostics
 import System.IO
 import System.Runtime.CompilerServices
@@ -150,6 +151,91 @@ public class PartialRaceReader : IEmbedderWithInfo {
 }
 
 public class CachedEmbedderTests {
+    @Fact
+    public func MaximumPriorityHotHitsAvoidDiskReadsAndHonorCancellation() {
+        let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
+        let locked = List[FileStream]()
+        try {
+            let reader = InformedReader()
+            let cache = CachedEmbedder(reader, directory: directory)
+            let expected = cache.EmbedWithInfo([]string{"long text"})[0]
+            Assert.True(expected.Info!!.Truncated!!)
+            Assert.Equal(9, expected.Info!!.TokenCount!!)
+            let key = EmbeddingKeys.Key(reader.Profile, "long text")
+            let original = Path.Combine(directory, key + ".embedding-true-complete")
+            for suffix in[]string{
+                ".embedding-true",
+                ".embedding-false-complete",
+                ".embedding-false",
+                ".embedding-count",
+                ".embedding",
+                ".embedding-partial"
+            } {
+                File.Copy(original, Path.Combine(directory, key + suffix))
+            }
+            for suffix in[]string{
+                ".embedding-true-complete",
+                ".embedding-true",
+                ".embedding-false-complete",
+                ".embedding-false",
+                ".embedding-count",
+                ".embedding",
+                ".embedding-partial"
+            } {
+                locked.Add(
+                    FileStream(Path.Combine(directory, key + suffix), FileMode.Open, FileAccess.Read, FileShare.None)
+                )
+            }
+            let sync = cache.EmbedWithInfo([]string{"long text"})[0]
+            let asyncRow = cache.EmbedWithInfoAsync([]string{"long text"}).GetAwaiter().GetResult()[0]
+            Assert.Same(expected.Vector, sync.Vector)
+            Assert.Same(expected.Vector, asyncRow.Vector)
+            Assert.Equal(expected.Info, sync.Info)
+            Assert.Equal(1, reader.Calls)
+            using let source = CancellationTokenSource()
+            source.Cancel()
+            Assert.ThrowsAny[OperationCanceledException](() -> cache.EmbedWithInfo([]string{"long text"}, source.Token))
+            Assert.ThrowsAny[OperationCanceledException](
+                () -> cache.EmbedWithInfoAsync([]string{"long text"}, source.Token).GetAwaiter().GetResult()
+            )
+        } finally {
+            for stream in locked {
+                stream.Dispose()
+            }
+            if Directory.Exists(directory) {
+                Directory.Delete(directory, true)
+            }
+        }
+    }
+
+    @Fact
+    public func CompleteFalseMemorySeesConcurrentCompleteTrueFromAnotherInstance() {
+        let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
+        try {
+            let reader = PartialRaceReader()
+            let first = CachedEmbedder(reader, directory: directory)
+            let writer = CachedEmbedder(reader, directory: directory)
+            reader.Mode = "full"
+            reader.AfterInfo = () -> {
+                reader.AfterInfo = nil
+                reader.Mode = "false"
+                let initial = first.EmbedWithInfo([]string{"race"})[0]
+                Assert.False(initial.Info!!.Truncated!!)
+                Assert.Equal(12, initial.Info!!.TokenCount!!)
+            }
+            writer.EmbedWithInfo([]string{"race"})
+            let actual = first.EmbedWithInfoAsync([]string{"race"}).GetAwaiter().GetResult()[0]
+            Assert.True(actual.Info!!.Truncated!!)
+            Assert.Equal(23, actual.Info!!.TokenCount!!)
+            Assert.Equal([]float32{0.8F, 0.6F}, actual.Vector)
+            Assert.Equal(2, reader.Calls)
+        } finally {
+            if Directory.Exists(directory) {
+                Directory.Delete(directory, true)
+            }
+        }
+    }
+
     @MethodImpl(MethodImplOptions.NoInlining)
     private func UpgradeAndRelease(cache CachedEmbedder) WeakReference {
         let vector = cache.Embed([]string{"upgrade"})[0]
