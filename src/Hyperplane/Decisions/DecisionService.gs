@@ -10,7 +10,16 @@ import System.Threading
 
 // A registered vector index: unit-norm rows with distinct ids and optional outcomes (labels or numbers).
 public data class IndexEntry(Handle string, Vectors [][]float32, Ids []string, Outcomes JsonArray?) {
-    public prop Tag VectorTag? { get; internal set; }
+    private var tag VectorTag? = nil
+    public prop Tag VectorTag? {
+        get {
+            if let value = tag { return value.Copy() }
+            return nil
+        }
+    }
+    internal func SetTag(value VectorTag?) {
+        tag = if let v = value { v.Copy() } else { nil }
+    }
 }
 
 // A prepared option question registered with `RegisterQuestion`.
@@ -31,7 +40,16 @@ public data class ResolvedQuestion(
 
 // A resolved state: one vector, or rows when the state was plural.
 public data class StateValue(Rows[][]float32, Plural bool) {
-    public prop Tag VectorTag? { get; internal set; }
+    private var tag VectorTag? = nil
+    public prop Tag VectorTag? {
+        get {
+            if let value = tag { return value.Copy() }
+            return nil
+        }
+    }
+    internal func SetTag(value VectorTag?) {
+        tag = if let v = value { v.Copy() } else { nil }
+    }
 }
 
 internal data class CalibrationRecord(Temperature float64, Binding string?)
@@ -370,7 +388,7 @@ public class DecisionService {
             }
         }
         let result = StateValue(rows, plural)
-        result.Tag = tag
+        result.SetTag(tag)
         return result
     }
 
@@ -422,7 +440,7 @@ public class DecisionService {
         lock gate {
             OperationScope.Check()
             let entry = IndexEntry(handle, rows, names, outcomeList)
-            entry.Tag = values.Tag
+            entry.SetTag(values.Tag)
             indexes[handle] = entry
             return handle
         }
@@ -1738,7 +1756,7 @@ public class DecisionService {
         }
         let values = if let ix = index {
             let stateValue = StateValue(ix.Vectors, true)
-            stateValue.Tag = ix.Tag
+            stateValue.SetTag(ix.Tag)
             stateValue
         } else {
             Vector(state, revision)

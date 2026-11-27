@@ -49,7 +49,7 @@ public class OutcomeService {
 
     public func Family(name string) OutcomeHeadFamily {
         if families.TryGetValue(name, out let f) {
-            return f
+            return CopyFamilyTag(f)
         }
         throw Fail("Unknown registered family")
     }
@@ -58,7 +58,14 @@ public class OutcomeService {
         if name.Length == 0 {
             throw Fail("Invalid family name")
         }
-        families[name] = family
+        families[name] = CopyFamilyTag(family)
+    }
+
+    private func CopyFamilyTag(family OutcomeHeadFamily) OutcomeHeadFamily {
+        return OutcomeHeadFamily(
+            family.Head, family.Options, family.OptionVectors, family.Tag.Copy(),
+            family.Objective, family.Goal, family.MemoryQuestion, family.Report
+        )
     }
 
     public func SaveFamily(name string, directory string) string {
@@ -181,7 +188,7 @@ public class OutcomeService {
         }
         let family = OutcomeHeadFamily(head, options, vectors, store.Tag, objective, goal, memory, report)
         OperationScope.Check()
-        families[name] = family
+        AddFamily(name, family)
         let summary = JsonObject()
         summary["name"] = name
         summary["sha256"] = family.Sha256

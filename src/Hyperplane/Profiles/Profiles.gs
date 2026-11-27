@@ -94,6 +94,17 @@ public class VectorTag : IEquatable[VectorTag] {
         }
     }
 
+    private init(source VectorTag) {
+        Profile = source.Profile
+        Revision = source.Revision
+        Representation = source.Representation
+        Dimensions = source.Dimensions
+        Fields = [source.Fields.Length]string
+        Array.Copy(source.Fields, Fields, Fields.Length)
+    }
+
+    internal func Copy() VectorTag -> VectorTag(this)
+
     shared {
         // The text tag of the venn-1 profile.
         public prop Text VectorTag -> VectorTag(Venn1.ProfileId, Venn1.ReaderRevision, "text-classification", 768)

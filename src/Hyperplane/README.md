@@ -82,6 +82,11 @@ on reload; the fitted `embedding_profile` records the service configuration, **n
 created host vectors. Callers must preserve their feature schema and preprocessing across training and serving.
 On the server, `POST /indexes` puts that plural object inside the outer `"vectors"` field:
 `{"vectors":{"vectors":[...],"tag":{...}},"ids":[...]}`.
+Registered index tags, built-in outcome-store tags, and registered outcome-family tags are detached from
+caller-owned tags. Reading `Index(handle).Tag`, `StateValue.Tag`, a built-in store's `Tag`, or a registered
+outcome family's `Tag` gives a detached tag: changing its `Fields` does not relabel registered data.
+This isolation covers tags, not the other mutable arrays exposed by these APIs. App-owned adapters remain
+responsible for their own tag ownership.
 
 Built-in Choice and regression families, the generic head, and indexes **project nonzero states to unit
 length**, including features. Exactly zero feature rows stay zero; nonzero feature rows with norm at most

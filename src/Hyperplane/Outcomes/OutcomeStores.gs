@@ -78,10 +78,10 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
     private let tag VectorTag
 
     public init(tag VectorTag) {
-        this.tag = tag
+        this.tag = tag.Copy()
     }
 
-    public prop Tag VectorTag -> tag
+    public prop Tag VectorTag -> tag.Copy()
     public prop ReadAfterWrite string -> "immediate in-process"
     public prop Distance string -> "squared_l2"
 
@@ -325,10 +325,10 @@ public class FileOutcomeStore : IWritableOutcomeStore {
                 guard let t = tag else {
                     throw ContractError("outcome_store", "A new store needs its vector tag")
                 }
-                storeTag = t
+                storeTag = t.Copy()
                 let o = JsonObject()
                 o["format_version"] = 1
-                o["tag"] = t.ToJson()
+                o["tag"] = storeTag.ToJson()
                 File.WriteAllText(meta, Js.Write(o, true, true) + "\n")
             }
             let store = FileOutcomeStore(directory, storeTag)

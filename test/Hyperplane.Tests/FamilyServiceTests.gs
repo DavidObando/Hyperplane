@@ -1412,6 +1412,74 @@ public class FamilyServiceTests {
     }
 
     @Fact
+    public func FeatureIndexTagsAreDetachedAcrossDecisionAndStream() {
+        let service = Service()
+        let tag = VectorTag(service.Profile.Id, service.Revision, "features", 8, []string{"flag", "count"})
+        let original = tag.ToJson()
+        let rows = JsonArray()
+        for i in 0 ... 3 { Js.Add(rows, Js.FromVector(Option(i))) }
+        let input = JsonObject()
+        input["vectors"] = Js.Clone(rows)
+        input["tag"] = Js.Clone(original)
+        let handle = service.RegisterIndex(input, Js.Parse("[\"a\",\"b\",\"c\"]"))
+        tag.Fields[0] = "changed"
+        input["tag"]!!["fields"]!![0] = "changed"
+        let first = service.Index(handle)
+        first.Tag!!.Fields[0] = "changed"
+        Assert.Equal("flag", service.Index(handle).Tag!!.Fields[0])
+        Assert.Same(first.Vectors, service.Index(handle).Vectors)
+        let state = JsonObject()
+        state["vector"] = Js.FromVector(Option(0))
+        state["tag"] = Js.Clone(original)
+        let parsed = service.Vector(state)
+        parsed.Tag!!.Fields[0] = "changed"
+        Assert.Equal("flag", parsed.Tag!!.Fields[0])
+
+        let body = ChoiceBody("linear")
+        body["tag"] = Js.Clone(original)
+        service.RegisterFamily("features", body)
+        let altered = Js.Clone(original)!!.AsObject()
+        altered["fields"]!![0] = "changed"
+        body["tag"] = altered
+        service.RegisterFamily("other", body)
+        service.Family("features")!!.Tag.Fields[0] = "changed"
+        let question = JsonObject()
+        question["type"] = "IndexApply"
+        question["family"] = "features"
+        question["options"] = Options()
+        question["instructions_vec"] = Js.FromVector([]float32{0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f})
+        let questions = JsonObject()
+        questions["q"] = Js.Clone(question)
+        let request = JsonObject()
+        request["state"] = Js.Parse("{\"index_ref\":\"$handle\"}")
+        request["questions"] = questions
+        Assert.Equal(3, service.Decide(request)["answers"]!!["q"]!!["rows"]!!.AsArray().Count)
+        Assert.NotEmpty(List[string](service.StreamIndex(handle, question)))
+        question["family"] = "other"
+        questions["q"] = Js.Clone(question)
+        Assert.Equal("vector_tag_mismatch", Assert.Throws[ContractError](() -> service.Decide(request)).Code)
+        Assert.Equal("vector_tag_mismatch", Assert.Throws[ContractError](
+            () -> List[string](service.StreamIndex(handle, question))).Code)
+
+        let regressionHead = RegressionHead("ridge", false, [8]float64, 0.0, nil, nil, nil, nil, nil, nil, nil,
+            []string{}, []float64{-1, 1}, false)
+        let goodTag = VectorTag.Parse(original)
+        let badTag = VectorTag.Parse(altered)
+        service.CommitFamily(RegressionFamily("regression", goodTag, regressionHead, JsonObject()))
+        service.CommitFamily(RegressionFamily("regression-other", badTag, regressionHead, JsonObject()))
+        goodTag.Fields[0] = "changed"
+        question["family"] = "regression"
+        questions["q"] = Js.Clone(question)
+        Assert.Equal(3, service.Decide(request)["answers"]!!["q"]!!["rows"]!!.AsArray().Count)
+        Assert.NotEmpty(List[string](service.StreamIndex(handle, question)))
+        question["family"] = "regression-other"
+        questions["q"] = Js.Clone(question)
+        Assert.Equal("vector_tag_mismatch", Assert.Throws[ContractError](() -> service.Decide(request)).Code)
+        Assert.Equal("vector_tag_mismatch", Assert.Throws[ContractError](
+            () -> List[string](service.StreamIndex(handle, question))).Code)
+    }
+
+    @Fact
     public func FeaturesTrainAndServeAcrossFormsAndReload() {
         let home = Fixture.TempDir()
         try {
