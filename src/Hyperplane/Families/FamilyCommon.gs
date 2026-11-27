@@ -59,6 +59,18 @@ public interface IRegressionFamily : IFamily {
 // Train/selection/report row indices.
 public data class FamilySplit(Train []int32, Selection []int32, Report []int32)
 
+// Per-fit concurrency limit; -1 uses the runtime's default scheduling.
+public class FitOptions {
+    public let MaxDegreeOfParallelism int32
+
+    public init(maxDegreeOfParallelism int32 = -1) {
+        if maxDegreeOfParallelism == 0 || maxDegreeOfParallelism < -1 {
+            throw ArgumentOutOfRangeException("maxDegreeOfParallelism")
+        }
+        MaxDegreeOfParallelism = maxDegreeOfParallelism
+    }
+}
+
 // Multiple-choice training episodes: `Options` is [count][maximum] class indices (padded with the first option),
 // `Mask` marks real options, `Target` is the true option position or `maximum` for "none".
 public data class Episodes(Rows []int32, Options [][]int32, Mask [][]bool, Target []int32, Maximum int32)

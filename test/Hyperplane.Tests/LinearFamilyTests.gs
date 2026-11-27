@@ -4,9 +4,42 @@ import Hyperplane
 import System
 import System.IO
 import System.Text.Json.Nodes
+import System.Threading
 import Xunit
 
 public class LinearFamilyTests {
+    @Fact
+    public func FitParallelismPreservesPersistedWeights() {
+        let (x, y, options) = Clusters(10, 4)
+        let dir = Path.Combine(Environment.CurrentDirectory, "fit-parallel-" + Guid.NewGuid().ToString("N"))
+        Directory.CreateDirectory(dir)
+        try {
+            var expected []?byte = nil
+            for degree in []int32{1, 2, Math.Max(3, Environment.ProcessorCount)} {
+                let family = LinearChoiceFamily.Fit("same", Tag(8), x, y, Names(), options, 3,
+                    folds: 3, cs: Cs(), fitOptions: FitOptions(degree))
+                let path = Path.Combine(dir, "$degree")
+                family.Save(path)
+                let bytes = File.ReadAllBytes(path + LinearChoiceFamily.WeightsSuffix)
+                if let baseline = expected { Assert.Equal(baseline, bytes) } else { expected = bytes }
+            }
+        } finally {
+            Directory.Delete(dir, true)
+        }
+        Assert.Throws[ArgumentOutOfRangeException](() -> FitOptions(0))
+        Assert.Throws[ArgumentOutOfRangeException](() -> FitOptions(-2))
+        using let cancelled = CancellationTokenSource()
+        cancelled.Cancel()
+        Assert.Throws[OperationCanceledException](() -> LinearChoiceFamily.Fit("cancelled", Tag(8), x, y,
+            Names(), options, cancellationToken: cancelled.Token, fitOptions: FitOptions(1)))
+        let body = JsonObject()
+        body["max_degree_of_parallelism"] = 0
+        let service = DecisionService()
+        Assert.Equal("family_cv", Assert.Throws[ContractError](() -> service.RegisterFamily("invalid", body)).Code)
+        body["max_degree_of_parallelism"] = 1.5
+        Assert.Equal("family_cv", Assert.Throws[ContractError](() -> service.RegisterFamily("invalid", body)).Code)
+    }
+
     @Fact
     public func IdentityChangesWithSeedSplitWeightsAndOptions() {
         let (x, y, options) = Clusters(12, 4)

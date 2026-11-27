@@ -316,7 +316,7 @@ public class LinearChoiceFamily : IChoiceFamily {
         // Fits a linear choice family (Venn `fit_linear_family` plus the registration checks of `_register_choice`).
         // `vectors` are unit-normalized states; `labels` index `labelNames`/`optionVectors`. `rowWeights` are per-row
         // loss weights over all rows (see FamilyMath.RowWeights); `classWeightReport` is echoed as `class_weight`.
-        public func Fit(name string, tag VectorTag, vectors [][]float64, labels []int32, labelNames []string, optionVectors [][]float32, seed int64 = 0, split FamilySplit? = nil, groups []?string = nil, folds int32 = 5, rowWeights []?float64 = nil, classWeightReport JsonNode? = nil, cs []?float64 = nil, cancellationToken CancellationToken = default(CancellationToken), minimumReportRows int32 = 500, calibrationErrorBar float64 = 0.05) LinearChoiceFamily {
+        public func Fit(name string, tag VectorTag, vectors [][]float64, labels []int32, labelNames []string, optionVectors [][]float32, seed int64 = 0, split FamilySplit? = nil, groups []?string = nil, folds int32 = 5, rowWeights []?float64 = nil, classWeightReport JsonNode? = nil, cs []?float64 = nil, cancellationToken CancellationToken = default(CancellationToken), minimumReportRows int32 = 500, calibrationErrorBar float64 = 0.05, fitOptions FitOptions? = nil) LinearChoiceFamily {
             using let operation = OperationScope.Enter(cancellationToken)
             FamilyMath.CheckCalibrationCriteria(minimumReportRows, calibrationErrorBar)
             let started = Stopwatch.StartNew()
@@ -427,6 +427,7 @@ public class LinearChoiceFamily : IChoiceFamily {
             }
             let cancellationOptions = ParallelOptions()
             cancellationOptions.CancellationToken = OperationScope.Token
+            cancellationOptions.MaxDegreeOfParallelism = if let options = fitOptions { options.MaxDegreeOfParallelism } else { -1 }
             Parallel.For(0, k * penalties.Length, cancellationOptions, (job int32) -> {
                 OperationScope.Check()
                 let f = job / penalties.Length

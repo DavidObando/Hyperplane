@@ -1218,6 +1218,14 @@ public class DecisionService {
     // optional `form` (ridge|kernel_ridge), `seed`, `split`, `cv`, `alphas`, `prompt`, `inputs`.
     public func RegisterFamily(name string, body JsonObject, cancellationToken CancellationToken = default(CancellationToken)) JsonObject {
         using let operation = OperationScope.Enter(cancellationToken)
+        var fitOptions FitOptions? = nil
+        if body.ContainsKey("max_degree_of_parallelism") {
+            let degree = Js.Int(body["max_degree_of_parallelism"])
+            if degree == nil || degree!! == 0 || degree!! < -1 || Js.Bool(body["max_degree_of_parallelism"]) != nil {
+                throw ContractError("family_cv", "max_degree_of_parallelism must be -1 or a positive integer")
+            }
+            fitOptions = FitOptions(degree!!)
+        }
         if name.Length < 1 || name.Length > 128 {
             throw ContractError("family_name", "Family name must contain 1..128 characters")
         }
@@ -1399,9 +1407,9 @@ public class DecisionService {
             rows[i] = Unit64Of(rows[i])
         }
         let family IChoiceFamily = if form == "linear" {
-            LinearChoiceFamily.Fit(name, featureTag ?? TextTag, rows, target, labels, optionVectors, seed, split, groups, folds, weights, weightReport, minimumReportRows: minimumReportRows, calibrationErrorBar: calibrationErrorBar)
+            LinearChoiceFamily.Fit(name, featureTag ?? TextTag, rows, target, labels, optionVectors, seed, split, groups, folds, weights, weightReport, minimumReportRows: minimumReportRows, calibrationErrorBar: calibrationErrorBar, fitOptions: fitOptions)
         } else {
-            FitResidual(name, featureTag ?? TextTag, rows, target, labels, optionVectors, question, seed, split, groups, folds, maxEpochs, weights, weightReport, minimumReportRows, calibrationErrorBar)
+            FitResidual(name, featureTag ?? TextTag, rows, target, labels, optionVectors, question, seed, split, groups, folds, maxEpochs, weights, weightReport, minimumReportRows, calibrationErrorBar, fitOptions)
         }
         family.Report["training_sha256"] = trainingDigest
         family.Report["calibration_input_kind"] = trainingInputKind
@@ -1626,7 +1634,7 @@ public class DecisionService {
     }
 
     private func FitResidual(name string, tag VectorTag, rows [][]float64, target []int32, labels []string, optionVectors [][]float32, question []float32, seed int64,
-        split FamilySplit?, groups []?string, folds int32, maxEpochs int32, weights []?float64, weightReport JsonNode?, minimumReportRows int32, calibrationErrorBar float64) IChoiceFamily {
+        split FamilySplit?, groups []?string, folds int32, maxEpochs int32, weights []?float64, weightReport JsonNode?, minimumReportRows int32, calibrationErrorBar float64, fitOptions FitOptions?) IChoiceFamily {
         let states = [rows.Length][]float32
         for i in 0 ... rows.Length {
             let r = [rows[i].Length]float32
@@ -1644,7 +1652,7 @@ public class DecisionService {
             }
             classWeights = byClass
         }
-        return ResidualChoiceFamily.Fit(name, tag, inferenceHead, question, states, target, labels, optionVectors, seed, split, groups, folds, maxEpochs, balanced, classWeights, minimumReportRows: minimumReportRows, calibrationErrorBar: calibrationErrorBar)
+        return ResidualChoiceFamily.Fit(name, tag, inferenceHead, question, states, target, labels, optionVectors, seed, split, groups, folds, maxEpochs, balanced, classWeights, minimumReportRows: minimumReportRows, calibrationErrorBar: calibrationErrorBar, fitOptions: fitOptions)
     }
 
     private func PublicReport(report JsonObject) JsonObject {

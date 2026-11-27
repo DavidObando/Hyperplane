@@ -237,6 +237,11 @@ first case record simply recovers an empty store. Use only one writer instance/p
   `{"objective": "regress", "from_store": "<index or outcome-store handle>", "target"?: "<partition>"}`, with
   optional `"form": "ridge" | "kernel_ridge"`, `"alphas"`, `"cv"`.
 
+Choice fits accept `max_degree_of_parallelism` in the registration body, or
+`fitOptions: FitOptions(2)` in `LinearChoiceFamily.Fit` and `ResidualChoiceFamily.Fit`.
+Use a positive integer to cap each parallel fit loop, or `-1` (the default) for the runtime default.
+Regression and outcome-head fits currently run sequentially.
+
 Regression limits apply both to `RegressionFamily.Fit` and to request registration:
 
 - Ridge: 10..1,000,000 examples; kernel ridge: 10..512 examples (including store-backed training), with
