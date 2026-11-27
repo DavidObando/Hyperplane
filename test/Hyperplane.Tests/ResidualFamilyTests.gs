@@ -9,6 +9,27 @@ import Xunit
 
 public class ResidualFamilyTests {
     @Fact
+    public func FitParallelismPreservesPersistedWeights() {
+        let (states, labels, options, question) = Synthetic(48, 12, 4, 5)
+        let head = CosineAbstentionHead(0.5, 0.0, 12, 8)
+        let dir = Path.Combine(Environment.CurrentDirectory, "fit-parallel-" + Guid.NewGuid().ToString("N"))
+        Directory.CreateDirectory(dir)
+        try {
+            var expected []?byte = nil
+            for degree in []int32{1, 2, Math.Max(3, Environment.ProcessorCount)} {
+                let family = ResidualChoiceFamily.Fit("same", Tag(12), head, question, states, labels,
+                    Names(4), options, seed: 3, folds: 2, maxEpochs: 2, fitOptions: FitOptions(degree))
+                let path = Path.Combine(dir, "$degree")
+                family.Save(path)
+                let bytes = File.ReadAllBytes(path + ".safetensors")
+                if let baseline = expected { Assert.Equal(baseline, bytes) } else { expected = bytes }
+            }
+        } finally {
+            Directory.Delete(dir, true)
+        }
+    }
+
+    @Fact
     public func DirectResidualFitRejectsOverlapsAndGroupsSpanningSlices() {
         let states = [30][]float32
         let labels = [30]int32

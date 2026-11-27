@@ -25,7 +25,7 @@ public class BenchOptions {
 
     shared {
         public let Usage string = "Usage: dotnet run --project bench/Hyperplane.Bench -c Release -- [options]\n"
-            + "  --suite LIST        Comma-separated suites: geometric, head, family, family-decide (default: all)\n"
+            + "  --suite LIST        Comma-separated suites: geometric, head, family, family-decide, concurrency\n"
             + "  --quick             Small sizes and few iterations (smoke run)\n"
             + "  --dims N            Vector dimensions (default 768)\n"
             + "  --clusters N        Synthetic clusters (default 8)\n"

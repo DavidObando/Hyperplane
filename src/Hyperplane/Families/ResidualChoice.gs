@@ -679,7 +679,7 @@ internal class ResidualContext {
     public let Universal UniversalTerms
     private let rowTerms []?[]float64
 
-    public init(head CosineAbstentionHead, question []float32, optionVectors [][]float32, states [][]float32, cacheRows bool, allowZeroStates bool = false) {
+    public init(head CosineAbstentionHead, question []float32, optionVectors [][]float32, states [][]float32, cacheRows bool, allowZeroStates bool = false, fitOptions FitOptions? = nil) {
         D = head.Dimensions
         let validStates = if allowZeroStates { VectorMath.CheckFeatureRows(states, D) } else { VectorMath.CheckRows(states, D) }
         if question.Length != D || !VectorMath.CheckRows(optionVectors, D) || !validStates {
@@ -711,6 +711,7 @@ internal class ResidualContext {
             let d = D
             let cancellationOptions = ParallelOptions()
             cancellationOptions.CancellationToken = OperationScope.Token
+            cancellationOptions.MaxDegreeOfParallelism = if let options = fitOptions { options.MaxDegreeOfParallelism } else { -1 }
             Parallel.For(0, n, cancellationOptions, (i int32) -> {
                 OperationScope.Check()
                 let s = VectorMath.ToFloat64(unit[i])
@@ -911,7 +912,7 @@ public class ResidualChoiceFamily : IChoiceFamily {
         // out-of-fold logits) and reports calibration and the k=2 gain over the universal head. `vectors` are
         // single-vector states (unit-normalized here); `labels` index `labelNames`/`optionVectors`; `question` is the
         // family instructions vector. CV runs execute in parallel (each run is independently seeded).
-        public func Fit(name string, tag VectorTag, head CosineAbstentionHead, question []float32, vectors [][]float32, labels []int32, labelNames []string, optionVectors [][]float32, seed int64 = 0, split FamilySplit? = nil, groups []?string = nil, folds int32 = 5, maxEpochs int32 = 24, balanced bool = false, classWeights Dictionary[int32, float64]? = nil, patience int32 = 4, cancellationToken CancellationToken = default(CancellationToken), minimumReportRows int32 = 500, calibrationErrorBar float64 = 0.05) ResidualChoiceFamily {
+        public func Fit(name string, tag VectorTag, head CosineAbstentionHead, question []float32, vectors [][]float32, labels []int32, labelNames []string, optionVectors [][]float32, seed int64 = 0, split FamilySplit? = nil, groups []?string = nil, folds int32 = 5, maxEpochs int32 = 24, balanced bool = false, classWeights Dictionary[int32, float64]? = nil, patience int32 = 4, cancellationToken CancellationToken = default(CancellationToken), minimumReportRows int32 = 500, calibrationErrorBar float64 = 0.05, fitOptions FitOptions? = nil) ResidualChoiceFamily {
             using let operation = OperationScope.Enter(cancellationToken)
             FamilyMath.CheckCalibrationCriteria(minimumReportRows, calibrationErrorBar)
             let watch = Stopwatch.StartNew()
@@ -983,7 +984,7 @@ public class ResidualChoiceFamily : IChoiceFamily {
             }
             let weights = FamilyMath.RowWeights(labels, balanced, classWeights)
             let universal = head.Clone()
-            let ctx = ResidualContext(universal, question, optionVectors, vectors, true, tag.Representation == "features")
+            let ctx = ResidualContext(universal, question, optionVectors, vectors, true, tag.Representation == "features", fitOptions)
             var trainGroups []?string = nil
             var k = folds
             if let g = groups {
@@ -1027,6 +1028,7 @@ public class ResidualChoiceFamily : IChoiceFamily {
             let sortedTrain = SortedRows(train)
             let cancellationOptions = ParallelOptions()
             cancellationOptions.CancellationToken = OperationScope.Token
+            cancellationOptions.MaxDegreeOfParallelism = if let options = fitOptions { options.MaxDegreeOfParallelism } else { -1 }
             Parallel.For(0, taskCount, cancellationOptions, (t int32) -> {
                 OperationScope.Check()
                 let wd = decays[t / k]
