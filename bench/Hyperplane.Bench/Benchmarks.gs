@@ -8,6 +8,8 @@ import System.IO
 import System.Linq
 import System.Runtime.InteropServices
 import System.Text.Json.Nodes
+import System.Threading
+import System.Threading.Tasks
 
 // One timed benchmark: wall-clock statistics over the timed iterations plus an optional work count for rates.
 public data class BenchRow(Suite string, Name string, Size string, MeanMs float64, P50Ms float64, MinMs float64, Work float64, Unit string)
@@ -312,6 +314,51 @@ public shared class Benchmarks {
         )
     }
 
+    // Each worker owns its request; all workers score the same prepared question on one service.
+    private func ConcurrentDecisions(o BenchOptions, rows List[BenchRow]) {
+        let rng = Rng(o.Seed)
+        let service = Service(Head(rng, o.Dimensions, o.Hidden))
+        let options = Centers(rng, o.Options, o.Dimensions)
+        let labels = Enumerable.Range(0, o.Options).Select(i -> "option$i").ToArray()
+        let question = JsonObject()
+        question["instructions_vec"] = Js.FromVector(Unit(rng, o.Dimensions))
+        question["options"] = OptionsJson(labels, options)
+        let reference = service.RegisterQuestion(question)
+        let request = JsonObject()
+        request["state"] = Js.FromVector(Unit(rng, o.Dimensions))
+        let named = JsonObject()
+        let prepared = JsonObject()
+        prepared["question_ref"] = reference
+        named["q"] = prepared
+        request["questions"] = named
+        let count = Math.Max(4, o.Rows) / 4 * 4
+        for workers in []int32{1, 4} {
+            let requests = [workers]JsonObject
+            for i in 0 ... workers { requests[i] = request.DeepClone().AsObject() }
+            let size = "$workers threads, $count decisions, d=${o.Dimensions}, h=${o.Hidden}, k=${o.Options}"
+            Measure(rows, "concurrency", "prepared Choice (Decide)", size, o.Warmup, o.Iterations,
+                float64(count), "decisions", () -> {
+                    using let ready = CountdownEvent(workers)
+                    using let start = ManualResetEventSlim(false)
+                    let tasks = [workers]Task
+                    for i in 0 ... workers {
+                        let input = requests[i]
+                        let action Action = () -> {
+                            ready.Signal()
+                            start.Wait()
+                            for _ in 0 ... count / workers {
+                                service.Decide(input)
+                            }
+                        }
+                        tasks[i] = Task.Factory.StartNew(action, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)
+                    }
+                    ready.Wait()
+                    start.Set()
+                    Task.WaitAll(tasks)
+                })
+        }
+    }
+
     private func Rate(row BenchRow) string {
         if row.Unit.Length == 0 || row.MeanMs <= 0 {
             return "—"
@@ -354,6 +401,9 @@ public shared class Benchmarks {
         }
         if o.Runs("family-decide") {
             FamilyDecide(o, rows)
+        }
+        if o.Runs("concurrency") {
+            ConcurrentDecisions(o, rows)
         }
         output.WriteLine("## Hyperplane benchmarks")
         output.WriteLine()

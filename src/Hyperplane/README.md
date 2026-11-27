@@ -130,9 +130,13 @@ data from the intended task. A dedicated pointwise family or rank question remai
 Inline prepared scorers have a 1024-entry cache with simple capacity eviction. Registered `question_ref`
 handles are stored separately and survive cache eviction. `PreparedCount` reports cache residency;
 `PrewarmCount` is the cumulative number of constructed scorers, including rebuilds after eviction.
-Embedding and fitting run outside registry locks. Answers use a per-question family/scorer snapshot, so
-an in-flight answer can finish with the old family after a replacement or deletion. Reader calls are
-serialized separately to support readers that are not thread-safe.
+Embedding, scorer binding and fitting run outside registry locks. Each `Decide` or `StreamIndex` captures one
+registry generation, including families, question handles, calibrations and indexes; in-flight work can finish
+against that generation after a replacement or deletion. A stream retains its generation when enumerated.
+`Index(handle)` returns detached vectors, IDs, outcomes and tag. Reader calls are serialized separately to
+support readers that are not thread-safe. Custom families remain caller-owned: their `Bind` calls are serialized
+per instance, but their scorers and regression answers must support concurrent calls. Inputs passed to custom
+scorers are detached from registry-owned index rows.
 Text inputs contain 1..32768 UTF-16 code units (`text_length`). Every embedder's outputs are checked for row
 count, dimensions, finite coordinates and nonzero norm before use or publication.
 `CachedEmbedder` deduplicates misses within each batch and forwards its async path to the inner `EmbedAsync`;
@@ -288,6 +292,12 @@ Registered decisions retain their cached fast path. Create a new service to use 
 families remain caller-owned. Do not mutate inputs concurrently with snapshotting.
 To measure decision latency, allocations and four-worker throughput with a real head, run
 `dotnet run -c Release --project test/Hyperplane.ServerConcurrency -- --identity-benchmark "$HYPERPLANE_VENN1_DIR"`.
+For a reproducible headless 1-vs-4-worker comparison, run
+`dotnet run -c Release --project bench/Hyperplane.Bench -- --suite concurrency --dims 768 --hidden 512 --options 8 --rows 512 --warmup 2 --iterations 5`.
+This measures 512 prepared Choice decisions on one service using separate requests and a synthetic nonzero
+MLP head; worker startup is included. On an Intel i7-13800H (20 logical CPUs), Ubuntu 26.04.1, .NET 10.0.15,
+the mean was 523.846 ms (977.4 decisions/s) with one worker and 178.406 ms (2,869.9 decisions/s, 2.94×)
+with four. The numbers are workload- and machine-dependent, not a speed guarantee.
 Previously quarantined manifests are not automatically reinstated; validate them before restoring their
 original `.json` names.
 Family deletion removes disk state before the registry.

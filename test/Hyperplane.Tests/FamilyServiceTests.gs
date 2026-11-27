@@ -1658,7 +1658,11 @@ public class FamilyServiceTests {
         let first = service.Index(handle)
         first.Tag!!.Fields[0] = "changed"
         Assert.Equal("flag", service.Index(handle).Tag!!.Fields[0])
-        Assert.Same(first.Vectors, service.Index(handle).Vectors)
+        first.Vectors[0][0] = 123.0f
+        first.Ids[0] = "changed"
+        let again = service.Index(handle)
+        Assert.NotEqual(123.0f, again.Vectors[0][0])
+        Assert.Equal("a", again.Ids[0])
         let state = JsonObject()
         state["vector"] = Js.FromVector(Option(0))
         state["tag"] = Js.Clone(original)

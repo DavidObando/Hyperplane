@@ -66,6 +66,33 @@ internal data class ScopedCalibration(
     Calibrated bool, Report JsonObject
 )
 
+// Registry dictionaries are detached at publication; built-in entries are privately owned.
+internal class DecisionRegistry {
+    public let Indexes Dictionary[string, IndexEntry]
+    public let Questions Dictionary[string, RegisteredQuestion]
+    public let Families Dictionary[string, IFamily]
+    public let Identities Dictionary[IFamily, string]
+    public let Bindings Dictionary[string, string]
+    public let Calibrations Dictionary[string, CalibrationRecord]
+    public let Scoped Dictionary[string, ScopedCalibration]
+    public let Cache Dictionary[string, IChoiceScorer]
+    public let CacheGate Object = Object()
+
+    public init(indexes Dictionary[string, IndexEntry], questions Dictionary[string, RegisteredQuestion],
+        families Dictionary[string, IFamily], identities Dictionary[IFamily, string], bindings Dictionary[string, string],
+        calibrations Dictionary[string, CalibrationRecord], scopedRecords Dictionary[string, ScopedCalibration],
+        cache Dictionary[string, IChoiceScorer]) {
+        Indexes = Dictionary[string, IndexEntry](indexes)
+        Questions = Dictionary[string, RegisteredQuestion](questions)
+        Families = Dictionary[string, IFamily](families)
+        Identities = Dictionary[IFamily, string](identities)
+        Bindings = Dictionary[string, string](bindings)
+        Calibrations = Dictionary[string, CalibrationRecord](calibrations)
+        Scoped = Dictionary[string, ScopedCalibration](scopedRecords)
+        Cache = Dictionary[string, IChoiceScorer](cache)
+    }
+}
+
 // Do not expose a registry-owned scorer's mutable head or residual parameters through Question().
 internal class RegistryScorerView : IChoiceScorer {
     private let scorer IChoiceScorer
@@ -110,6 +137,7 @@ public class DecisionService {
     private let familyBindings Dictionary[string, string] = Dictionary[string, string]()
     private let familyStore FamilyStore?
     private let calibrationPath string?
+    private var registry DecisionRegistry? = nil
 
     // `head` defaults to the heuristic head; `home` enables persisted calibrations and families
     // (`<home>/registry/calibrations.json`, `<home>/registry/families/`); `familyLoader` reloads stored families.
@@ -221,6 +249,27 @@ public class DecisionService {
             calibrationPath = nil
             familyStore = nil
         }
+        PublishRegistry()
+    }
+
+    // Called while gate is held (or during construction).
+    private func PublishRegistry(resetCache bool = false) {
+        if let current = registry && !resetCache {
+            lock current.CacheGate {
+                registry = DecisionRegistry(indexes, questions, families, familyIdentities, familyBindings,
+                    calibrations, scopedCalibrations, current.Cache)
+            }
+        } else {
+            registry = DecisionRegistry(indexes, questions, families, familyIdentities, familyBindings,
+                calibrations, scopedCalibrations, prepared)
+        }
+    }
+
+    private func Registry() DecisionRegistry {
+        lock gate {
+            OperationScope.Check()
+            return registry!!
+        }
     }
 
     public prop ModelId string -> Profile.Reader
@@ -230,8 +279,9 @@ public class DecisionService {
 
     public prop PreparedCount int32 {
         get {
-            lock gate {
-                return prepared.Count
+            let snapshot = Registry()
+            lock snapshot.CacheGate {
+                return snapshot.Cache.Count
             }
         }
     }
@@ -487,26 +537,43 @@ public class DecisionService {
             entry.SetTag(values.Tag)
             entry.InputKind = values.InputKind
             indexes[handle] = entry
+            PublishRegistry()
             return handle
         }
     }
 
     public func Index(handle string?) IndexEntry {
+        var found IndexEntry? = nil
         lock gate {
             if let h = handle {
                 if indexes.TryGetValue(h, out let entry) {
-                    return entry!!
+                    found = entry
                 }
             }
-            throw ContractError("index_handle", "Missing or stale index handle", 404)
         }
+        guard let entry = found else { throw ContractError("index_handle", "Missing or stale index handle", 404) }
+        let rows = [entry.Vectors.Length][]float32
+        for i in 0 ... rows.Length { rows[i] = entry.Vectors[i].ToArray() }
+        let copy = IndexEntry(entry.Handle, rows, entry.Ids.ToArray(), Js.Clone(entry.Outcomes) as JsonArray)
+        copy.SetTag(entry.Tag)
+        copy.InputKind = entry.InputKind
+        return copy
+    }
+
+    private func SnapshotIndex(snapshot DecisionRegistry, handle string?) IndexEntry {
+        if let h = handle {
+            if snapshot.Indexes.TryGetValue(h, out let entry) { return entry }
+        }
+        throw ContractError("index_handle", "Missing or stale index handle", 404)
     }
 
     public func DeleteIndex(handle string, cancellationToken CancellationToken = default(CancellationToken)) bool {
         using let operation = OperationScope.Enter(cancellationToken)
         lock gate {
             OperationScope.Check()
-            return indexes.Remove(handle)
+            let removed = indexes.Remove(handle)
+            if removed { PublishRegistry() }
+            return removed
         }
     }
 
@@ -560,13 +627,12 @@ public class DecisionService {
             throw ContractError("calibration_question", "Provide a Choice question")
         }
         var q = ReadQuestion(inputQuestion, Revision)
-        lock gate {
-            if let handle = Js.Str(Js.Get(q, "question_ref")) {
-                if q.Count != 1 || !questions.ContainsKey(handle) {
-                    throw ContractError("calibration_question", "Use an existing question_ref without overrides")
-                }
-                q = questions[handle].Definition.DeepClone().AsObject()
+        let initial = Registry()
+        if let handle = Js.Str(Js.Get(q, "question_ref")) {
+            if q.Count != 1 || !initial.Questions.ContainsKey(handle) {
+                throw ContractError("calibration_question", "Use an existing question_ref without overrides")
             }
+            q = initial.Questions[handle].Definition.DeepClone().AsObject()
         }
         let declaredFamily = Js.Str(Js.Get(q, "family"))
         if q.ContainsKey("family") && declaredFamily == nil {
@@ -602,26 +668,21 @@ public class DecisionService {
                 throw ContractError("calibration_target", "target_accuracy must be finite and in [0,1]")
             }
         }
-        var r ResolvedQuestion
-        var fingerprint = ""
-        var binding = ""
         var familySnapshot IFamily? = nil
-        lock gate {
-            if families.TryGetValue(family, out let f) {
-                familySnapshot = f
-                if !FamilySnapshot.IsBuiltin(f) {
-                    throw ContractError("calibration_family", "Custom family scorers cannot be safely bound")
-                }
-                if let cf = f as IChoiceFamily {
-                    if cf.Fields { throw ContractError("calibration_family", "Field scorers are not supported") }
-                } else {
-                    throw ContractError("calibration_family", "A choice scorer is required")
-                }
+        if initial.Families.TryGetValue(family, out let f) {
+            familySnapshot = f
+            if !FamilySnapshot.IsBuiltin(f) {
+                throw ContractError("calibration_family", "Custom family scorers cannot be safely bound")
             }
-            r = Resolve(q, "Choice")
-            fingerprint = CalibrationScope(q, r)
-            binding = CurrentBinding(family)
+            if let cf = f as IChoiceFamily {
+                if cf.Fields { throw ContractError("calibration_family", "Field scorers are not supported") }
+            } else {
+                throw ContractError("calibration_family", "A choice scorer is required")
+            }
         }
+        let r = Resolve(q, "Choice", initial)
+        let fingerprint = CalibrationScope(q, r, initial)
+        let binding = CurrentBinding(family, initial)
         if method == "platt" && r.Labels.Length != 2 {
             throw ContractError("calibration_method", "Platt scaling requires exactly two ordered options")
         }
@@ -735,16 +796,13 @@ public class DecisionService {
         let record = ScopedCalibration(family, fingerprint, binding, tag, method, temperature, slope, intercept, selected, calibrated, report)
         using let familyLock = OperationScope.Acquire(familyWriter)
         using let writer = OperationScope.Acquire(calibrationWriter)
-        var next Dictionary[string, CalibrationRecord]
-        var nextScoped Dictionary[string, ScopedCalibration]
-        lock gate {
-            let current = Resolve(q, "Choice")
-            if binding != CurrentBinding(family) || fingerprint != CalibrationScope(q, current) {
-                throw ContractError("calibration_family_changed", "Scorer changed while fitting calibration")
-            }
-            next = Dictionary[string, CalibrationRecord](calibrations)
-            nextScoped = Dictionary[string, ScopedCalibration](scopedCalibrations)
+        let latest = Registry()
+        let current = Resolve(q, "Choice", latest)
+        if binding != CurrentBinding(family, latest) || fingerprint != CalibrationScope(q, current, latest) {
+            throw ContractError("calibration_family_changed", "Scorer changed while fitting calibration")
         }
+        let next = Dictionary[string, CalibrationRecord](latest.Calibrations)
+        let nextScoped = Dictionary[string, ScopedCalibration](latest.Scoped)
         nextScoped[ScopedKey(family)] = record
         SaveCalibrations(next, nextScoped)
         return report.DeepClone().AsObject()
@@ -837,9 +895,10 @@ public class DecisionService {
         return "runtime:" + Guid.NewGuid().ToString("N")
     }
 
-    // Callers hold gate; bindings describe the private model snapshots, not caller-owned arrays.
-    private func CurrentBinding(family string) string {
-        if familyBindings.TryGetValue(family, out let binding) {
+    // Bindings describe the private model snapshots, not caller-owned arrays.
+    private func CurrentBinding(family string, snapshot DecisionRegistry? = nil) string {
+        let bindings = if let s = snapshot { s.Bindings } else { familyBindings }
+        if bindings.TryGetValue(family, out let binding) {
             return binding
         }
         return genericBinding
@@ -913,6 +972,7 @@ public class DecisionService {
                     File.Move(pending, path, true)
                     calibrations = next
                     scopedCalibrations = nextScoped
+                    PublishRegistry()
                 }
             } finally {
                 File.Delete(pending)
@@ -922,6 +982,7 @@ public class DecisionService {
                 OperationScope.Check()
                 calibrations = next
                 scopedCalibrations = nextScoped
+                PublishRegistry()
             }
         }
     }
@@ -1004,14 +1065,15 @@ public class DecisionService {
     }
 
     // The fingerprint describes the actual selected scorer, not merely the requested family.
-    private func CalibrationScope(question JsonObject, resolved ResolvedQuestion) string {
+    private func CalibrationScope(question JsonObject, resolved ResolvedQuestion, snapshot DecisionRegistry? = nil) string {
         var definition = question
         if let handle = Js.Str(Js.Get(question, "question_ref")) {
-            definition = questions[handle].Definition
+            let entries = if let s = snapshot { s.Questions } else { questions }
+            definition = entries[handle].Definition
         }
         let content = JsonObject()
         content["format"] = "hyperplane-choice-calibration-scope-v1"
-        content["binding"] = CurrentBinding(Js.Str(Js.Get(question, "family")) ?? "")
+        content["binding"] = CurrentBinding(Js.Str(Js.Get(question, "family")) ?? "", snapshot)
         content["scorer_type"] = resolved.ScorerType
         content["scorer_identity"] = resolved.ScorerIdentity
         content["temperature"] = resolved.Temperature
@@ -1022,8 +1084,21 @@ public class DecisionService {
         return CanonicalJson.Sha256(content)
     }
 
-    private func TemperatureFor(family string, kind string) float64 {
-        if AllowUnboundCalibration { return Calibration(family, kind) ?? GenericTemperature }
+    private func SnapshotCalibration(snapshot DecisionRegistry, family string, kind string) float64? {
+        if snapshot.Calibrations.TryGetValue(family + "/" + kind, out let record) {
+            if record.Binding == CurrentBinding(family, snapshot) ||
+                (record.Binding == nil && !snapshot.Families.ContainsKey(family)) {
+                return record.Temperature
+            }
+        }
+        return nil
+    }
+
+    private func TemperatureFor(family string, kind string, snapshot DecisionRegistry? = nil) float64 {
+        if AllowUnboundCalibration {
+            if let s = snapshot { return SnapshotCalibration(s, family, kind) ?? GenericTemperature }
+            return Calibration(family, kind) ?? GenericTemperature
+        }
         return GenericTemperature
     }
 
@@ -1153,6 +1228,7 @@ public class DecisionService {
                     questions[kv.Key] = kv.Value
                 }
                 questionVersion += 1
+                PublishRegistry(true)
                 return
             }
         }
@@ -1176,6 +1252,14 @@ public class DecisionService {
     // Score rows with a regression family; text-only families need `texts`.
     public func RegressionAnswers(family IRegressionFamily, values [][]float32, texts []?string = nil, cancellationToken CancellationToken = default(CancellationToken)) []JsonObject {
         using let operation = OperationScope.Enter(cancellationToken)
+        return RegressionAnswersCore(family, values, texts, nil)
+    }
+
+    private func RegressionAnswersSnapshot(family IRegressionFamily, values [][]float32, texts []?string, snapshot DecisionRegistry) []JsonObject {
+        return RegressionAnswersCore(family, values, texts, snapshot)
+    }
+
+    private func RegressionAnswersCore(family IRegressionFamily, values [][]float32, texts []?string, snapshot DecisionRegistry?) []JsonObject {
         if family.TextOnly && texts == nil {
             throw ContractError("family_state", "This family answers from text; send the text so it can be embedded")
         }
@@ -1190,9 +1274,15 @@ public class DecisionService {
         var scorer = family
         var cachedIdentity string? = nil
         if family is RegressionFamily {
-            lock gate {
-                if familyIdentities.TryGetValue(family, out let registered) {
+            if let s = snapshot {
+                if s.Identities.TryGetValue(family, out let registered) {
                     cachedIdentity = registered
+                }
+            } else {
+                lock gate {
+                    if familyIdentities.TryGetValue(family, out let registered) {
+                        cachedIdentity = registered
+                    }
                 }
             }
             if cachedIdentity == nil {
@@ -1202,7 +1292,8 @@ public class DecisionService {
                 }
             }
         }
-        let rows = scorer.AnswersWithCancellation(values, texts, OperationScope.Token)
+        let safeValues = if snapshot != nil && !FamilySnapshot.IsBuiltin(scorer) { CopyRows(values) } else { values }
+        let rows = scorer.AnswersWithCancellation(safeValues, texts, OperationScope.Token)
         let identity = cachedIdentity ?? scorer.Identity
         let provenance = FamilyProvenance(scorer)
         for row in rows {
@@ -1743,29 +1834,45 @@ public class DecisionService {
             throw ContractError("prewarm_type", "This type has no option prewarm handle")
         }
         let normalized = ReadQuestion(question, Revision)
-        lock gate {
+        while true {
+            let snapshot = Registry()
+            var localCache Dictionary[string, IChoiceScorer]
+            lock snapshot.CacheGate { localCache = Dictionary[string, IChoiceScorer](snapshot.Cache) }
             var source = normalized
             if let reference = Js.Str(Js.Get(normalized, "question_ref")) {
-                if !questions.ContainsKey(reference) {
+                if !snapshot.Questions.ContainsKey(reference) {
                     throw ContractError("question_handle", "Missing or stale question handle", 404)
                 }
                 CheckReferenceOverrides(normalized, true)
                 let overrides = normalized.DeepClone().AsObject()
                 // Streaming routes supply IndexApply; keep the referenced definition's actual type.
                 overrides.Remove("type")
-                source = Merge(questions[reference].Definition, overrides)
+                source = Merge(snapshot.Questions[reference].Definition, overrides)
             }
-            let r = Resolve(source, Js.Str(Js.Get(source, "type")) ?? "Choice")
+            let r = Resolve(source, Js.Str(Js.Get(source, "type")) ?? "Choice", snapshot, localCache)
             guard let definition = Js.Clone(source) as JsonObject else {
                 throw ContractError("question_shape", "Each question must be an object")
             }
             definition.Remove("question_ref")
             definition.Remove("threshold")
             let handle = CanonicalJson.Sha256(definition)
-            OperationScope.Check()
-            questions[handle] = RegisteredQuestion(definition, r.Scorer, r.Labels, r.Question)
-            questionVersion += 1
-            return handle
+            lock gate {
+                OperationScope.Check()
+                if !Object.ReferenceEquals(registry, snapshot) { continue }
+                lock snapshot.CacheGate {
+                    for kv in localCache {
+                        if !snapshot.Cache.ContainsKey(kv.Key) {
+                            if snapshot.Cache.Count >= PreparedCapacity { snapshot.Cache.Remove(snapshot.Cache.Keys.First()) }
+                            snapshot.Cache[kv.Key] = kv.Value
+                        }
+                    }
+                    prepared = Dictionary[string, IChoiceScorer](snapshot.Cache)
+                }
+                questions[handle] = RegisteredQuestion(definition, r.Scorer, r.Labels, r.Question)
+                questionVersion += 1
+                PublishRegistry()
+                return handle
+            }
         }
     }
 
@@ -1788,21 +1895,31 @@ public class DecisionService {
         }
     }
 
-    // Resolves a question (inline or `question_ref`) to a scorer, using the named family when registered.
-    // Callers hold the gate.
-    private func Resolve(question JsonObject, kind string) ResolvedQuestion {
+    // Resolves against the captured generation, or under the gate for writer-side operations.
+    private func Resolve(question JsonObject, kind string, snapshot DecisionRegistry? = nil, cache Dictionary[string, IChoiceScorer]? = nil) ResolvedQuestion {
         let name = Js.Str(Js.Get(question, "family")) ?? ""
         var entry IFamily? = nil
-        if families.TryGetValue(name, out let f) {
+        let entries = if let s = snapshot { s.Families } else { families }
+        if entries.TryGetValue(name, out let f) {
             entry = f
         }
-        let r = Prepare(question, kind, entry, nil)
+        var knownIdentity string? = nil
+        if let s = snapshot, let e = entry {
+            if s.Identities.TryGetValue(e, out let identity) { knownIdentity = identity }
+        }
+        let r = Prepare(question, kind, entry, cache, knownIdentity, true, snapshot)
+        let calibrationKind = if kind == "IndexApply" { "Choice" } else { kind }
+        let legacy = if let s = snapshot {
+            SnapshotCalibration(s, name, calibrationKind)
+        } else {
+            Calibration(name, calibrationKind)
+        }
         if AllowUnboundCalibration && r.Scorer is PreparedQuestion &&
-            Calibration(name, if kind == "IndexApply" { "Choice" } else { kind }) != nil {
+            legacy != nil {
             r.LegacyUnbound = true
         }
         if r.Calibrated {
-            r.BaselineAllowed = BaselineCalibrationMatches(question, r, entry)
+            r.BaselineAllowed = BaselineCalibrationMatches(question, r, entry, snapshot)
             if let cf = entry as IChoiceFamily {
                 r.BaselineInputKind = Js.Str(cf.Report["calibration_input_kind"]) ?? ""
             }
@@ -1811,15 +1928,16 @@ public class DecisionService {
             r.BaselineAllowed = false
         }
         if (kind == "Choice" || kind == "IndexApply") && !question.ContainsKey("calibration_purpose") {
-            if scopedCalibrations.TryGetValue(ScopedKey(name), out let record) &&
-                record.Binding == CurrentBinding(name) && record.Scope == CalibrationScope(question, r) {
+            let records = if let s = snapshot { s.Scoped } else { scopedCalibrations }
+            if records.TryGetValue(ScopedKey(name), out let record) &&
+                record.Binding == CurrentBinding(name, snapshot) && record.Scope == CalibrationScope(question, r, snapshot) {
                 r.Scoped = record
             }
         }
         return r
     }
 
-    private func BaselineCalibrationMatches(question JsonObject, r ResolvedQuestion, family IFamily?) bool {
+    private func BaselineCalibrationMatches(question JsonObject, r ResolvedQuestion, family IFamily?, snapshot DecisionRegistry? = nil) bool {
         guard let cf = family as IChoiceFamily else { return false }
         if !FamilySnapshot.IsBuiltin(cf) || FamilyProvenance(family) != "fitted" ||
             r.Scorer is PreparedQuestion || r.Labels.Length != cf.Labels.Length {
@@ -1839,7 +1957,8 @@ public class DecisionService {
         }
         var definition = question
         if let handle = Js.Str(Js.Get(question, "question_ref")) {
-            definition = questions[handle].Definition
+            let entries = if let s = snapshot { s.Questions } else { questions }
+            definition = entries[handle].Definition
         }
         let options = Js.Arr(definition["options"])
         if options == nil || options!!.Count != cf.Labels.Length { return false }
@@ -1882,6 +2001,11 @@ public class DecisionService {
             if familyIdentities.TryGetValue(entry, out let identity) { return identity }
         }
         return entry.Identity
+    }
+
+    private func SnapshotIdentity(snapshot DecisionRegistry, family IFamily) string? {
+        if snapshot.Identities.TryGetValue(family, out let identity) { return identity }
+        return family.Identity
     }
 
     private func ApplyFamilyIdentity(row JsonObject, identity string?, provenance string) {
@@ -1975,11 +2099,12 @@ public class DecisionService {
         entry IFamily?,
         cache Dictionary[string, IChoiceScorer]?,
         knownIdentity string? = nil,
-        enforceRequirement bool = true
+        enforceRequirement bool = true,
+        snapshot DecisionRegistry? = nil
     ) ResolvedQuestion {
         let name = Js.Str(Js.Get(question, "family")) ?? ""
         let requireFamily = RequireFamilyScorer(question) && enforceRequirement
-        let target = cache ?? prepared
+        let target = if let c = cache { c } else if let s = snapshot { s.Cache } else { prepared }
         let calibrationKind = if kind == "IndexApply" {
             "Choice"
         } else {
@@ -1992,10 +2117,11 @@ public class DecisionService {
             false
         }
         if let handle = Js.Str(Js.Get(question, "question_ref")) {
-            if !questions.ContainsKey(handle) {
+            let entries = if let s = snapshot { s.Questions } else { questions }
+            if !entries.ContainsKey(handle) {
                 throw ContractError("question_handle", "Missing or stale question handle", 404)
             }
-            let registered = questions[handle]
+            let registered = entries[handle]
             if requireFamily && registered.Scorer is PreparedQuestion {
                 throw ContractError("scorer_unavailable", "A family scorer is required but this question uses the generic scorer")
             }
@@ -2017,7 +2143,7 @@ public class DecisionService {
                 registered.Scorer,
                 registered.Labels,
                 registered.Question,
-                TemperatureFor(name, calibrationKind),
+                TemperatureFor(name, calibrationKind, snapshot),
                 false,
                 entry,
                 kind,
@@ -2082,24 +2208,53 @@ public class DecisionService {
         keyBytes.AddRange(Hashing.Float32Bytes([][]float32{q}))
         keyBytes.AddRange(Hashing.Float32Bytes(vectors))
         let key = Hashing.Sha256Hex(keyBytes.ToArray())
-        if !target.ContainsKey(key) {
+        var existing IChoiceScorer? = nil
+        if let s = snapshot {
+            lock s.CacheGate {
+                if target.TryGetValue(key, out let found) { existing = found }
+            }
+        } else if target.TryGetValue(key, out let found) {
+            existing = found
+        }
+        if existing == nil {
             var scorer IChoiceScorer? = nil
             if let cf = choiceFamily {
                 if labels.Length != 2 || !cf.K2Fallback {
-                    scorer = cf.Bind(q, labels, vectors)
+                    if FamilySnapshot.IsBuiltin(cf) {
+                        scorer = cf.Bind(q, labels, vectors)
+                    } else {
+                        let optionCopies = [vectors.Length][]float32
+                        for i in 0 ... vectors.Length { optionCopies[i] = vectors[i].ToArray() }
+                        using let adapterLock = OperationScope.Acquire(cf)
+                        scorer = cf.Bind(q.ToArray(), labels.ToArray(), optionCopies)
+                    }
                 }
             }
             if requireFamily && (scorer == nil || scorer is PreparedQuestion) {
                 throw ContractError("scorer_unavailable", "A family scorer is required but this question uses the generic scorer")
             }
             OperationScope.Check()
-            if target.Count >= PreparedCapacity {
-                target.Remove(target.Keys.First())
+            let built = scorer ?? PreparedQuestion(inferenceHead, q, vectors)
+            if let s = snapshot {
+                lock s.CacheGate {
+                    OperationScope.Check()
+                    if target.TryGetValue(key, out let found) {
+                        existing = found
+                    } else {
+                        if target.Count >= PreparedCapacity { target.Remove(target.Keys.First()) }
+                        target[key] = built
+                        existing = built
+                        Interlocked.Increment(&PrewarmCount)
+                    }
+                }
+            } else {
+                if target.Count >= PreparedCapacity { target.Remove(target.Keys.First()) }
+                target[key] = built
+                existing = built
+                Interlocked.Increment(&PrewarmCount)
             }
-            target[key] = scorer ?? PreparedQuestion(inferenceHead, q, vectors)
-            Interlocked.Increment(&PrewarmCount)
         }
-        let result = target[key]
+        let result = existing!!
         if requireFamily && result is PreparedQuestion {
             throw ContractError("scorer_unavailable", "A family scorer is required but this question uses the generic scorer")
         }
@@ -2108,7 +2263,7 @@ public class DecisionService {
                 return Resolved(result, labels, q, cf.Temperature, familyCalibrated, entry, kind, knownIdentity)
             }
         }
-        return Resolved(result, labels, q, TemperatureFor(name, calibrationKind), false, entry, kind, knownIdentity)
+        return Resolved(result, labels, q, TemperatureFor(name, calibrationKind, snapshot), false, entry, kind, knownIdentity)
     }
 
     // ---- Index apply ---------------------------------------------------------------------------------------
@@ -2116,51 +2271,51 @@ public class DecisionService {
     // Validates an IndexApply question over index `handle` and returns NDJSON lines `{offset, rows}`.
     public func StreamIndex(handle string, question JsonObject, cancellationToken CancellationToken = default(CancellationToken)) IEnumerable[string] {
         using let operation = OperationScope.Enter(cancellationToken)
-        let index = Index(handle)
+        let snapshot = Registry()
+        let index = SnapshotIndex(snapshot, handle)
         var q = ReadQuestion(question, Revision)
-        lock gate {
-            if let reference = Js.Str(Js.Get(question, "question_ref")) {
-                if !questions.ContainsKey(reference) {
-                    throw ContractError("question_handle", "Missing question handle", 404)
-                }
-                CheckReferenceOverrides(question, true)
-                q = Merge(questions[reference].Definition, question)
+        if let reference = Js.Str(Js.Get(question, "question_ref")) {
+            if !snapshot.Questions.ContainsKey(reference) {
+                throw ContractError("question_handle", "Missing question handle", 404)
             }
-            let requireFamily = RequireFamilyScorer(q)
-            let cap = StreamInt(q, "row_cap", index.Vectors.Length, 0, 1000000)
-            let batch = StreamInt(q, "batch_size", 65536, 1, 65536)
-            let threshold = Threshold(q)
-            let rows = index.Vectors.Take(Math.Min(cap, index.Vectors.Length)).ToArray()
-            if let family = families.GetValueOrDefault(Js.Str(Js.Get(q, "family")) ?? "") as IFamily {
-                CheckFamilyFeatures(family, index.Tag)
-            }
-            if let family = families.GetValueOrDefault(Js.Str(Js.Get(q, "family")) ?? "") as IRegressionFamily {
-                if requireFamily { throw ContractError("scorer_requirement", "require_family_scorer applies to option scoring only") }
-                if family.TextOnly {
-                    throw ContractError("family_state", "This family answers from text; index rows carry vectors only")
-                }
-                return RegressionLines(family, rows, index.Ids, batch, OperationScope.Token)
-            }
-            let r = Resolve(q, "IndexApply")
-            if let cf = families.GetValueOrDefault(Js.Str(Js.Get(q, "family")) ?? "") as IChoiceFamily {
-                if cf.Fields {
-                    throw ContractError("family_state", "Multi-vector families cannot consume single-vector index rows")
-                }
-            }
-            return ChoiceLines(r, rows, index.Ids, batch, threshold, index.Tag, index.InputKind, OperationScope.Token)
+            CheckReferenceOverrides(question, true)
+            q = Merge(snapshot.Questions[reference].Definition, question)
         }
+        let requireFamily = RequireFamilyScorer(q)
+        let cap = StreamInt(q, "row_cap", index.Vectors.Length, 0, 1000000)
+        let batch = StreamInt(q, "batch_size", 65536, 1, 65536)
+        let threshold = Threshold(q)
+        let rows = index.Vectors.Take(Math.Min(cap, index.Vectors.Length)).ToArray()
+        if let family = snapshot.Families.GetValueOrDefault(Js.Str(Js.Get(q, "family")) ?? "") as IFamily {
+            CheckFamilyFeatures(family, index.Tag)
+        }
+        if let family = snapshot.Families.GetValueOrDefault(Js.Str(Js.Get(q, "family")) ?? "") as IRegressionFamily {
+            if requireFamily { throw ContractError("scorer_requirement", "require_family_scorer applies to option scoring only") }
+            if family.TextOnly {
+                throw ContractError("family_state", "This family answers from text; index rows carry vectors only")
+            }
+            return RegressionLines(family, rows, index.Ids, batch, OperationScope.Token, SnapshotIdentity(snapshot, family))
+        }
+        let r = Resolve(q, "IndexApply", snapshot)
+        if let cf = snapshot.Families.GetValueOrDefault(Js.Str(Js.Get(q, "family")) ?? "") as IChoiceFamily {
+            if cf.Fields {
+                throw ContractError("family_state", "Multi-vector families cannot consume single-vector index rows")
+            }
+        }
+        return ChoiceLines(r, rows, index.Ids, batch, threshold, index.Tag, index.InputKind, OperationScope.Token)
     }
 
-    private func RegressionLines(family IRegressionFamily, rows [][]float32, ids []string, batch int32, cancellationToken CancellationToken) sequence[string] {
+    private func RegressionLines(family IRegressionFamily, rows [][]float32, ids []string, batch int32, cancellationToken CancellationToken, identity string?) sequence[string] {
         cancellationToken.ThrowIfCancellationRequested()
-        let identity = IdentityOf(family)
         let provenance = FamilyProvenance(family)
         var offset = 0
         while offset < rows.Length {
             using let operation = OperationScope.Enter(cancellationToken)
             OperationScope.Check()
             let count = Math.Min(batch, rows.Length - offset)
-            let answers = family.AnswersWithCancellation(rows.Skip(offset).Take(count).ToArray(), nil, cancellationToken)
+            let batchRows = rows.Skip(offset).Take(count).ToArray()
+            let safeRows = if FamilySnapshot.IsBuiltin(family) { batchRows } else { CopyRows(batchRows) }
+            let answers = family.AnswersWithCancellation(safeRows, nil, cancellationToken)
             let list = JsonArray()
             for i in 0 ... answers.Length {
                 ApplyFamilyIdentity(answers[i], identity, provenance)
@@ -2208,7 +2363,19 @@ public class DecisionService {
         if scorer is PreparedQuestion {
             return scorer.Logits(VectorMath.Normalize(row))
         }
-        return scorer.Logits(row)
+        if scorer is LinearChoiceScorer || scorer is ResidualQuestion {
+            return scorer.Logits(row)
+        }
+        return scorer.Logits(row.ToArray())
+    }
+
+    private func CopyRows(rows [][]float32) [][]float32 {
+        let copy = [rows.Length][]float32
+        for i in 0 ... rows.Length {
+            OperationScope.Check()
+            copy[i] = rows[i].ToArray()
+        }
+        return copy
     }
 
     private func ScopedProbabilities(logits []float64, r ResolvedQuestion, record ScopedCalibration) []float64 {
@@ -2266,6 +2433,7 @@ public class DecisionService {
     // Answers the named questions in `request` about its `state`.
     public func Decide(request JsonNode?, cancellationToken CancellationToken = default(CancellationToken)) JsonObject {
         using let operation = OperationScope.Enter(cancellationToken)
+        let snapshot = Registry()
         guard let body = Js.Obj(request) else {
             throw ContractError("request_shape", "Provide state and named questions")
         }
@@ -2312,7 +2480,7 @@ public class DecisionService {
         var index IndexEntry? = nil
         if let so = stateObject {
             if so.ContainsKey("index_ref") {
-                index = Index(Js.Str(so["index_ref"]))
+                index = SnapshotIndex(snapshot, Js.Str(so["index_ref"]))
             }
         }
         var texts []?string = nil
@@ -2356,7 +2524,7 @@ public class DecisionService {
         }
         for kv in normalized {
             OperationScope.Check()
-            answers[kv.Key] = AnswerQuestion(kv.Value, family, values, index, texts, revision)
+            answers[kv.Key] = AnswerQuestion(kv.Value, family, values, index, texts, revision, snapshot)
         }
         let onDemand = Js.Str(state) != nil || (stateObject != nil && (stateObject!!.ContainsKey("text") || stateObject!!.ContainsKey("texts")))
         let tag = if let featureTag = values.Tag {
@@ -2387,55 +2555,53 @@ public class DecisionService {
         return response
     }
 
-    private func PlanQuestion(node JsonNode?, requestFamily string?)(
+    private func PlanQuestion(node JsonNode?, requestFamily string?, snapshot DecisionRegistry)(
         JsonObject,
         string,
         float64?,
         IFamily?,
         ResolvedQuestion?
     ) {
-        lock gate {
-            guard let original = Js.Obj(node) else {
-                throw ContractError("question_shape", "Each question must be an object")
-            }
-            var question = original
-            if let handle = Js.Str(Js.Get(original, "question_ref")) {
-                if !questions.ContainsKey(handle) {
-                    throw ContractError("question_handle", "Missing or stale question handle", 404)
-                }
-                CheckReferenceOverrides(original, false)
-                question = Merge(questions[handle].Definition, original)
-            }
-            if !question.ContainsKey("family") {
-                if let rf = requestFamily {
-                    if rf.Length > 0 {
-                        question = Merge(question, JsonObject())
-                        question["family"] = rf
-                    }
-                }
-            }
-            let kind = Js.Str(Js.Get(question, "type")) ?? "Choice"
-            let threshold = Threshold(question)
-            let familyName = Js.Str(Js.Get(question, "family")) ?? (requestFamily ?? "")
-            var entry IFamily? = nil
-            if families.TryGetValue(familyName, out let found) {
-                entry = found
-            }
-            let requireFamily = RequireFamilyScorer(question)
-            if requireFamily && (entry is IRegressionFamily ||
-                (kind != "Choice" && kind != "Score" && kind != "Noul" && kind != "IndexApply")) {
-                throw ContractError("scorer_requirement", "require_family_scorer applies to option scoring only")
-            }
-            var resolved ResolvedQuestion? = nil
-            if kind == "Choice" || kind == "Score" || kind == "Noul" || kind == "IndexApply" {
-                if !(entry is IRegressionFamily) {
-                    resolved = Resolve(question, kind)
-                }
-            } else if kind != "NearestReference" && kind != "PopulationShift" && kind != "SetMembership" {
-                throw ContractError("question_type", "Unsupported question type $kind")
-            }
-            return (question, kind, threshold, entry, resolved)
+        guard let original = Js.Obj(node) else {
+            throw ContractError("question_shape", "Each question must be an object")
         }
+        var question = original
+        if let handle = Js.Str(Js.Get(original, "question_ref")) {
+            if !snapshot.Questions.ContainsKey(handle) {
+                throw ContractError("question_handle", "Missing or stale question handle", 404)
+            }
+            CheckReferenceOverrides(original, false)
+            question = Merge(snapshot.Questions[handle].Definition, original)
+        }
+        if !question.ContainsKey("family") {
+            if let rf = requestFamily {
+                if rf.Length > 0 {
+                    question = Merge(question, JsonObject())
+                    question["family"] = rf
+                }
+            }
+        }
+        let kind = Js.Str(Js.Get(question, "type")) ?? "Choice"
+        let threshold = Threshold(question)
+        let familyName = Js.Str(Js.Get(question, "family")) ?? (requestFamily ?? "")
+        var entry IFamily? = nil
+        if snapshot.Families.TryGetValue(familyName, out let found) {
+            entry = found
+        }
+        let requireFamily = RequireFamilyScorer(question)
+        if requireFamily && (entry is IRegressionFamily ||
+            (kind != "Choice" && kind != "Score" && kind != "Noul" && kind != "IndexApply")) {
+            throw ContractError("scorer_requirement", "require_family_scorer applies to option scoring only")
+        }
+        var resolved ResolvedQuestion? = nil
+        if kind == "Choice" || kind == "Score" || kind == "Noul" || kind == "IndexApply" {
+            if !(entry is IRegressionFamily) {
+                resolved = Resolve(question, kind, snapshot)
+            }
+        } else if kind != "NearestReference" && kind != "PopulationShift" && kind != "SetMembership" {
+            throw ContractError("question_type", "Unsupported question type $kind")
+        }
+        return (question, kind, threshold, entry, resolved)
     }
 
     private func AnswerQuestion(
@@ -2444,14 +2610,15 @@ public class DecisionService {
         values StateValue,
         index IndexEntry?,
         texts[]?string,
-        revision string
+        revision string,
+        snapshot DecisionRegistry
     ) JsonObject {
         OperationScope.Check()
-        let (question, kind, threshold, entry, resolved) = PlanQuestion(node, requestFamily)
+        let (question, kind, threshold, entry, resolved) = PlanQuestion(node, requestFamily, snapshot)
         if let family = entry { CheckFamilyFeatures(family, values.Tag) }
         switch kind {
             case "NearestReference" {
-                return NearestReference(question, values, threshold)
+                return NearestReference(question, values, threshold, snapshot)
             }
             case "PopulationShift" {
                 CheckSpaceRows(values.Rows.Length)
@@ -2470,7 +2637,7 @@ public class DecisionService {
             if values.Rows.Length > 512 {
                 throw ContractError("stream_required", "Use /index-apply for responses above 512 rows", 413)
             }
-            let rows = RegressionAnswers(regress, values.Rows, texts)
+            let rows = RegressionAnswersSnapshot(regress, values.Rows, texts, snapshot)
             if !values.Plural {
                 return rows[0]
             }
@@ -2488,7 +2655,7 @@ public class DecisionService {
             }
             let wrapped = JsonObject()
             wrapped["rows"] = list
-            ApplyFamilyMetadata(wrapped, regress)
+            ApplyFamilyIdentity(wrapped, SnapshotIdentity(snapshot, regress), FamilyProvenance(regress))
             return wrapped
         }
         let r = resolved!!
@@ -2537,11 +2704,7 @@ public class DecisionService {
                 throw ContractError("family_state", "This family requires multi-vector states")
             }
         }
-        let logits = r.Scorer.Logits(if r.Scorer is PreparedQuestion {
-            VectorMath.Normalize(values.Rows[0])
-        } else {
-            values.Rows[0]
-        })
+        let logits = RowLogits(r.Scorer, values.Rows[0])
         OperationScope.Check()
         var p = Prob.Softmax(logits, r.Temperature)
         let k = logits.Length - 1
@@ -2597,8 +2760,8 @@ public class DecisionService {
         return answer
     }
 
-    private func NearestReference(question JsonObject, values StateValue, threshold float64?) JsonObject {
-        let store = Index(Js.Str(Js.Get(question, "index_ref")))
+    private func NearestReference(question JsonObject, values StateValue, threshold float64?, snapshot DecisionRegistry) JsonObject {
+        let store = SnapshotIndex(snapshot, Js.Str(Js.Get(question, "index_ref")))
         CheckFeatureTags(store.Tag, values.Tag)
         guard let outcomes = store.Outcomes else {
             throw ContractError("nearest_input", "NearestReference needs one vector and labeled store")
@@ -2619,7 +2782,7 @@ public class DecisionService {
         }
         let nearest = SpaceOps.Nearest(scores, referenceLabel, distinct)
         let familyName = Js.Str(Js.Get(question, "family")) ?? ""
-        let t = TemperatureFor(familyName, "NearestReference")
+        let t = TemperatureFor(familyName, "NearestReference", snapshot)
         let probability = Prob.Sigmoid(nearest.Margin / t)
         let k = if question.ContainsKey("k") {
             Js.Int(question["k"]) ?? -1
@@ -2659,7 +2822,7 @@ public class DecisionService {
         result["probabilities"] = probabilities
         result["confidence"] = probability
         result["calibrated"] = false
-        if AllowUnboundCalibration && Calibration(familyName, "NearestReference") != nil {
+        if AllowUnboundCalibration && SnapshotCalibration(snapshot, familyName, "NearestReference") != nil {
             result["calibration_warning"] = "unbound legacy temperature"
         }
         result["evidence_ids"] = evidence
