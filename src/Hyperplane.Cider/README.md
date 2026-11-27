@@ -17,26 +17,23 @@ let service = DecisionService(embedder: reader) // heuristic head sized to the r
 Console.WriteLine(reader.Profile.Id)            // experimental:cider/<digest>/last
 ```
 
-For a specific backend and device, construct the native backend explicitly instead. For example, with a compatible
-EmbeddingGemma 2 GGUF:
+For an explicitly configured device, for example with a compatible EmbeddingGemma 2 GGUF:
 
 ```gsharp
-import Cider
 import Cider.Native
 import Hyperplane.Cider
 
-let device = LlamaDeviceOptions.Gpu("Vulkan1", gpuLayers: -1, requireGpu: true)
-device.Backend = "vulkan"
-let options = EmbeddingOptions()
-options.TruncateToContext = true
-let backend = LlamaEmbedder("/models/embeddinggemma-2-BF16.gguf", nCtx: 2048U, nBatch: 2048U, device: device)
-// The final argument asserts the nBatch used to construct the backend.
-using let reader = CiderEmbedder(backend, nil, true, nil, nil, nil, options, true, 2048)
+let device = LlamaDeviceOptions.ExplicitGpu("Vulkan1")
+using let reader = CiderEmbedder.FromGguf("/models/embeddinggemma-2-BF16.gguf", device: device, assertVenn1: true)
 let vectors = reader.Embed([]string{"A short example."})
 ```
 
-Replace `Vulkan1` with a device reported by `LlamaRuntime.Devices()` on your system. `requireGpu: true` fails
-rather than silently falling back to CPU; see Cider.Native for CPU, CUDA and explicit-configuration options.
+Replace `Vulkan1` with a device reported by `LlamaRuntime.Devices()` on your system. Explicit configuration
+ignores ambient Cider configuration, requires an absolute GGUF path, and fails rather than silently falling back
+to CPU. Use `LlamaDeviceOptions.ExplicitCpu()` for explicit CPU placement; see Cider.Native for CUDA and
+other options. If `device` is supplied, its `GpuLayers` takes precedence over `nGpuLayers`. Without `device`,
+the existing `nGpuLayers` and environment-driven selection remain unchanged. The backend and device in
+`ReaderIdentity` describe actual placement, not the requested options.
 The [runnable example](https://github.com/DavidObando/Hyperplane/tree/main/bench/ReaderParity/DeviceExample)
 accepts the GGUF path as its argument.
 

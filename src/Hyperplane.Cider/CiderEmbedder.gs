@@ -54,6 +54,35 @@ public class CiderEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IRea
             modelsRoot string? = nil,
             truncateToContext bool = true
         ) CiderEmbedder {
+            return FromGguf(
+                modelOrPath,
+                nil,
+                assertVenn1,
+                promptPrefix,
+                promptName,
+                profileId,
+                pooling,
+                nGpuLayers,
+                nCtx,
+                modelsRoot,
+                truncateToContext
+            )
+        }
+
+        // When supplied, device controls placement (including GPU layers) instead of nGpuLayers.
+        public func FromGguf(
+            modelOrPath string,
+            device LlamaDeviceOptions?,
+            assertVenn1 bool = false,
+            promptPrefix string? = nil,
+            promptName string? = nil,
+            profileId string? = nil,
+            pooling EmbeddingPooling = EmbeddingPooling.Auto,
+            nGpuLayers int32 = -1,
+            nCtx uint32 = 2048U,
+            modelsRoot string? = nil,
+            truncateToContext bool = true
+        ) CiderEmbedder {
             let opts = EmbeddingOptions()
             opts.Pooling = pooling
             opts.TruncateToContext = truncateToContext
@@ -62,7 +91,8 @@ public class CiderEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IRea
                 nGpuLayers: nGpuLayers,
                 nCtx: nCtx,
                 nBatch: nCtx,
-                modelsRoot: modelsRoot
+                modelsRoot: modelsRoot,
+                device: device
             )
             return CiderEmbedder(
                 llama,

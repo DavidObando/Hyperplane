@@ -91,10 +91,87 @@ public class FakeCiderBackend : IEmbeddingBackend, ITokenCountingBackend, IDispo
     }
 }
 
+@CollectionDefinition("Cider environment", DisableParallelization: true)
+public class CiderEnvironmentCollection { }
+
+@Collection("Cider environment")
 public class CiderEmbedderTests {
+    @Fact
+    public func ExplicitFactoryRejectsRelativeModelPath() {
+        Assert.Throws[ArgumentException](
+            () -> CiderEmbedder.FromGguf("relative.gguf", device: LlamaDeviceOptions.ExplicitCpu())
+        )
+    }
+
+    @GgufFact
+    public func FactoryDefaultAndExplicitCpuRespectDevicePrecedence() {
+        let path = Environment.GetEnvironmentVariable("HYPERPLANE_TEST_GGUF")!!
+        let previousBackend = Environment.GetEnvironmentVariable("CIDER_LLAMA_BACKEND")
+        let previousDevice = Environment.GetEnvironmentVariable("CIDER_LLAMA_DEVICE")
+        try {
+            Environment.SetEnvironmentVariable("CIDER_LLAMA_BACKEND", "cpu")
+            Environment.SetEnvironmentVariable("CIDER_LLAMA_DEVICE", nil)
+            using let defaultReader = CiderEmbedder.FromGguf(path, nCtx: 128U)
+            Assert.Equal("cpu", defaultReader.ReaderIdentity!!.Device)
+            let expected = defaultReader.Embed([]string{"short"})[0]
+            Environment.SetEnvironmentVariable("CIDER_LLAMA_BACKEND", "vulkan")
+            Environment.SetEnvironmentVariable("CIDER_LLAMA_DEVICE", "not-a-device")
+            using let cpu = CiderEmbedder.FromGguf(path, device: LlamaDeviceOptions.ExplicitCpu(), nCtx: 128U)
+            Assert.True(cpu.ReaderIdentity!!.Complete)
+            Assert.Equal("cpu", cpu.ReaderIdentity!!.Device)
+            Assert.Equal(defaultReader.Profile, cpu.Profile)
+            Assert.Equal(defaultReader.Provenance.ModelHash, cpu.Provenance.ModelHash)
+            Assert.Equal(Js.Write(defaultReader.ReaderIdentity!!.ToJson()), Js.Write(cpu.ReaderIdentity!!.ToJson()))
+            Assert.Equal(expected, cpu.Embed([]string{"short"})[0])
+            Assert.Equal(expected, cpu.EmbedAsync([]string{"short"}).GetAwaiter().GetResult()[0])
+            using let cancelled = CancellationTokenSource()
+            cancelled.Cancel()
+            Assert.ThrowsAny[OperationCanceledException](() -> cpu.Embed([]string{"short"}, cancelled.Token))
+            Assert.ThrowsAny[OperationCanceledException](
+                () -> cpu.EmbedAsync([]string{"short"}, cancelled.Token).GetAwaiter().GetResult()
+            )
+            cpu.Dispose()
+            Assert.Throws[ObjectDisposedException](() -> cpu.Embed([]string{"short"}))
+        } finally {
+            Environment.SetEnvironmentVariable("CIDER_LLAMA_BACKEND", previousBackend)
+            Environment.SetEnvironmentVariable("CIDER_LLAMA_DEVICE", previousDevice)
+        }
+    }
+
+    @VulkanGgufFact
+    public func FactoryExplicitVulkanIgnoresEnvironmentAndUsesActualPlacement() {
+        let path = Environment.GetEnvironmentVariable("HYPERPLANE_TEST_GGUF")!!
+        let deviceName = Environment.GetEnvironmentVariable("HYPERPLANE_TEST_VULKAN_DEVICE")!!
+        let previousBackend = Environment.GetEnvironmentVariable("CIDER_LLAMA_BACKEND")
+        let previousDevice = Environment.GetEnvironmentVariable("CIDER_LLAMA_DEVICE")
+        try {
+            Environment.SetEnvironmentVariable("CIDER_LLAMA_BACKEND", "cpu")
+            Environment.SetEnvironmentVariable("CIDER_LLAMA_DEVICE", "not-a-device")
+            using let cpu = CiderEmbedder.FromGguf(path, device: LlamaDeviceOptions.ExplicitCpu(), nCtx: 128U)
+            using let gpu = CiderEmbedder.FromGguf(
+                path,
+                device: LlamaDeviceOptions.ExplicitGpu(deviceName),
+                nGpuLayers: 0,
+                nCtx: 128U
+            )
+            Assert.True(gpu.ReaderIdentity!!.Complete)
+            Assert.Contains(deviceName, gpu.ReaderIdentity!!.Device!!)
+            Assert.Contains("/layers=-1", gpu.ReaderIdentity!!.Device!!)
+            Assert.Equal(cpu.Profile, gpu.Profile)
+            Assert.Equal(cpu.Provenance.ModelHash, gpu.Provenance.ModelHash)
+            Assert.NotEqual(
+                EmbeddingKeys.ReaderKey(cpu.ReaderIdentity!!, "example"),
+                EmbeddingKeys.ReaderKey(gpu.ReaderIdentity!!, "example")
+            )
+            Assert.Equal(cpu.Profile.Dimensions, gpu.Embed([]string{"short"})[0].Length)
+        } finally {
+            Environment.SetEnvironmentVariable("CIDER_LLAMA_BACKEND", previousBackend)
+            Environment.SetEnvironmentVariable("CIDER_LLAMA_DEVICE", previousDevice)
+        }
+    }
+
     private func NativeVulkanIdentity(path string, deviceName string) ReaderIdentity {
-        let device = LlamaDeviceOptions.Gpu(deviceName, gpuLayers: -1, requireGpu: true)
-        device.Backend = "vulkan"
+        let device = LlamaDeviceOptions.ExplicitGpu(deviceName)
         let opts = EmbeddingOptions()
         opts.TruncateToContext = true
         using let native = LlamaEmbedder(path, nCtx: 128U, nBatch: 128U, device: device)
@@ -136,8 +213,7 @@ public class CiderEmbedderTests {
         Assert.Equal("cpu", first.Device)
         Assert.Equal(Js.Write(first.ToJson()), Js.Write(NativeCpuIdentity(path).ToJson()))
         if let deviceName = Environment.GetEnvironmentVariable("HYPERPLANE_TEST_VULKAN_DEVICE") {
-            let device = LlamaDeviceOptions.Gpu(deviceName, gpuLayers: -1, requireGpu: true)
-            device.Backend = "vulkan"
+            let device = LlamaDeviceOptions.ExplicitGpu(deviceName)
             let opts = EmbeddingOptions()
             opts.TruncateToContext = true
             using let native = LlamaEmbedder(path, nCtx: 128U, nBatch: 128U, device: device)
