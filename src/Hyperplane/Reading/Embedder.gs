@@ -232,15 +232,16 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability {
         let result = [texts.Length]EmbeddingRow
         let missingIdx = List[int32]()
         let first = Dictionary[string, int32]()
-        let cachedHits = Dictionary[string, EmbeddingRow]()
+        let cachedHits = Dictionary[string, CachedEmbedding]()
         let duplicates = Dictionary[int32, int32]()
         let keys = [texts.Length]string
         for i in 0 ... texts.Length {
             cancellationToken.ThrowIfCancellationRequested()
             keys[i] = EmbeddingKeys.Key(inner.Profile, texts[i])
-            if cachedHits.TryGetValue(keys[i], out let cachedRow) {
-                result[i] = cachedRow
-                Touch(keys[i])
+            if cachedHits.TryGetValue(keys[i], out let cached) {
+                result[i] = cached.Row
+                // Restore an evicted hit without replacing a concurrently upgraded candidate.
+                Remember(keys[i], cached)
                 Interlocked.Increment(ref Hits)
             } else if first.TryGetValue(keys[i], out let previous) {
                 duplicates[i] = previous
@@ -249,7 +250,7 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability {
                 let entry = TryGet(keys[i], withInfo)
                 if let cached = entry && (!withInfo || cached.InfoChecked || !MayProvideEmbeddingInfo) {
                     result[i] = cached.Row
-                    cachedHits[keys[i]] = cached.Row
+                    cachedHits[keys[i]] = cached
                     Interlocked.Increment(ref Hits)
                 } else {
                     first[keys[i]] = i
@@ -260,15 +261,6 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability {
         cancellationToken.ThrowIfCancellationRequested()
         Interlocked.Add(ref Misses, int64(missingIdx.Count))
         return (result, keys, missingIdx.ToArray(), duplicates)
-    }
-
-    private func Touch(key string) {
-        lock gate {
-            if entries.TryGetValue(key, out let node) {
-                order.Remove(node)
-                order.AddFirst(node)
-            }
-        }
     }
 
     private func FinishBatch(

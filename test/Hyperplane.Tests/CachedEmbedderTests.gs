@@ -159,6 +159,123 @@ public class PartialRaceReader : IEmbedderWithInfo {
 }
 
 public class CachedEmbedderTests {
+    @Fact
+    public func EvictedCachedDuplicateIsRestoredAsMostRecentAndCanStillUpgrade() {
+        for asynchronous in[]bool{false, true} {
+            let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
+            try {
+                let reader = InformedReader()
+                let cache = CachedEmbedder(reader, capacity: 1, directory: directory)
+                cache.EmbedWithInfo([]string{"a", "b"})
+                let rows = if asynchronous {
+                    cache.EmbedWithInfoAsync([]string{"a", "b", "a"}).GetAwaiter().GetResult()
+                } else {
+                    cache.EmbedWithInfo([]string{"a", "b", "a"})
+                }
+                Assert.Same(rows[0], rows[2])
+                Assert.Same(rows[0].Vector, cache.Embed([]string{"a"})[0])
+                let path = Path.Combine(directory, EmbeddingKeys.Key(reader.Profile, "a") + ".embedding-true-complete")
+                File.WriteAllBytes(path, StoredRow(23, 1, []float32{0, 1}))
+                let upgraded = cache.EmbedWithInfoAsync([]string{"a", "a"}).GetAwaiter().GetResult()
+                Assert.True(upgraded[0].Info!!.Truncated!!)
+                Assert.Equal(23, upgraded[0].Info!!.TokenCount!!)
+                Assert.Equal([]float32{0, 1}, upgraded[0].Vector)
+                Assert.Same(upgraded[0], upgraded[1])
+                Assert.Equal(1, reader.Calls)
+            } finally {
+                if Directory.Exists(directory) {
+                    Directory.Delete(directory, true)
+                }
+            }
+        }
+    }
+
+    @Fact
+    public func RestoredCachedDuplicateRetainsCheckedUnknown() {
+        for asynchronous in[]bool{false, true} {
+            let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
+            try {
+                let reader = InformedReader()
+                let cache = CachedEmbedder(reader, capacity: 1, directory: directory)
+                cache.EmbedWithInfo([]string{"hi"})
+                let initial = cache.EmbedWithInfo([]string{"unknown"})[0]
+                let rows = if asynchronous {
+                    cache.EmbedWithInfoAsync([]string{"unknown", "hi", "unknown"}).GetAwaiter().GetResult()
+                } else {
+                    cache.EmbedWithInfo([]string{"unknown", "hi", "unknown"})
+                }
+                Assert.Same(initial, rows[0])
+                Assert.Same(rows[0], rows[2])
+                Assert.Same(initial, cache.EmbedWithInfo([]string{"unknown"})[0])
+                Assert.Equal(2, reader.Calls)
+            } finally {
+                if Directory.Exists(directory) {
+                    Directory.Delete(directory, true)
+                }
+            }
+        }
+    }
+
+    @Fact
+    public func EvictedVectorOnlyDuplicateIsRestoredAsMostRecent() {
+        for asynchronous in[]bool{false, true} {
+            let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
+            try {
+                let reader = CountingReader()
+                let cache = CachedEmbedder(reader, capacity: 1, directory: directory)
+                cache.Embed([]string{"a", "b"})
+                let rows = if asynchronous {
+                    cache.EmbedAsync([]string{"a", "b", "a"}).GetAwaiter().GetResult()
+                } else {
+                    cache.Embed([]string{"a", "b", "a"})
+                }
+                Assert.Same(rows[0], rows[2])
+                Assert.Same(rows[0], cache.Embed([]string{"a"})[0])
+                Assert.Equal(1, reader.SyncCalls)
+                Assert.Equal(0, reader.AsyncCalls)
+                Assert.Equal(2L, cache.Misses)
+                Assert.Equal(4L, cache.Hits)
+            } finally {
+                if Directory.Exists(directory) {
+                    Directory.Delete(directory, true)
+                }
+            }
+        }
+    }
+
+    @Fact
+    public func CachedDuplicateDoesNotDowngradeConcurrentUpgrade() {
+        let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
+        try {
+            let reader = InformedReader()
+            let cache = CachedEmbedder(reader, capacity: 1, directory: directory)
+            let initial = cache.EmbedWithInfo([]string{"a"})[0]
+            let path = Path.Combine(directory, EmbeddingKeys.Key(reader.Profile, "a") + ".embedding-true-complete")
+            let upgrades = List[EmbeddingRow]()
+            reader.ProfileAccesses = 0
+            reader.OnProfile = () -> {
+                if reader.ProfileAccesses == 2 {
+                    reader.OnProfile = nil
+                    File.WriteAllBytes(path, StoredRow(23, 1, []float32{0, 1}))
+                    upgrades.Add(cache.EmbedWithInfo([]string{"a"})[0])
+                }
+            }
+            let rows = cache.EmbedWithInfo([]string{"a", "a"})
+            Assert.Single(upgrades)
+            Assert.Same(initial, rows[0])
+            Assert.Same(rows[0], rows[1])
+            let latest = cache.EmbedWithInfo([]string{"a"})[0]
+            Assert.Same(upgrades[0], latest)
+            Assert.True(latest.Info!!.Truncated!!)
+            Assert.Equal(23, latest.Info!!.TokenCount!!)
+            Assert.Equal([]float32{0, 1}, latest.Vector)
+        } finally {
+            if Directory.Exists(directory) {
+                Directory.Delete(directory, true)
+            }
+        }
+    }
+
     private func StoredRow(tokens int32, truncated int32, vector[]float32)[]byte {
         let bytes = [12 + vector.Length * 4]byte
         Buffer.BlockCopy(BitConverter.GetBytes(1), 0, bytes, 0, 4)
