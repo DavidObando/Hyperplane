@@ -78,7 +78,20 @@ jobs:
         run: dotnet build Hyperplane.slnx --configuration Release --no-restore -graph
 
       - name: Test
-        run: dotnet test Hyperplane.slnx --configuration Release --no-build --nologo
+        id: test
+        run: >-
+          dotnet test Hyperplane.slnx --configuration Release --no-build --nologo
+          --logger "console;verbosity=normal" --logger trx
+          --results-directory out/test-results
+
+      - name: Upload test results
+        if: ${{ !cancelled() && steps.test.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: test-results
+          path: out/test-results/**/*.trx
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Smoke-test Hyperplane.Server
         run: dotnet run --project src/Hyperplane.Server/Hyperplane.Server.gsproj --configuration Release --no-build -- --self-test
