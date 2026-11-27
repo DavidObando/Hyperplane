@@ -5,6 +5,18 @@ using System.Text.Json.Nodes;
 using Hyperplane;
 using Hyperplane.Server;
 
+if (args is ["--cache-race-probe", var cacheDirectory])
+{
+    CacheRaceProbe.Run(cacheDirectory);
+    return;
+}
+
+if (args is ["--cache-race-writer", var writerDirectory, var writerMode, var text])
+{
+    CacheRaceProbe.Write(writerDirectory, writerMode, text);
+    return;
+}
+
 if (args is ["--identity-benchmark", var headDirectory])
 {
     IdentityPerformanceProbe.Run(headDirectory);

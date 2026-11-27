@@ -131,6 +131,9 @@ jobs:
 
   native-aot-smoke:
     needs: [build]
+    env:
+      # The smoke uses a fake Cider backend and does not load libllama.
+      CiderUseBundledLlamaRuntime: 'false'
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
@@ -166,6 +169,9 @@ jobs:
           $env:NUGET_PACKAGES = Join-Path $env:RUNNER_TEMP "hyperplane-aot-smoke-packages"
           $package = Get-ChildItem ./nupkgs/Hyperplane.NET.*.nupkg
           $version = $package.Name -replace '^Hyperplane\.NET\.(.*)\.nupkg$', '$1'
+          if (-not (Test-Path "./nupkgs/Hyperplane.Cider.$version.nupkg")) {
+            throw "Missing locally packed Hyperplane.Cider $version"
+          }
           $arch = if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'Arm64') { 'arm64' } else { 'x64' }
           $osPrefix = if ($IsWindows) { 'win' } elseif ($IsMacOS) { 'osx' } else { 'linux' }
           $rid = "$osPrefix-$arch"
@@ -177,6 +183,15 @@ jobs:
               <add key="local" value="$nupkgsFull" />
               <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
             </packageSources>
+            <packageSourceMapping>
+              <packageSource key="local">
+                <package pattern="Hyperplane.NET" />
+                <package pattern="Hyperplane.Cider" />
+              </packageSource>
+              <packageSource key="nuget.org">
+                <package pattern="*" />
+              </packageSource>
+            </packageSourceMapping>
           </configuration>
           "@ | Set-Content ./aot-smoke/NuGet.Config
 

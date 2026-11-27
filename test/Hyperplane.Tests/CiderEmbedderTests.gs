@@ -1,26 +1,39 @@
 package Hyperplane.Tests
 
 import Cider
+import Cider.Native
 import Hyperplane
 import Hyperplane.Cider
 import System
+import System.IO
+import System.Linq
 import System.Text.Json.Nodes
 import System.Threading
 import Xunit
 
+public class GgufFactAttribute : FactAttribute {
+    public init() {
+        if String.IsNullOrEmpty(Environment.GetEnvironmentVariable("HYPERPLANE_TEST_GGUF")) {
+            Skip = "Set HYPERPLANE_TEST_GGUF to run native embedding integration tests"
+        }
+    }
+}
+
 // A Cider embedding backend that serves vectors from a fixed table (or hash-seeded ones), with fixed provenance.
-public class FakeCiderBackend : IEmbeddingBackend, IDisposable {
+public class FakeCiderBackend : IEmbeddingBackend, ITokenCountingBackend, IDisposable {
     public let Table JsonObject?
     public var Provenance EmbeddingProvenance
     public var RowDimensions int32
     public var Calls int32 = 0
-    public var LastTexts []string = [0]string
+    public var LastTexts[]string = [0]string
     public var Disposed bool = false
     public var DisposeCount int32 = 0
-    public var RowOverride []?float32 = nil
+    public var RowOverride[]?float32 = nil
     public var LastOptions EmbeddingOptions? = nil
     public var LastToken CancellationToken
     public var DuringEmbed Action? = nil
+    public prop ContextWindowTokens int32 -> 1000
+    public func CountTokens(text string, addSpecial bool = false, parseSpecial bool = true) int32 -> text.Length
 
     public init(provenance EmbeddingProvenance, table JsonObject? = nil) {
         Provenance = provenance
@@ -28,8 +41,11 @@ public class FakeCiderBackend : IEmbeddingBackend, IDisposable {
         RowDimensions = provenance.Dimensions
     }
 
-    public func Embed(texts []string, options EmbeddingOptions? = nil,
-                      cancellationToken CancellationToken = default(CancellationToken)) EmbeddingBatchResult {
+    public func Embed(
+        texts[]string,
+        options EmbeddingOptions? = nil,
+        cancellationToken CancellationToken = default(CancellationToken)
+    ) EmbeddingBatchResult {
         Calls += 1
         LastToken = cancellationToken
         if let action = DuringEmbed {
@@ -66,19 +82,140 @@ public class FakeCiderBackend : IEmbeddingBackend, IDisposable {
 
 public class CiderEmbedderTests {
     @Fact
+    public func ArbitraryBackendsDoNotClaimTokenInformation() {
+        let backend = FakeCiderBackend(Prov())
+        using let reader = CiderEmbedder(backend, backend.Provenance, promptPrefix: "query: ")
+        let rows = reader.EmbedWithInfo([]string{"long", "short"})
+        Assert.Equal(1, backend.Calls)
+        Assert.Equal([]string{"query: long", "query: short"}, backend.LastTexts)
+        Assert.Null(rows[0].Info)
+        Assert.Null(reader.EmbedWithInfoAsync([]string{"short"}).GetAwaiter().GetResult()[0].Info)
+    }
+
+    @Fact
+    public func CachedGenericBackendDoesNotReembedForUnavailableInformation() {
+        let backend = FakeCiderBackend(Prov())
+        using let reader = CiderEmbedder(backend, backend.Provenance)
+        let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
+        try {
+            let cache = CachedEmbedder(reader, directory: directory)
+            cache.Embed([]string{"a", "b", "a"})
+            Assert.Equal(1, backend.Calls)
+            Assert.Equal([]string{"a", "b"}, backend.LastTexts)
+            Assert.Null(cache.EmbedWithInfo([]string{"b"})[0].Info)
+            let second = CachedEmbedder(reader, directory: directory)
+            Assert.Null(second.EmbedWithInfoAsync([]string{"a"}).GetAwaiter().GetResult()[0].Info)
+            let legacyText = "legacy"
+            let bytes = [reader.Profile.Dimensions * 4]byte
+            Buffer.BlockCopy([]float32{1, 0, 0, 0, 0, 0, 0, 0}, 0, bytes, 0, bytes.Length)
+            File.WriteAllBytes(Path.Combine(directory, EmbeddingKeys.Key(reader.Profile, legacyText) + ".f32"), bytes)
+            Assert.Null(second.EmbedWithInfo([]string{legacyText})[0].Info)
+            Assert.Equal(1, backend.Calls)
+        } finally {
+            if Directory.Exists(directory) {
+                Directory.Delete(directory, true)
+            }
+        }
+    }
+
+    @GgufFact
+    public func NativeTokenCountsAndTruncationMatchActualSingleRowEvaluation() {
+        let path = Environment.GetEnvironmentVariable("HYPERPLANE_TEST_GGUF")!!
+        using let backend = LlamaEmbedder(path, nCtx: 128U, nBatch: 32U)
+        let options = EmbeddingOptions()
+        options.TruncateToContext = true
+        let prefix = "query: "
+        using let reader = CiderEmbedder(backend, promptPrefix: prefix, options: options)
+        let longText = String.Join(" ", Enumerable.Repeat("different words and punctuation!", 200))
+        let shortText = "short"
+        let texts = []string{longText, shortText, longText}
+        let rows = reader.EmbedWithInfo(texts)
+        for i in 0 ... texts.Length {
+            let original = backend.CountTokens(prefix + texts[i], true, false)
+            let actual = backend.Embed([]string{prefix + texts[i]}, options)
+            Assert.Equal(original, rows[i].Info!!.TokenCount!!)
+            Assert.Equal(actual.PromptTokens < original, rows[i].Info!!.Truncated!!)
+        }
+        Assert.True(rows[0].Info!!.Truncated!!)
+        Assert.False(rows[1].Info!!.Truncated!!)
+        let batch = reader.Embed(texts)
+        Assert.Equal(batch[0], rows[0].Vector)
+        Assert.Equal(batch[1], rows[1].Vector)
+        let asyncRows = reader.EmbedWithInfoAsync([]string{shortText, longText}).GetAwaiter().GetResult()
+        Assert.Equal(rows[1].Info, asyncRows[0].Info)
+        Assert.Equal(rows[0].Info, asyncRows[1].Info)
+        let cached = CachedEmbedder(reader)
+        cached.Embed([]string{longText, shortText})
+        let recovered = cached.EmbedWithInfoAsync([]string{longText, shortText}).GetAwaiter().GetResult()
+        Assert.True(recovered[0].Info!!.Truncated!!)
+        Assert.False(recovered[1].Info!!.Truncated!!)
+        let service = DecisionService(HeadBundle.Heuristic(reader.Profile.Dimensions), cached)
+        // Use the fixture-style API request so the question can embed independently of the state.
+        let request = Js.Parse(
+            "{\"model\":\"" +
+                service.Profile.Id +
+                "\",\"state\":\"short\",\"questions\":{\"q\":{\"type\":\"choice\",\"instructions\":\"topic\",\"criteria\":{\"a\":\"a\",\"b\":\"b\"}}}}"
+        )
+        for text in[]string{longText, shortText, longText} {
+            request!!["state"] = text
+            let answer = DecisionsApi.Decide(service, request)["answers"]!!["q"]!!["hyperplane"]!!
+            let expected = if text == shortText {
+                rows[1]
+            } else {
+                rows[0]
+            }
+            Assert.Equal(expected.Info!!.TokenCount!!, Js.Int(answer["token_count"])!!)
+            Assert.Equal(expected.Info!!.Truncated!!, Js.Bool(answer["truncated"])!!)
+        }
+        Assert.True(cached.Hits > 0)
+        let noSpecial = EmbeddingOptions()
+        noSpecial.TruncateToContext = true
+        noSpecial.AddSpecialTokens = false
+        using let other = CiderEmbedder(backend, reader.Provenance, promptPrefix: prefix, options: noSpecial)
+        let noSpecialRow = other.EmbedWithInfo([]string{shortText})[0]
+        Assert.Equal(backend.CountTokens(prefix + shortText, false, false), noSpecialRow.Info!!.TokenCount!!)
+        Assert.Equal(
+            backend.Embed([]string{prefix + shortText}, noSpecial).PromptTokens < noSpecialRow.Info!!.TokenCount!!,
+            noSpecialRow.Info!!.Truncated!!
+        )
+        let strict = EmbeddingOptions()
+        strict.TruncateToContext = false
+        using let strictReader = CiderEmbedder(backend, reader.Provenance, promptPrefix: prefix, options: strict)
+        Assert.Equal("reader_context", Assert.Throws[ContractError](() -> strictReader.EmbedWithInfo(texts)).Code)
+        using let cancelled = CancellationTokenSource()
+        cancelled.Cancel()
+        Assert.ThrowsAny[OperationCanceledException](() -> reader.EmbedWithInfo(texts, cancelled.Token))
+        Assert.ThrowsAny[OperationCanceledException](
+            () -> reader.EmbedWithInfoAsync(texts, cancelled.Token).GetAwaiter().GetResult()
+        )
+    }
+
+    @Fact
     public func RejectsInvalidRowsAndMapsContextOverflowForSyncAndAsyncReaders() {
         let backend = FakeCiderBackend(Prov(dims: 2))
         using let embedder = CiderEmbedder(backend, backend.Provenance)
-        for row in [][]float32{[]float32{0,0}, []float32{Single.NaN,1}, []float32{Single.PositiveInfinity,1}} {
+        for row in[][]float32{[]float32{0, 0}, []float32{Single.NaN, 1}, []float32{Single.PositiveInfinity, 1}} {
             backend.RowOverride = row
-            let code = if row[0] == 0 { "zero_vector" } else { "non_finite_vector" }
+            let code = if row[0] == 0 {
+                "zero_vector"
+            } else {
+                "non_finite_vector"
+            }
             Assert.Equal(code, Assert.Throws[ContractError](() -> embedder.Embed([]string{"bad"})).Code)
-            Assert.Equal(code, Assert.Throws[ContractError](() -> embedder.EmbedAsync([]string{"bad"}).GetAwaiter().GetResult()).Code)
+            Assert.Equal(
+                code,
+                Assert.Throws[ContractError](() -> embedder.EmbedAsync([]string{"bad"}).GetAwaiter().GetResult()).Code
+            )
         }
         backend.RowOverride = nil
-        backend.DuringEmbed = () -> { throw StateTooLargeException(100, 10, 1, 1, "too large") }
+        backend.DuringEmbed = () -> {
+            throw StateTooLargeException(100, 10, 1, 1, "too large")
+        }
         Assert.Equal("reader_context", Assert.Throws[ContractError](() -> embedder.Embed([]string{"long"})).Code)
-        Assert.Equal("reader_context", Assert.Throws[ContractError](() -> embedder.EmbedAsync([]string{"long"}).GetAwaiter().GetResult()).Code)
+        Assert.Equal(
+            "reader_context",
+            Assert.Throws[ContractError](() -> embedder.EmbedAsync([]string{"long"}).GetAwaiter().GetResult()).Code
+        )
     }
 
     @Fact
@@ -97,13 +234,22 @@ public class CiderEmbedderTests {
 
     @Fact
     public func ConstructorFailureDisposesOnlyTransferredOwnershipExactlyOnce() {
-        for owned in []bool{false, true} {
+        for owned in[]bool{false, true} {
             let backend = FakeCiderBackend(Prov(dims: 0))
             Assert.Throws[ArgumentException](() -> CiderEmbedder(backend, backend.Provenance, ownsBackend: owned))
-            Assert.Equal(if owned { 1 } else { 0 }, backend.DisposeCount)
+            Assert.Equal(
+                if owned {
+                    1
+                } else {
+                    0
+                },
+                backend.DisposeCount
+            )
         }
         let backend = FakeCiderBackend(Prov())
-        backend.DuringEmbed = () -> { throw InvalidOperationException("probe failed") }
+        backend.DuringEmbed = () -> {
+            throw InvalidOperationException("probe failed")
+        }
         Assert.Throws[InvalidOperationException](() -> CiderEmbedder(backend, ownsBackend: true))
         Assert.Equal(1, backend.DisposeCount)
     }
@@ -115,7 +261,9 @@ public class CiderEmbedderTests {
         using let source = CancellationTokenSource()
         source.Cancel()
         Assert.ThrowsAny[OperationCanceledException](() -> reader.Embed([]string{}, source.Token))
-        Assert.ThrowsAny[OperationCanceledException](() -> reader.EmbedAsync([]string{}, source.Token).GetAwaiter().GetResult())
+        Assert.ThrowsAny[OperationCanceledException](
+            () -> reader.EmbedAsync([]string{}, source.Token).GetAwaiter().GetResult()
+        )
         reader.Dispose()
         reader.Dispose()
         Assert.Equal(1, backend.DisposeCount)
@@ -152,8 +300,11 @@ public class CiderEmbedderTests {
 
     private const Digest string = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-    private func Prov(dims int32 = 8, modelId string = "/models/Qwen3-Embedding-0.6B-Q8_0.gguf",
-                      hash string = Digest) EmbeddingProvenance -> EmbeddingProvenance(modelId, hash, EmbeddingPooling.Last, true, dims)
+    private func Prov(
+        dims int32 = 8,
+        modelId string = "/models/Qwen3-Embedding-0.6B-Q8_0.gguf",
+        hash string = Digest
+    ) EmbeddingProvenance -> EmbeddingProvenance(modelId, hash, EmbeddingPooling.Last, true, dims)
 
     @Fact
     public func DerivesHonestExperimentalProfileFromProvenance() {
@@ -225,7 +376,9 @@ public class CiderEmbedderTests {
         Assert.Equal(CiderEmbedder.Venn1PromptPrefix, asserted.PromptPrefix)
         asserted.Embed([]string{"Money owed"})
         Assert.Equal(CiderEmbedder.Venn1PromptPrefix + "Money owed", backend.LastTexts[0])
-        Assert.Throws[ArgumentException](() -> CiderEmbedder(backend, assertVenn1: true, profileId: "experimental:x-y-z"))
+        Assert.Throws[ArgumentException](
+            () -> CiderEmbedder(backend, assertVenn1: true, profileId: "experimental:x-y-z")
+        )
     }
 
     @Fact
@@ -240,16 +393,27 @@ public class CiderEmbedderTests {
         Assert.Throws[ObjectDisposedException](() -> embedder.Embed([]string{"a"}))
     }
 
-    private func Service(f JsonObject, embedder IEmbedder) (service DecisionService, handle string) {
+    private func Service(f JsonObject, embedder IEmbedder)(service DecisionService, handle string) {
         let head = CosineAbstentionHead.FromTensors(SafeTensors.Read(Fixture.Path("tiny_head.safetensors")))
-        let bundle = HeadBundle(nil, head, Js.Num(f["generic_temperature"])!!, head.Temperature, head.NoneIntercept, false)
+        let bundle = HeadBundle(
+            nil,
+            head,
+            Js.Num(f["generic_temperature"])!!,
+            head.Temperature,
+            head.NoneIntercept,
+            false
+        )
         let service = DecisionService(bundle, embedder, allowUnboundCalibration: true)
         for kv in f["calibrations"]!!.AsObject() {
             let parts = kv.Key.Split('/')
             service.SetCalibration(parts[0], parts[1], Js.Num(kv.Value)!!)
         }
         let index = f["index"]!!.AsObject()
-        return service, service.RegisterIndex(Js.Clone(index["vectors"]), Js.Clone(index["ids"]), Js.Clone(index["outcomes"]))
+        return service, service.RegisterIndex(
+            Js.Clone(index["vectors"]),
+            Js.Clone(index["ids"]),
+            Js.Clone(index["outcomes"])
+        )
     }
 
     private func Request(item JsonNode?, handle string, profile EmbedderProfile) JsonNode? {
@@ -280,7 +444,11 @@ public class CiderEmbedderTests {
             let expected = baseline.Decide(Request(item, baselineHandle, baselineEmbedder.Profile))
             let actual = Js.Parse(Js.Write(response).Replace(handle, baselineHandle))
             // Same decisions over the same vectors, but the scorer identity binds the reader profile.
-            Fixture.JsonClose(Js.Parse(Js.Write(expected)), actual, []string{"p_value", "vector_tag", "model", "scorer_identity"})
+            Fixture.JsonClose(
+                Js.Parse(Js.Write(expected)),
+                actual,
+                []string{"p_value", "vector_tag", "model", "scorer_identity"}
+            )
             for entry in expected["answers"]!!.AsObject() {
                 if Js.Str(entry.Value["scorer_type"]) == "generic" {
                     Assert.NotEqual(

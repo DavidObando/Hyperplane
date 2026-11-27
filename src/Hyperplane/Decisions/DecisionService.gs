@@ -48,6 +48,7 @@ public data class ResolvedQuestion(
 public data class StateValue(Rows[][]float32, Plural bool) {
     private var tag VectorTag? = nil
     internal var InputKind string = "vector"
+    internal var EmbeddingRows []?EmbeddingRow = nil
     public prop Tag VectorTag? {
         get {
             if let value = tag { return value.Copy() }
@@ -447,6 +448,14 @@ public class DecisionService {
     // ---- Reading -------------------------------------------------------------------------------------------
 
     public func Embed(texts []string, cancellationToken CancellationToken = default(CancellationToken)) [][]float32 {
+        return EmbeddingInformation.Vectors(ReadEmbeddings(texts, false, cancellationToken))
+    }
+
+    private func EmbedWithInfo(texts []string, cancellationToken CancellationToken = default(CancellationToken)) []EmbeddingRow {
+        return ReadEmbeddings(texts, true, cancellationToken)
+    }
+
+    private func ReadEmbeddings(texts []string, withInfo bool, cancellationToken CancellationToken) []EmbeddingRow {
         using let operation = OperationScope.Enter(cancellationToken)
         for text in texts {
             OperationScope.Check()
@@ -462,13 +471,18 @@ public class DecisionService {
         }
         try {
             OperationScope.Check()
-            let rows = e.Embed(texts, OperationScope.Token)
+            let rows = if let informed = e as IEmbedderWithInfo && withInfo {
+                informed.EmbedWithInfo(texts, OperationScope.Token)
+            } else {
+                EmbeddingInformation.Wrap(e.Embed(texts, OperationScope.Token))
+            }
             OperationScope.Check()
             if rows.Length != texts.Length {
                 throw ContractError("reader_rows", "The reader returned the wrong number of vectors", 500)
             }
-            for row in rows {
+            for item in rows {
                 OperationScope.Check()
+                let row = item.Vector
                 if row.Length != Dimensions {
                     throw ContractError("reader_dimensions", "The reader returned the wrong vector dimensions", 500)
                 }
@@ -516,7 +530,15 @@ public class DecisionService {
         return VectorForFeatures(value, declaredRevision, maxRows, cancellationToken, nil)
     }
 
-    private func VectorForFeatures(value JsonNode?, declaredRevision string?, maxRows int32, cancellationToken CancellationToken, featureTag VectorTag?) StateValue {
+    private func TextState(texts []string, plural bool, withInfo bool) StateValue {
+        let embedded = if withInfo { EmbedWithInfo(texts) } else { EmbeddingInformation.Wrap(Embed(texts)) }
+        let result = StateValue(EmbeddingInformation.Vectors(embedded), plural)
+        if withInfo { result.EmbeddingRows = embedded }
+        result.InputKind = "text"
+        return result
+    }
+
+    private func VectorForFeatures(value JsonNode?, declaredRevision string?, maxRows int32, cancellationToken CancellationToken, featureTag VectorTag?, withInfo bool = false) StateValue {
         using let operation = OperationScope.Enter(cancellationToken)
         if let supplied = featureTag { FeatureTag(supplied.ToJson()) }
         let declared = declaredRevision ?? Revision
@@ -525,9 +547,7 @@ public class DecisionService {
             if declared != Revision {
                 throw ContractError("embedder_revision", "Raw text uses only the pinned model")
             }
-            let result = StateValue(Embed([]string{s}), false)
-            result.InputKind = "text"
-            return result
+            return TextState([]string{s}, false, withInfo)
         }
         var revision = declared
         var node = value
@@ -567,9 +587,7 @@ public class DecisionService {
                     }
                     texts[i] = t
                 }
-                let result = StateValue(Embed(texts), true)
-                result.InputKind = "text"
-                return result
+                return TextState(texts, true, withInfo)
             }
             if o.ContainsKey("text") {
                 if tag != nil { throw ContractError("vector_tag", "Features must be numeric vectors") }
@@ -579,9 +597,7 @@ public class DecisionService {
                 guard let t = Js.Str(o["text"]) else {
                     throw ContractError("state_shape", "Text must be a string")
                 }
-                let result = StateValue(Embed([]string{t}), false)
-                result.InputKind = "text"
-                return result
+                return TextState([]string{t}, false, withInfo)
             }
             revision = rev
             node = if o.ContainsKey("vector") {
@@ -2923,7 +2939,7 @@ public class DecisionService {
             stateValue.InputKind = ix.InputKind
             stateValue
         } else {
-            Vector(state, revision)
+            VectorForFeatures(state, revision, 512, OperationScope.Token, nil, true)
         }
         if let so = stateObject {
             if let list = Js.Arr(Js.Get(so, "texts")) {
@@ -2951,7 +2967,9 @@ public class DecisionService {
         }
         for kv in normalized {
             OperationScope.Check()
-            answers[kv.Key] = AnswerQuestion(kv.Value, family, values, index, texts, revision, snapshot, events)
+            let answer = AnswerQuestion(kv.Value, family, values, index, texts, revision, snapshot, events)
+            ApplyTextInformation(answer, values)
+            answers[kv.Key] = answer
         }
         let onDemand = Js.Str(state) != nil ||
             (stateObject != nil && (stateObject.ContainsKey("text") || stateObject.ContainsKey("texts")))
@@ -2987,6 +3005,36 @@ public class DecisionService {
             }
         }
         return response
+    }
+
+    private func ApplyTextInformation(answer JsonObject, values StateValue) {
+        guard let rows = values.EmbeddingRows else { return }
+        if values.Plural {
+            if let resultRows = Js.Arr(answer["rows"]) {
+                for i in 0 ... Math.Min(rows.Length, resultRows.Count) {
+                    if let row = Js.Obj(resultRows[i]) { ApplyRowInformation(row, rows[i]) }
+                }
+            }
+            var any = false
+            var known = true
+            for row in rows {
+                if let info = row.Info, let truncated = info.Truncated {
+                    any = any || truncated
+                } else {
+                    known = false
+                }
+            }
+            if any || known { answer["truncated"] = any }
+        } else if rows.Length == 1 {
+            ApplyRowInformation(answer, rows[0])
+        }
+    }
+
+    private func ApplyRowInformation(answer JsonObject, row EmbeddingRow) {
+        if let info = row.Info {
+            if let count = info.TokenCount { answer["token_count"] = count }
+            if let truncated = info.Truncated { answer["truncated"] = truncated }
+        }
     }
 
     private func PlanQuestion(node JsonNode?, requestFamily string?, snapshot DecisionRegistry)(
