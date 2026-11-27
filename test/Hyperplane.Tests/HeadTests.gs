@@ -7,12 +7,9 @@ import System.Text.Json.Nodes
 import Xunit
 
 public class HeadTests {
-    @Fact
+    @RealHeadFact
     public func RealVenn1NativeAndDecisionsApiMatchGoldenAnswersWhenAvailable() {
         let directory = Environment.GetEnvironmentVariable("HYPERPLANE_VENN1_DIR")
-        if directory == nil || !File.Exists(Path.Combine(directory!!, "universal.safetensors")) {
-            return
-        }
         let bundle = HeadBundle.Load(directory!!)
         let fixture = Fixture.Load("venn1_decisions.json")
         let labels = []string{"alpha","beta","gamma","delta","epsilon"}
@@ -139,12 +136,9 @@ public class HeadTests {
         Directory.Delete(dir, true)
     }
 
-    @Fact
+    @RealHeadFact
     public func RealVenn1HeadLoadsWhenAvailable() {
         let dir = Environment.GetEnvironmentVariable("HYPERPLANE_VENN1_DIR")
-        if dir == nil || !File.Exists(Path.Combine(dir!!, "universal.safetensors")) {
-            return
-        }
         let bundle = HeadBundle.Load(dir!!)
         Assert.Equal(768, bundle.Head.Dimensions)
         Assert.Equal(512, bundle.Head.Hidden)

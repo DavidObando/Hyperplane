@@ -227,6 +227,91 @@ public shared class Benchmarks {
         })
     }
 
+    private func FamilyDecide(o BenchOptions, rows List[BenchRow]) {
+        let rng = Rng(o.Seed + 4)
+        let d = o.Dimensions
+        let service = Service(Head(Rng(o.Seed + 5), d, 1))
+        let centers = Centers(rng, o.FitClasses, d)
+        let states = Clustered(rng, centers, o.FitRows, 1.0)
+        let x = states.Select(r -> r.Select(v -> float64(v)).ToArray()).ToArray()
+        let y = Enumerable.Range(0, o.FitRows).Select(i -> i % o.FitClasses).ToArray()
+        let labels = Enumerable.Range(0, o.FitClasses).Select(i -> "class$i").ToArray()
+        let family = LinearChoiceFamily.Fit(
+            "bench",
+            service.TextTag,
+            x,
+            y,
+            labels,
+            centers,
+            0,
+            nil,
+            nil,
+            o.Folds,
+            nil,
+            nil,
+            []float64{1.0}
+        )
+        service.CommitFamily(family)
+
+        let question = JsonObject()
+        question["type"] = "Choice"
+        question["family"] = "bench"
+        question["instructions_vec"] = Js.FromVector(Unit(rng, d))
+        question["options"] = OptionsJson(labels, centers)
+        let reference = service.RegisterQuestion(question)
+        let named = JsonObject()
+        named["q"] = Js.Clone(question)
+        let request = JsonObject()
+        request["state"] = Js.FromVector(Clustered(rng, centers, 1, 1.0)[0])
+        request["questions"] = named
+        let answer = service.Decide(request)["answers"]!!["q"]!!
+        if family.Identity == nil || Js.Str(answer["scorer_type"]) != "family" || Js.Str(
+            answer["family_provenance"]
+        ) != "fitted" ||
+            Js.Str(answer["family_identity"]) != family.Identity {
+            throw InvalidOperationException("Benchmark did not select the fitted family")
+        }
+        let size = "d=$d, ${o.FitClasses} classes"
+        Measure(
+            rows,
+            "family-decide",
+            "inline Choice (Decide)",
+            size,
+            o.Warmup,
+            o.Iterations,
+            1.0,
+            "decisions",
+            () -> {
+                service.Decide(request)
+            }
+        )
+        let prepared = JsonObject()
+        prepared["question_ref"] = reference
+        named["q"] = prepared
+        let preparedAnswer = service.Decide(request)["answers"]!!["q"]!!
+        if Js.Str(preparedAnswer["scorer_type"]) != "family" || Js.Str(
+            preparedAnswer["family_provenance"]
+        ) != "fitted" ||
+            Js.Str(preparedAnswer["family_identity"]) != family.Identity || Js.Write(
+            preparedAnswer["probabilities"]
+        ) != Js.Write(answer["probabilities"]) {
+            throw InvalidOperationException("Prepared benchmark did not select the fitted family")
+        }
+        Measure(
+            rows,
+            "family-decide",
+            "registered Choice (Decide)",
+            size,
+            o.Warmup,
+            o.Iterations,
+            1.0,
+            "decisions",
+            () -> {
+                service.Decide(request)
+            }
+        )
+    }
+
     private func Rate(row BenchRow) string {
         if row.Unit.Length == 0 || row.MeanMs <= 0 {
             return "—"
@@ -266,6 +351,9 @@ public shared class Benchmarks {
         }
         if o.Runs("family") {
             Family(o, rows)
+        }
+        if o.Runs("family-decide") {
+            FamilyDecide(o, rows)
         }
         output.WriteLine("## Hyperplane benchmarks")
         output.WriteLine()

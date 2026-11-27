@@ -139,7 +139,8 @@ dotnet run --project src/Hyperplane.Server -- --self-test
 
 The SDK and G# compiler versions are pinned in `global.json`. Parity fixtures under
 `test/Hyperplane.Tests/Fixtures` were generated from the Venn reference implementation by
-`scripts/gen_fixtures.py`; set `HYPERPLANE_VENN1_DIR` to a downloaded `venn-1` head to run the real-head test.
+`scripts/gen_fixtures.py`; set `HYPERPLANE_VENN1_DIR` to a downloaded `venn-1` head to run the real-head tests.
+When unset or empty they are reported as skipped; a configured but invalid head fails the tests.
 
 ## Attribution
 

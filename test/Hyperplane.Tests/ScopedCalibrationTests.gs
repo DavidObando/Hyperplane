@@ -556,12 +556,9 @@ public class ScopedCalibrationTests {
         )
     }
 
-    @Fact
+    @RealHeadFact
     public func RealHeadSupportsScopedPlattWhenAssetsAvailable() {
         let directory = Environment.GetEnvironmentVariable("HYPERPLANE_VENN1_DIR")
-        if directory == nil || directory!!.Length == 0 {
-            return
-        }
         let bundle = HeadBundle.Load(directory!!)
         let service = DecisionService(bundle, profile: Venn1.Profile)
         let vectors = [8][]float32
