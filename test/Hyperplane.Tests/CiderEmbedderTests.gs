@@ -279,8 +279,16 @@ public class CiderEmbedderTests {
             let response = service.Decide(Request(item, handle, embedder.Profile))
             let expected = baseline.Decide(Request(item, baselineHandle, baselineEmbedder.Profile))
             let actual = Js.Parse(Js.Write(response).Replace(handle, baselineHandle))
-            // Same decisions as the baseline reader over the same vectors; only the reported reader differs.
-            Fixture.JsonClose(Js.Parse(Js.Write(expected)), actual, []string{"p_value", "vector_tag", "model"})
+            // Same decisions over the same vectors, but the scorer identity binds the reader profile.
+            Fixture.JsonClose(Js.Parse(Js.Write(expected)), actual, []string{"p_value", "vector_tag", "model", "scorer_identity"})
+            for entry in expected["answers"]!!.AsObject() {
+                if Js.Str(entry.Value!!["scorer_type"]) == "generic" {
+                    Assert.NotEqual(
+                        Js.Str(entry.Value!!["scorer_identity"]),
+                        Js.Str(actual!!["answers"]!![entry.Key]!!["scorer_identity"])
+                    )
+                }
+            }
             if let model = Js.Obj(response["model"]) {
                 Assert.Equal(embedder.Profile.Reader, Js.Str(model["id"]))
                 Assert.Equal(embedder.Profile.Revision, Js.Str(model["revision"]))

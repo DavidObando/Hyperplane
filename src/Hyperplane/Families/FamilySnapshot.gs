@@ -39,6 +39,7 @@ internal shared class FamilySnapshot {
             } else {
                 result.Report.Remove("training_sha256")
                 result.Report.Remove("split_hashes")
+                result.Report.Remove("embedding_profile")
             }
             return result
         }
@@ -79,6 +80,7 @@ internal shared class FamilySnapshot {
             } else {
                 result.Report.Remove("training_sha256")
                 result.Report.Remove("split_hashes")
+                result.Report.Remove("embedding_profile")
             }
             return result
         }
@@ -112,6 +114,7 @@ internal shared class FamilySnapshot {
             } else {
                 result.Report.Remove("training_sha256")
                 result.Report.Remove("split_hashes")
+                result.Report.Remove("embedding_profile")
             }
             return result
         }

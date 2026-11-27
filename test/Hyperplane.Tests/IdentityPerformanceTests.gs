@@ -7,6 +7,49 @@ import Xunit
 
 public class IdentityPerformanceTests {
     @Fact
+    public func RebindingQuestionsDoesNotRehashTheFamilyPerQuestion() {
+        let dimensions = 768
+        let head = CosineAbstentionHead(1.0, 0.0, dimensions, 512)
+        let service = DecisionService(HeadBundle(nil, head, 1.0, 1.0, 0.0, false))
+        let labels = []string{"a", "b", "c"}
+        let options = [3][]float32
+        for i in 0 ... 3 {
+            options[i] = [dimensions]float32
+            options[i][i] = 1.0f
+        }
+        let family = ResidualChoiceFamily(
+            "residual", service.TextTag, ResidualChoiceScorer(true, dimensions, 4, 8),
+            head, options[0], labels, options, 1.0, false, false, JsonObject()
+        )
+        service.CommitFamily(family)
+        let baselineStart = GC.GetAllocatedBytesForCurrentThread()
+        service.CommitFamily(family)
+        let baseline = GC.GetAllocatedBytesForCurrentThread() - baselineStart
+        for i in 0 ... 10 {
+            let question = JsonObject()
+            question["type"] = "Choice"
+            question["family"] = "residual"
+            let direction = [dimensions]float32
+            direction[0] = 1.0f
+            direction[1] = float32(i) / 10.0f
+            question["instructions_vec"] = Js.FromVector(direction)
+            let choices = JsonArray()
+            for j in 0 ... 3 {
+                let option = JsonObject()
+                option["label"] = labels[j]
+                option["vector"] = Js.FromVector(options[j])
+                Js.Add(choices, option)
+            }
+            question["options"] = choices
+            service.RegisterQuestion(question)
+        }
+        let reboundStart = GC.GetAllocatedBytesForCurrentThread()
+        service.CommitFamily(family)
+        let added = GC.GetAllocatedBytesForCurrentThread() - reboundStart - baseline
+        Assert.True(added < 6000000L, "Rebinding allocated $added additional bytes for ten questions")
+    }
+
+    @Fact
     public func RegisteredRegressionDecisionsDoNotCopyOrRehashTheModel() {
         let dimensions = 768
         let service = DecisionService(HeadBundle.Heuristic(dimensions))

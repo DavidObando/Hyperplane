@@ -142,9 +142,10 @@ the manifest switch and registry publication hold the lock. Deletion uses the sa
 ### Family identity and lineage
 
 The built-in registered linear, residual, ridge and kernel-ridge families expose `IFamily.Identity`.
-Identity v1 is lowercase SHA-256 of UTF-8 compact `CanonicalJson` (ordinal object keys, Python-style finite
-number representation) with `identity_format: "hyperplane-family-identity-v1"`. The canonical object contains
-the inference manifest fields, including tag, ordered labels/options, model and head parameters, weight
+Identity is lowercase SHA-256 of UTF-8 compact `CanonicalJson` (ordinal object keys, Python-style finite
+number representation). Version 1 uses `identity_format: "hyperplane-family-identity-v1"`; newly service-fitted
+families use v2, which also binds the full embedding profile (ID, reader, revision, dimensions and prompt).
+The canonical object contains the inference manifest fields, including tag, ordered labels/options, model and head parameters, weight
 digests and shapes, temperature and flags, plus seed, `training_sha256` and `split_hashes`. It excludes the
 family name, report metrics, wall time, generation UUID, paths and redundant legacy checksums. Thus renaming
 or re-publishing the same model does not change its identity. Float weight digests use little-endian bytes.
@@ -168,9 +169,15 @@ Older manifests without identity/training digests remain usable. They get a mode
 provenance (`family_provenance: "legacy"`), not a fabricated training digest or lineage. Custom `IFamily`
 implementations default to a null identity and are labeled `custom`; caller-provided identities are not verified
 by the built-in loaders. Public built-in family constructors copy their supplied reports and do not accept
-training/split digests from them as verified fitting provenance; they are labeled `caller` until reloaded,
-when their unverified provenance is labeled `legacy`. The separately managed `OutcomeHeadFamily` is
-not part of this registry or identity protocol.
+training/split digests or embedding profiles from them as verified provenance; they are labeled `caller` until reloaded,
+when their unverified provenance is labeled `legacy`. Existing v1 identities and direct `Fit` results lack a
+verified reader/prompt binding: they remain usable based on their vector tag, and their identity is not silently
+upgraded. V2 manifests require a matching reader and prompt; incompatible files remain in place for a compatible
+service. Older software that does not understand v2 cannot validate those identities. The separately managed
+`OutcomeHeadFamily` is not part of this registry or identity protocol.
+The profile binding records the service's declared configuration, not a cryptographic attestation of its
+weights or behavior. The service cannot verify the origin of caller-supplied or stored vectors; custom families
+and unbound v1 families remain caller-supplied.
 
 `DecisionService` snapshots the generic head at construction and built-in families at registration or load.
 Inference, identity and calibration bindings use those private snapshots; changing `Bundle.Head` afterwards
@@ -179,16 +186,17 @@ detached built-in family: edit it and call `CommitFamily` to publish a replaceme
 legacy model loses its unverified training/split claims and is published as `caller`, with no training lineage.
 `RegressionAnswers` also snapshots caller-owned built-in regression families before scoring, so scores and
 metadata describe the same model. Editing a fitted or legacy family strips its unverified training/split
-claims from that snapshot without changing the caller's object; unchanged verified claims remain intact.
+claims and its embedding-profile binding from that snapshot without changing the caller's object; unchanged
+verified claims remain intact.
 `IFamily.Identity` on a caller-owned built-in remains computed from its current mutable contents. Generic and
 residual scorers returned by `Question` are opaque views rather than exposing registry-owned mutable weights.
 Do not mutate inputs concurrently with snapshotting or publication. Snapshot copies and identity hashes are
 paid at construction/registration rather than on every registered decision; `Family` and caller-owned built-in
 regression scoring also make copies. Custom families remain caller-owned, are not snapshotted, and their identity
 and scorer mutability remain their responsibility.
-Direct built-in `Save` and `FamilyStore.Commit` reject training or split claims if the current identity differs
-from the fitted/loaded identity, or if those claims were caller-supplied. Refit, or remove both
-`training_sha256` and `split_hashes` before saving without verified training provenance.
+Direct built-in `Save` and `FamilyStore.Commit` reject provenance claims if the current identity differs
+from the fitted/loaded identity, or if those claims were caller-supplied. Refit, or remove
+`training_sha256`, `split_hashes` and `embedding_profile` before saving without verified provenance.
 Numerical training can differ across runtime/platform implementations, so the format is portable but does not
 promise bit-identical trained weights across different numerical environments.
 
@@ -205,7 +213,9 @@ event containing the digest (not the digest misrepresented as an event ID). Even
 successful publication. `EventHistory` is in-memory: startup reconstructs lineage for currently persisted
 verified families, not a durable history of superseded generations.
 
-New calibration records bind to the registered family identity and generic-head configuration. Replacing a
+New calibration records bind to the registered family identity and generic-head configuration, including the
+full embedding profile. This configuration is now v2: records bound to the earlier head-only configuration
+must be recalibrated; legacy unbound numeric records retain their documented compatibility policy. Replacing a
 family or generic head invalidates incompatible records; custom families use an ephemeral per-registration
 binding. Legacy numeric calibration records remain usable for generic names only, never for a registered family.
 Calibration fitting detects a family replacement during fitting. This is temperature binding, not Platt or

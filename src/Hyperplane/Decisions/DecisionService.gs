@@ -145,6 +145,9 @@ public class DecisionService {
                         "Registered family profile, revision or dimensions differ; restore compatible configuration"
                     )
                 }
+                if FamilySnapshot.IsBuiltin(family) && !FamilyIdentity.MatchesEmbeddingProfile(family, Profile) {
+                    throw FamilyCompatibilityException("Registered family reader or prompt differs; restore compatible configuration")
+                }
                 return family
             })
             for family in loaded {
@@ -477,9 +480,10 @@ public class DecisionService {
 
     private func CalculateGenericConfiguration(head CosineAbstentionHead) string {
         let content = JsonObject()
-        content["format"] = "hyperplane-generic-configuration-v1"
+        content["format"] = "hyperplane-generic-configuration-v2"
         content["head"] = FamilyIdentity.GenericHead(head)
         content["choice_temperature"] = GenericTemperature
+        content["embedding_profile"] = FamilyIdentity.EmbeddingProfile(Profile)
         return Hashing.Sha256Hex(CanonicalJson.Serialize(content))
     }
 
@@ -606,6 +610,9 @@ public class DecisionService {
         using let writer = OperationScope.Acquire(familyWriter)
         let snapshot = FamilySnapshot.CopyFamily(family)
         OperationScope.Check()
+        if FamilySnapshot.IsBuiltin(snapshot) && !FamilyIdentity.MatchesEmbeddingProfile(snapshot, Profile) {
+            throw ContractError("embedder_revision", "The family's reader or prompt differs from this service")
+        }
         let identity = if FamilySnapshot.IsBuiltin(snapshot) { snapshot.Identity } else { nil }
         let binding = BindingForFamily(snapshot, identity)
         if let store = familyStore {
@@ -634,7 +641,7 @@ public class DecisionService {
                     if family is IRegressionFamily {
                         throw ContractError("family_questions", "Prepared option questions cannot use a regression family; use a new family name")
                     }
-                    let r = Prepare(definition, Js.Str(Js.Get(definition, "type")) ?? "Choice", family, cache)
+                    let r = Prepare(definition, Js.Str(Js.Get(definition, "type")) ?? "Choice", family, cache, identity)
                     rebound[kv.Key] = RegisteredQuestion(definition, r.Scorer, r.Labels, r.Question)
                 }
             }
@@ -702,6 +709,9 @@ public class DecisionService {
             }
             if cachedIdentity == nil {
                 scorer = (FamilySnapshot.CopyFamily(family) as IRegressionFamily)!!
+                if !FamilyIdentity.MatchesEmbeddingProfile(scorer, Profile) {
+                    throw ContractError("embedder_revision", "The family's reader or prompt differs from this service")
+                }
             }
         }
         let rows = scorer.AnswersWithCancellation(values, texts, OperationScope.Token)
@@ -890,6 +900,7 @@ public class DecisionService {
             FitResidual(name, rows, target, labels, optionVectors, question, seed, split, groups, folds, maxEpochs, weights, weightReport)
         }
         family.Report["training_sha256"] = trainingDigest
+        family.Report["embedding_profile"] = FamilyIdentity.EmbeddingProfile(Profile)
         if let linear = family as LinearChoiceFamily { linear.MarkFitted() }
         if let residual = family as ResidualChoiceFamily { residual.MarkFitted() }
         CommitFamily(family)
@@ -1067,6 +1078,7 @@ public class DecisionService {
         }
         let family = RegressionFamily.Fit(name, TextTag, values, y, form, seed, split, folds, repeats, alphas, extra, names, gammas, scales)
         family.Report["training_sha256"] = trainingDigest
+        family.Report["embedding_profile"] = FamilyIdentity.EmbeddingProfile(Profile)
         family.MarkFitted()
         family.Report["source"] = source
         CommitFamily(family)
@@ -1301,9 +1313,10 @@ public class DecisionService {
         temperature float64,
         calibrated bool,
         entry IFamily?,
-        kind string
+        kind string,
+        knownIdentity string?
     ) ResolvedQuestion {
-        let identity = IdentityOf(entry)
+        let identity = knownIdentity ?? IdentityOf(entry)
         let generic = scorer is PreparedQuestion
         let scorerIdentity = if generic {
             let content = JsonObject()
@@ -1347,7 +1360,8 @@ public class DecisionService {
         question JsonObject,
         kind string,
         entry IFamily?,
-        cache Dictionary[string, IChoiceScorer]?
+        cache Dictionary[string, IChoiceScorer]?,
+        knownIdentity string? = nil
     ) ResolvedQuestion {
         let name = Js.Str(Js.Get(question, "family")) ?? ""
         let target = cache ?? prepared
@@ -1376,7 +1390,8 @@ public class DecisionService {
                         cf.Temperature,
                         familyCalibrated,
                         entry,
-                        kind
+                        kind,
+                        knownIdentity
                     )
                 }
             }
@@ -1387,7 +1402,8 @@ public class DecisionService {
                 TemperatureFor(name, calibrationKind),
                 false,
                 entry,
-                kind
+                kind,
+                knownIdentity
             )
         }
         let options = Js.Arr(Js.Get(question, "options")) ?? JsonArray()
@@ -1465,10 +1481,10 @@ public class DecisionService {
         let result = target[key]
         if let cf = choiceFamily {
             if !(result is PreparedQuestion) {
-                return Resolved(result, labels, q, cf.Temperature, familyCalibrated, entry, kind)
+                return Resolved(result, labels, q, cf.Temperature, familyCalibrated, entry, kind, knownIdentity)
             }
         }
-        return Resolved(result, labels, q, TemperatureFor(name, calibrationKind), false, entry, kind)
+        return Resolved(result, labels, q, TemperatureFor(name, calibrationKind), false, entry, kind, knownIdentity)
     }
 
     // ---- Index apply ---------------------------------------------------------------------------------------

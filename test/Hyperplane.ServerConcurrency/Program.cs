@@ -42,6 +42,23 @@ if (args is ["--listener-stop-probe"])
     return;
 }
 
+if (args is ["--pipe-probe", var mode])
+{
+    if (mode == "flood")
+    {
+        Console.Error.Write(new string('e', 1024 * 1024));
+        Console.Out.Write("finished");
+        return;
+    }
+    if (mode == "hang")
+    {
+        Console.Out.WriteLine("started");
+        Thread.Sleep(Timeout.Infinite);
+        return;
+    }
+    throw new ArgumentException("Unknown pipe probe");
+}
+
 // Run in a child process: never change the test runner's global thread-pool settings.
 ThreadPool.GetMaxThreads(out _, out var ioThreads);
 if (!ThreadPool.SetMinThreads(1, 1) || !ThreadPool.SetMaxThreads(1, ioThreads))

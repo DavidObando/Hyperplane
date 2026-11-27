@@ -139,7 +139,9 @@ and `InvalidDataException` for confirmed corruption; a generic `ContractError` a
 Healthy families still load.
 Built-in registered families expose a deterministic `Identity`, training digest and split hashes; answer
 metadata identifies both the family and the actual scorer, including generic fallback. Legacy families remain
-usable with unknown training provenance; custom families do not acquire one automatically. Native family-backed
+usable with unknown training provenance; custom families do not acquire one automatically. New service-fitted
+families bind the reader and prompt; older identities without that binding remain usable but cannot verify them.
+Native family-backed
 `Noul` scorer identity also includes its effective generic choice temperature. The in-memory `FamilyHistory`
 exposes verifiable event links for current fitted families and reconstructs them on reload.
 Calibration records are bound to family and generic-head identity. See

@@ -7,10 +7,31 @@ import System.Diagnostics
 import System.IO
 import System.Text.Json.Nodes
 import System.Threading
+import System.Threading.Tasks
 import Xunit
 
 // Family registration through DecisionService: JSON bodies, decide with `family`, persistence and deletion.
 public class FamilyServiceTests {
+    @Fact
+    public async func ChildProcessDrainsBothPipesAndKillsTimedOutChildren() {
+        using let flooded = StartChild("--pipe-probe", "flood")
+        let (output, errors) = await ReadChild(flooded, TimeSpan.FromSeconds(10))
+        Assert.Equal("finished", output)
+        Assert.Equal(1024 * 1024, errors.Length)
+        Assert.Equal(0, flooded.ExitCode)
+        using let hung = StartChild("--pipe-probe", "hang")
+        let watch = Stopwatch.StartNew()
+        var timedOut = false
+        try {
+            await ReadChild(hung, TimeSpan.FromSeconds(1))
+        } catch (e TimeoutException) {
+            timedOut = true
+        }
+        Assert.True(timedOut)
+        Assert.True(hung.HasExited)
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(8))
+    }
+
     @Fact
     public func RegistrationTrainingDigestsPreserveOriginalMaterial() {
         let service = Service()
@@ -222,7 +243,7 @@ public class FamilyServiceTests {
     }
 
     @Fact
-    public func CanonicalManifestRoundTripsSignedZeroAndLargeInt64() {
+    public async func CanonicalManifestRoundTripsSignedZeroAndLargeInt64() {
         let value = JsonObject()
         value["seed"] = 9007199254740993L
         value["zero"] = BitConverter.Int64BitsToDouble(Int64.MinValue)
@@ -263,7 +284,8 @@ public class FamilyServiceTests {
             let stored = Js.Parse(File.ReadAllText(path))!!
             Assert.Equal("9007199254740993", CanonicalJson.Serialize(stored["report"]!!["seed"]))
             Assert.Equal("-0.0", CanonicalJson.Serialize(stored["options"]!![0]!![7]))
-            Assert.Equal(identity, CrossProcessIdentity(path))
+            let crossProcessIdentity = await CrossProcessIdentity(path)
+            Assert.Equal(identity, crossProcessIdentity)
             let loaded = Assert.IsType[LinearChoiceFamily](
                 Assert.Single(store.LoadAll(FamilyFormats.Loader(service.Bundle.Head)))
             )
@@ -300,7 +322,7 @@ public class FamilyServiceTests {
     }
 
     @Fact
-    public func FittedExtremeSeedAndSignedZeroReloadWithLineage() {
+    public async func FittedExtremeSeedAndSignedZeroReloadWithLineage() {
         let home = Home()
         try {
             let service = Service(home)
@@ -312,7 +334,8 @@ public class FamilyServiceTests {
             let family = (reopened.Family("extreme") as LinearChoiceFamily)!!
             Assert.Equal(Js.Str(report["identity"]), family.Identity)
             let path = Path.Combine(home, "registry", "families", Hashing.Sha256Hex("extreme") + ".json")
-            Assert.Equal(family.Identity, CrossProcessIdentity(path))
+            let crossProcessIdentity = await CrossProcessIdentity(path)
+            Assert.Equal(family.Identity, crossProcessIdentity)
             Assert.Equal("9007199254740993", CanonicalJson.Serialize(family.Report["seed"]))
             Assert.Equal(Int32.MinValue, BitConverter.SingleToInt32Bits(family.OptionVectors[0][7]))
             Assert.NotNull(reopened.FamilyLineageHead("extreme"))
@@ -453,6 +476,12 @@ public class FamilyServiceTests {
             Assert.NotNull(Service(home).FamilyLineageHead(form))
             family.Report.Remove("training_sha256")
             family.Report.Remove("split_hashes")
+            if throughStore {
+                Assert.Throws[InvalidOperationException](() -> store.Commit(family))
+            } else {
+                Assert.Throws[InvalidOperationException](() -> family.Save(Path.Combine(home, "stale-profile")))
+            }
+            family.Report.Remove("embedding_profile")
             let unverified = if throughStore {
                 store.Commit(family)
             } else {
@@ -520,7 +549,7 @@ public class FamilyServiceTests {
     }
 
     @Fact
-    public func FamilyIdentityTracksTrainingAndPersistsLineageAndCalibrationBinding() {
+    public async func FamilyIdentityTracksTrainingAndPersistsLineageAndCalibrationBinding() {
         let home = Home()
         try {
             let service = Service(home)
@@ -546,7 +575,8 @@ public class FamilyServiceTests {
             Assert.NotNull(manifest["split_hashes"])
             let reopened = Service(home)
             Assert.Equal(identity, reopened.Family("identity")!!.Identity)
-            Assert.Equal(identity, CrossProcessIdentity(path))
+            let crossProcessIdentity = await CrossProcessIdentity(path)
+            Assert.Equal(identity, crossProcessIdentity)
             Assert.Equal(service.FamilyLineageHead("identity"), reopened.FamilyLineageHead("identity"))
             Assert.Equal(identity, Js.Str(Decide(reopened, "identity", Option(0))["family_identity"]))
             reopened.SetCalibration("identity", "Choice", 2.0)
@@ -844,7 +874,7 @@ public class FamilyServiceTests {
     }
 
     @Fact
-    public func RegressionIdentitiesSurviveCrossProcessAndTrackTargets() {
+    public async func RegressionIdentitiesSurviveCrossProcessAndTrackTargets() {
         let home = Home()
         try {
             let service = Service(home)
@@ -868,7 +898,8 @@ public class FamilyServiceTests {
                 let first = service.RegisterFamily(form, body)
                 let id = Js.Str(first["identity"])!!
                 let path = Path.Combine(home, "registry", "families", Hashing.Sha256Hex(form) + ".json")
-                Assert.Equal(id, CrossProcessIdentity(path))
+                let crossProcessIdentity = await CrossProcessIdentity(path)
+                Assert.Equal(id, crossProcessIdentity)
                 Assert.Equal(id, Service(home).Family(form)!!.Identity)
                 let question = JsonObject()
                 question["type"] = "score"
@@ -1247,23 +1278,41 @@ public class FamilyServiceTests {
         return home
     }
 
-    private func CrossProcessIdentity(manifest string) string {
-        let start = ProcessStartInfo("dotnet")
-        start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "Hyperplane.ServerConcurrency.dll"))
-        start.ArgumentList.Add("--family-identity")
-        start.ArgumentList.Add(manifest)
-        start.UseShellExecute = false
-        start.RedirectStandardOutput = true
-        start.RedirectStandardError = true
-        using let process = Process.Start(start)!!
-        let output = process.StandardOutput.ReadToEnd()
-        let errors = process.StandardError.ReadToEnd()
-        Assert.True(process.WaitForExit(30000))
+    private async func CrossProcessIdentity(manifest string) string {
+        using let process = StartChild("--family-identity", manifest)
+        let (output, errors) = await ReadChild(process, TimeSpan.FromSeconds(30))
         Assert.True(process.ExitCode == 0, errors)
         return output.Trim()
     }
 
-    private func ChoiceRoundTrip(form string) {
+    private func StartChild(mode string, argument string) Process {
+        let start = ProcessStartInfo("dotnet")
+        start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "Hyperplane.ServerConcurrency.dll"))
+        start.ArgumentList.Add(mode)
+        start.ArgumentList.Add(argument)
+        start.UseShellExecute = false
+        start.RedirectStandardOutput = true
+        start.RedirectStandardError = true
+        return Process.Start(start)!!
+    }
+
+    private async func ReadChild(process Process, timeout TimeSpan) (string, string) {
+        let output = process.StandardOutput.ReadToEndAsync()
+        let errors = process.StandardError.ReadToEndAsync()
+        try {
+            await Task.WhenAll([]Task{process.WaitForExitAsync(), output, errors}).WaitAsync(timeout)
+            return (await output, await errors)
+        } finally {
+            if !process.HasExited {
+                try {
+                    process.Kill(true)
+                } catch (e InvalidOperationException) { }
+                await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(3))
+            }
+        }
+    }
+
+    private async func ChoiceRoundTrip(form string) {
         let home = Home()
         defer Directory.Delete(home, true)
         let service = Service(home)
@@ -1276,7 +1325,8 @@ public class FamilyServiceTests {
         Assert.NotNull(reloaded.Family("colors"))
         Assert.Equal(service.Family("colors")!!.Identity, reloaded.Family("colors")!!.Identity)
         let manifest = Path.Combine(home, "registry", "families", Hashing.Sha256Hex("colors") + ".json")
-        Assert.Equal(reloaded.Family("colors")!!.Identity, CrossProcessIdentity(manifest))
+        let crossProcessIdentity = await CrossProcessIdentity(manifest)
+        Assert.Equal(reloaded.Family("colors")!!.Identity, crossProcessIdentity)
         let second = Decide(reloaded, "colors", Option(2))
         Assert.Equal("blue", Js.Str(second["answer"]))
         Assert.Equal(Js.Num(first["confidence"])!!, Js.Num(second["confidence"])!!, 9)
@@ -1286,8 +1336,8 @@ public class FamilyServiceTests {
     }
 
     @Fact
-    public func LinearFamilyRegistersDecidesAndPersists() {
-        ChoiceRoundTrip("linear")
+    public async func LinearFamilyRegistersDecidesAndPersists() {
+        await ChoiceRoundTrip("linear")
     }
 
     private func AssertSameChoice(expected JsonNode, actual JsonNode) {
@@ -1362,8 +1412,8 @@ public class FamilyServiceTests {
     }
 
     @Fact
-    public func ResidualFamilyRegistersDecidesAndPersists() {
-        ChoiceRoundTrip("residual")
+    public async func ResidualFamilyRegistersDecidesAndPersists() {
+        await ChoiceRoundTrip("residual")
     }
 
     @Fact

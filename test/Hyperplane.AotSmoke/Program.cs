@@ -297,9 +297,13 @@ var registered = service.RegisterFamily("colors", new JsonObject
     ["cv"] = Js.Parse("{\"folds\":2,\"max_epochs\":3}"),
 });
 Line("registered.training.sha256", Js.Str(registered["training_sha256"]) ?? "<unavailable>");
+var registeredFamily = service.Family("colors")!;
+Check("registered family binds reader and prompt",
+    Js.Str(registeredFamily.Report["embedding_profile"]!["reader"]) == embedder.Profile.Reader &&
+    Js.Str(registeredFamily.Report["embedding_profile"]!["prompt"]) == embedder.Profile.Prompt);
 var hotter = new DecisionService(
     new HeadBundle(null, head, bundle.ChoiceTemperature * 4, head.Temperature, head.NoneIntercept, false), embedder);
-hotter.CommitFamily(service.Family("colors")!);
+hotter.CommitFamily(registeredFamily);
 var noulRequest = new JsonObject
 {
     ["state"] = Js.FromVector(x[0].Select(v => (float)v).ToArray()),
