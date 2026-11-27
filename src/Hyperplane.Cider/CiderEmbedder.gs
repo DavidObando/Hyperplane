@@ -139,14 +139,33 @@ public class CiderEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IRea
                 return ""
             }
             let raw = value.Trim()
-            let lower = raw.ToLowerInvariant()
+            if let digest = Sha256Digest(raw) {
+                return digest
+            }
+            return Hashing.Sha256Hex(raw)
+        }
+
+        private func Sha256Digest(value string) string? {
+            let lower = value.Trim().ToLowerInvariant()
             if Regex.IsMatch(lower, "^[0-9a-f]{64}$") {
                 return lower
             }
             if Regex.IsMatch(lower, "^sha256:[0-9a-f]{64}$") {
                 return lower.Substring(7)
             }
-            return Hashing.Sha256Hex(raw)
+            return nil
+        }
+
+        private func SameDigest(left string, right string) bool {
+            if String.IsNullOrWhiteSpace(left) || String.IsNullOrWhiteSpace(right) {
+                return false
+            }
+            let a = Sha256Digest(left)
+            let b = Sha256Digest(right)
+            if a != nil || b != nil {
+                return a != nil && b != nil && a == b
+            }
+            return String.Equals(left.Trim(), right.Trim(), StringComparison.Ordinal)
         }
 
         private func Slug(modelId string) string {
@@ -242,14 +261,15 @@ public class CiderEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IRea
             } else {
                 nil
             }
-            let prov = provenance ?? probed!!
-            if let actual = probed {
-                if Digest(actual.ModelHash) != Digest(prov.ModelHash) ||
-                    actual.Pooling != prov.Pooling ||
-                    actual.Dimensions != prov.Dimensions {
+            let asserted = provenance ?? probed!!
+            if let actual = probed, let supplied = provenance {
+                if !SameDigest(actual.ModelHash, supplied.ModelHash) ||
+                    actual.Pooling != supplied.Pooling ||
+                    actual.Dimensions != supplied.Dimensions {
                     throw ArgumentException("Supplied provenance does not match the backend", "provenance")
                 }
             }
+            let prov = probed ?? asserted
             if prov.Pooling == EmbeddingPooling.Auto {
                 throw ArgumentException(
                     "Provenance must report a resolved pooling mode; omit it to probe the backend",
@@ -480,7 +500,7 @@ public class CiderEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IRea
             }
         }
         let got = result.Provenance
-        if got.ModelHash != provenance.ModelHash ||
+        if !SameDigest(got.ModelHash, provenance.ModelHash) ||
             got.Pooling != provenance.Pooling ||
             got.Dimensions != provenance.Dimensions {
             throw ContractError(

@@ -63,6 +63,9 @@ profile's dimensions (`ContractError` codes `reader_provenance`, `reader_rows`, 
 be finite and nonzero (`non_finite_vector`, `zero_vector`) and are returned L2-normalized. Explicit provenance
 must identify immutable model weights with a nonempty digest and a resolved pooling mode, not `Auto`;
 omit provenance to probe the backend. Derived profile dimensions are 1..16384.
+SHA-256 digests compare independent of hex case or an optional `sha256:` prefix; opaque digests compare
+as case-sensitive strings after trimming. Supplied native provenance is checked against the probe, whose
+actual provenance is retained. Generic backends with supplied provenance remain unprobed until embedding.
 
 The profile is not the actual reader. `ReaderIdentity` separately records the full model digest, resolved
 pooling, dimensions, actual native backend and device(s), GPU layer count, context, batch size, truncation,

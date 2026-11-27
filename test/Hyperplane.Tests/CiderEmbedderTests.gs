@@ -150,6 +150,74 @@ public class CiderEmbedderTests {
         }
     }
 
+    @GgufFact
+    public func NativeSuppliedEquivalentDigestsRetainProbedProvenance() {
+        let path = Environment.GetEnvironmentVariable("HYPERPLANE_TEST_GGUF")!!
+        using let backend = LlamaEmbedder(path, nCtx: 128U, nBatch: 128U, device: LlamaDeviceOptions.Cpu())
+        let options = EmbeddingOptions()
+        options.TruncateToContext = true
+        using let baseline = CiderEmbedder(backend, options: options)
+        let actual = baseline.Provenance
+        let digest = baseline.ReaderIdentity!!.ModelDigest
+        let expected = baseline.Embed([]string{"short"})[0]
+        for representation in[]string{digest.ToUpperInvariant(), "SHA256:" + digest.ToUpperInvariant()} {
+            let supplied = EmbeddingProvenance(
+                actual.ModelId,
+                representation,
+                actual.Pooling,
+                actual.Normalized,
+                actual.Dimensions
+            )
+            using let reader = CiderEmbedder(backend, supplied, options: options)
+            Assert.Equal(actual.ModelHash, reader.Provenance.ModelHash)
+            Assert.Equal(baseline.Profile, reader.Profile)
+            Assert.Equal(Js.Write(baseline.ReaderIdentity!!.ToJson()), Js.Write(reader.ReaderIdentity!!.ToJson()))
+            Assert.Equal(expected, reader.Embed([]string{"short"})[0])
+            Assert.Equal(expected, reader.EmbedAsync([]string{"short"}).GetAwaiter().GetResult()[0])
+            Assert.Equal(expected, reader.EmbedWithInfo([]string{"short"})[0].Vector)
+        }
+        let first = if digest[0] == '0' {
+            "1"
+        } else {
+            "0"
+        }
+        let wrong = EmbeddingProvenance(
+            actual.ModelId,
+            first + digest.Substring(1),
+            actual.Pooling,
+            actual.Normalized,
+            actual.Dimensions
+        )
+        Assert.Throws[ArgumentException](() -> CiderEmbedder(backend, wrong, options: options))
+        Assert.Equal(expected, baseline.Embed([]string{"short"})[0])
+    }
+
+    @Fact
+    public func GenericBackendAcceptsEquivalentSha256RepresentationsButRejectsChanges() {
+        for representation in[]string{
+            Digest.ToUpperInvariant(),
+            "sha256:" + Digest,
+            "SHA256:" + Digest.ToUpperInvariant()
+        } {
+            let backend = FakeCiderBackend(Prov())
+            using let reader = CiderEmbedder(backend, Prov(hash: representation))
+            Assert.Equal(0, backend.Calls)
+            Assert.Equal(representation, reader.Provenance.ModelHash)
+            let expected = reader.Embed([]string{"test"})[0]
+            backend.Provenance = Prov(hash: "SHA256:" + Digest.ToUpperInvariant())
+            Assert.Equal(expected, reader.EmbedAsync([]string{"test"}).GetAwaiter().GetResult()[0])
+            backend.Provenance = Prov(hash: "f" + Digest.Substring(1))
+            Assert.Equal("reader_provenance", Assert.Throws[ContractError](() -> reader.Embed([]string{"test"})).Code)
+        }
+        let opaqueBackend = FakeCiderBackend(Prov(hash: "opaque"))
+        using let opaque = CiderEmbedder(opaqueBackend, Prov(hash: "opaque"))
+        opaque.Embed([]string{"test"})
+        opaqueBackend.Provenance = Prov(hash: "OPAQUE")
+        Assert.Equal("reader_provenance", Assert.Throws[ContractError](() -> opaque.Embed([]string{"test"})).Code)
+        opaqueBackend.Provenance = Prov(hash: Hashing.Sha256Hex("opaque"))
+        Assert.Equal("reader_provenance", Assert.Throws[ContractError](() -> opaque.Embed([]string{"test"})).Code)
+    }
+
     @Fact
     public func ArbitraryBackendsDoNotClaimTokenInformation() {
         let backend = FakeCiderBackend(Prov())
