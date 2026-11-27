@@ -210,7 +210,7 @@ public class LinearFamilyTests {
         let test = Fixture.Mat64(f["test"])
         let classes = Js.Int(f["classes"])!!
         for node in Js.Arr(f["fits"])!! {
-            let fit = node!!.AsObject()
+            let fit = node.AsObject()
             let c = Js.Num(fit["C"])!!
             let w = if Js.Bool(fit["weighted"])!! {
                 weights

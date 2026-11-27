@@ -138,7 +138,7 @@ internal shared class FamilyArrays {
         let bytes = Hashing.Float64Bytes(values)
         let directory = Path.GetDirectoryName(Path.GetFullPath(path))
         if directory != nil {
-            Directory.CreateDirectory(directory!!)
+            Directory.CreateDirectory(directory)
         }
         File.WriteAllBytes(path, bytes)
         return Hashing.Sha256Hex(bytes)

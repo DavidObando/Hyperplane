@@ -344,7 +344,7 @@ public class ScopedCalibrationTests {
             let saved = Js.Parse(File.ReadAllText(path + ".saved"))!!.AsObject()
             let records = saved["scoped"]!!.AsObject()
             for entry in records {
-                entry.Value!!["report"]!!["report_rows"] = 0
+                entry.Value["report"]!!["report_rows"] = 0
             }
             File.WriteAllText(path, Js.Write(saved))
             let reopened = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2), home)
@@ -548,7 +548,7 @@ public class ScopedCalibrationTests {
         )!!.AsObject()
         let (native, mapping) = DecisionsApi.TranslateQuestion(external)
         for item in native["options"]!!.AsArray() {
-            let option = item!!.AsObject()
+            let option = item.AsObject()
             option["vector"] = Js.FromVector(service.Vector(option["text"]).Rows[0])
         }
         let body = Body("none")

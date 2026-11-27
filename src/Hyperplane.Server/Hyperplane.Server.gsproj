@@ -7,6 +7,8 @@
     <RootNamespace>Hyperplane.Server</RootNamespace>
     <PackageId>Hyperplane.Server</PackageId>
     <PackAsTool>true</PackAsTool>
+    <!-- A tool package has no library dependency group for a reference assembly. -->
+    <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
     <ToolCommandName>hyperplane-server</ToolCommandName>
     <Title>Hyperplane.Server — Local Vector Decision Model HTTP Server Tool</Title>
     <Description>Local HTTP server for Hyperplane vector decision models: the Decisions API (/api/alpha/decisions) plus Venn-compatible routes for outcome decisions, families, indexes, prepared questions, streaming index application and calibrations.</Description>

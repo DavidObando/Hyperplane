@@ -39,7 +39,7 @@ public class EventHistory {
         }
         for key in []string{"source", "revision"} {
             let s = Js.Str(Js.Get(provenance, key))
-            if s == nil || s!!.Length == 0 {
+            if s == nil || s.Length == 0 {
                 throw ContractError("history", "Provenance must provide nonempty source and revision")
             }
         }
@@ -67,7 +67,7 @@ public class EventHistory {
         let id = Hashing.Sha256Hex(encoded)
         lock gate {
             if events.TryGetValue(id, out let existing) {
-                if !existing!!.AsSpan().SequenceEqual(encoded) {
+                if !existing.AsSpan().SequenceEqual(encoded) {
                     throw ContractError("history", "Digest collision for different event content")
                 }
             }

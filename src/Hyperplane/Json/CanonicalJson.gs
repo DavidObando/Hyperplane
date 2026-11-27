@@ -27,10 +27,10 @@ public shared class CanonicalJson {
             sb.Append("null")
             return
         }
-        let kind = node!!.GetValueKind()
+        let kind = node.GetValueKind()
         switch kind {
         case JsonValueKind.Object {
-            let obj = node!!.AsObject()
+            let obj = node.AsObject()
             let keys = List[string]()
             for kv in obj {
                 keys.Add(kv.Key)
@@ -56,7 +56,7 @@ public shared class CanonicalJson {
             sb.Append("}")
         }
         case JsonValueKind.Array {
-            let arr = node!!.AsArray()
+            let arr = node.AsArray()
             sb.Append("[")
             for i in 0 ... arr.Count {
                 if i > 0 {
@@ -71,7 +71,7 @@ public shared class CanonicalJson {
             sb.Append("]")
         }
         case JsonValueKind.String {
-            AppendString(sb, node!!.GetValue[string]())
+            AppendString(sb, node.GetValue[string]())
         }
         case JsonValueKind.True {
             sb.Append("true")
@@ -83,7 +83,7 @@ public shared class CanonicalJson {
             sb.Append("null")
         }
         case JsonValueKind.Number {
-            AppendNumber(sb, node!!.AsValue())
+            AppendNumber(sb, node.AsValue())
         }
         default {
             throw ContractError("json", "Unsupported JSON value")

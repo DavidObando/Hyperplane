@@ -1573,7 +1573,7 @@ public class ResidualQuestion : IChoiceScorer {
     // Option logits then "none" for one state (unit-normalized here, like Venn's `pool`).
     public func Logits(state []float32) []float64 {
         let unit = VectorMath.Normalize(state)
-        let ws = local.Value!!
+        let ws = local.Value
         let k = options.Length
         let base = Prepared.Logits(unit)
         Array.Copy(base, ws.Base, k + 1)

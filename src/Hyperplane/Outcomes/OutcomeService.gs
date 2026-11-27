@@ -370,13 +370,13 @@ public class OutcomeService {
         } else {
             Js.Str(goalNode) ?? ""
         }
-        if options == nil || k == nil || minimum == nil || k!! < 1 || k!! > 1024 || minimum!! < 1 || minimum!! > k!! || (goal != "maximize" && goal != "minimize") {
+        if options == nil || k == nil || minimum == nil || k < 1 || k > 1024 || minimum < 1 || minimum > k || (goal != "maximize" && goal != "minimize") {
             throw Fail("Invalid options, k, min_support or goal")
         }
-        ValidateOptions(options!!)
-        let opts = options!!
-        let kk = k!!
-        let min = minimum!!
+        ValidateOptions(options)
+        let opts = options
+        let kk = k
+        let min = minimum
         let filtersNode = Js.Get(question, "filters")
         var filters JsonObject? = nil
         if filtersNode != nil {
@@ -418,8 +418,8 @@ public class OutcomeService {
         }
         let neighbors = store.SearchWithCancellation(values, opts, kk, filters, exact, OperationScope.Token)
         for option in opts {
-            let rows = neighbors.GetValueOrDefault(option)
-            if rows == nil || rows!!.Length != values.Length {
+            let rows []?[]Evidence = neighbors.GetValueOrDefault(option)
+            if rows == nil || rows.Length != values.Length {
                 throw Fail("Outcome adapter returned incomplete rows")
             }
         }
@@ -548,7 +548,7 @@ public class OutcomeService {
         let optionsNode = Js.Get(question, "options")
         if optionsNode != nil {
             let opts = StringList(optionsNode)
-            if opts == nil || !SameStrings(opts!!, family.Options) {
+            if opts == nil || !SameStrings(opts, family.Options) {
                 throw Fail("Family options must match the registered options")
             }
         }

@@ -251,9 +251,9 @@ public class DecisionTests {
         let service = Service(f)
         let handle = Index(service, f)
         for item in Js.Arr(f["cases"])!! {
-            let request = Substitute(item!!["request"], handle)
+            let request = Substitute(item["request"], handle)
             let response = service.Decide(request)
-            let expected = Substitute(item!!["response"], handle)
+            let expected = Substitute(item["response"], handle)
             // The reference permutes with numpy, so permutation p-values differ; its text tag pins 768 dimensions.
             Fixture.JsonClose(
                 expected,
@@ -276,10 +276,10 @@ public class DecisionTests {
         let f = Fixture.Load("decisions.json")
         let service = Service(f)
         for item in Js.Arr(f["api_cases"])!! {
-            let response = DecisionsApi.Decide(service, Js.Clone(item!!["request"]))
+            let response = DecisionsApi.Decide(service, Js.Clone(item["request"]))
             Assert.StartsWith("hyperplane-", Js.Str(response["id"])!!)
             Assert.Equal("Hyperplane", Js.Str(response["provider"]))
-            let expected = Js.Clone(item!!["response"])!!.AsObject()
+            let expected = Js.Clone(item["response"])!!.AsObject()
             expected.Remove("provider")
             response.Remove("id")
             response.Remove("provider")
