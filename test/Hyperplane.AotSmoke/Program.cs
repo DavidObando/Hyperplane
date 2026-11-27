@@ -104,6 +104,15 @@ Line("embed.sha256", Hashing.Sha256Hex(Hashing.Float32Bytes(embedded)));
 Line("embed.norms", string.Join(",", embedded.Select(r => F(VectorMath.Norm(r)))));
 Line("embed.cos(alpha,beta)", F(VectorMath.Dot(embedded[0], embedded[1])));
 
+#if CIDER_SOURCE
+var fakeBackend = new AotEmbeddingBackend();
+using var cider = new Hyperplane.Cider.CiderEmbedder(fakeBackend, fakeBackend.Provenance);
+var cachedCider = new CachedEmbedder(cider);
+var ciderRows = cachedCider.EmbedWithInfo(new[] { "one", "two", "one" });
+Check("Cider unknown token info and cache", ciderRows.Length == 3 && ciderRows[0].Info == null &&
+    ciderRows[0].Vector.SequenceEqual(ciderRows[2].Vector) && cachedCider.Hits == 1);
+#endif
+
 // 3. Synthetic CosineAbstentionHead and a safetensors round trip.
 var head = new CosineAbstentionHead(0.0625, 0.125, Dims, 8);
 var headRng = new Rng(11);
@@ -472,3 +481,24 @@ Line("calibration.temperature", F(TemperatureCalibration.Fit(calLogits, calTarge
 
 Console.WriteLine(failures == 0 ? "aot smoke passed" : $"aot smoke failed: {failures} check(s)");
 return failures == 0 ? 0 : 1;
+
+#if CIDER_SOURCE
+sealed class AotEmbeddingBackend : Cider.IEmbeddingBackend
+{
+    public Cider.EmbeddingProvenance Provenance { get; } =
+        new("aot", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            Cider.EmbeddingPooling.Mean, true, 2);
+
+    public Cider.EmbeddingBatchResult Embed(string[] texts, Cider.EmbeddingOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return new Cider.EmbeddingBatchResult
+        {
+            Embeddings = texts.Select(_ => new[] { 1f, 0f }).ToArray(),
+            Dimensions = 2,
+            Provenance = Provenance
+        };
+    }
+}
+#endif

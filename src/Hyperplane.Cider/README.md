@@ -75,6 +75,35 @@ policy. Pin the context size, truncation policy and prompt consistently across p
 truncation does not establish exact parity with SentenceTransformers. `DecisionService` separately bounds
 each input text to 1..32768 UTF-16 code units.
 
+`EmbedWithInfo` / `EmbedWithInfoAsync` return `EmbeddingRow` values with `Vector` and optional `Info`.
+For Cider.Native 0.1.33's `LlamaEmbedder`, `Info.TokenCount` is the original token count including the
+configured prompt prefix and special tokens, before truncation; `Info.Truncated` reports whether tokens
+were actually removed. This uses the same literal tokenization options as the backend. The adapter embeds
+one row per backend call for this API, comparing the original count with that call's effective
+`PromptTokens`. This avoids guessing the effective limit, which can be smaller than the public context
+window. It costs an additional tokenization and more backend calls; plain `Embed` / `EmbedAsync` retain
+their batched behavior. Cancellation is checked between rows and forwarded to every backend call.
+
+Other Cider backends (even those implementing token counting) do not guarantee that their token count
+and `PromptTokens` describe the same input and truncation policy. Their `Info` is unknown (`nil`), not
+false. Strict mode still rejects oversized native inputs rather than returning a truncated row. Cider
+retains the head of truncated inputs; tail-preserving policies are not provided here.
+
+`DecisionService` uses the information-aware API when available. Native answer rows include `token_count`
+and `truncated` when known; translated Decisions API answers put them in `hyperplane` and `venn`.
+For plural states, per-row answers include their own information, and the enclosing answer's `truncated`
+means at least one row was truncated (omitted if no row is known truncated and some are unknown).
+Question and option text is not attributed to the state. Numeric states and unknown readers omit these
+fields rather than claiming `false`.
+
+`CachedEmbedder` retains information in memory and atomically stores new vector-and-info entries in
+`.embedding` files. Existing vector-only `.f32` entries remain readable with unknown information. Cache
+keys do not encode context size, truncation options or backend configuration: use a separate cache
+directory whenever those change, and do not share one with an older Hyperplane version.
+
+The native integration test is opt-in: set `HYPERPLANE_TEST_GGUF` to a local embedding GGUF and run
+`dotnet test test/Hyperplane.Tests/Hyperplane.Tests.gsproj --filter FullyQualifiedName~CiderEmbedderTests`.
+
 ### Asserting venn-1 (opt-in)
 
 `assertVenn1: true` reports the pinned `venn-1` profile (google/embeddinggemma-2, 768 dimensions, `Classification`
