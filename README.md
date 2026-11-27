@@ -145,6 +145,18 @@ The SDK and G# compiler versions are pinned in `global.json`. Parity fixtures un
 `scripts/gen_fixtures.py`; set `HYPERPLANE_VENN1_DIR` to a downloaded `venn-1` head to run the real-head tests.
 When unset or empty they are reported as skipped; a configured but invalid head fails the tests.
 
+CI prints individual test names and retains TRX results for 14 days, including after test failures.
+To capture equivalent local diagnostics, run:
+
+```sh
+dotnet test test/Hyperplane.Tests -c Release --logger "console;verbosity=normal" \
+  --logger trx --results-directory out/test-results
+```
+
+Keep the console log, TRX file, commit and relevant test environment settings when reporting an
+intermittent failure. Seeds are test-specific, not supplied by the xUnit runner; inspect the named test
+and its inputs for fixed or runtime-generated seeds.
+
 Package repository metadata and assembly informational versions identify the full Git HEAD commit.
 On a dirty checkout this is only the base commit, not a claim that the built files match it; release
 CI requires a clean checkout at the tag. A source archive or a build without Git has no verifiable
