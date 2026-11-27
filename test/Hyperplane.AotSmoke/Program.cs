@@ -84,6 +84,16 @@ var canonical = Js.Parse("{\"b\": [1, 2.5, 1e-7, 1e21], \"a\": {\"z\": null, \"y
 Line("canonical", Canon(canonical));
 Line("canonical.sha256", CanonicalJson.Sha256(canonical));
 Line("canonical.spaced", CanonicalJson.Serialize(Js.Parse("{\"k\": [1, {\"j\": 2}]}"), true));
+var exactNumbers = Js.Parse("{\"seed\":9007199254740993,\"zero\":-0.0}")!;
+var exactRoundTrip = Js.Parse(Canon(exactNumbers))!;
+Check("canonical numbers retain int64 and signed zero",
+    Js.Int64(exactRoundTrip["seed"]) == 9007199254740993L &&
+    double.IsNegative(Js.Num(exactRoundTrip["zero"])!.Value));
+var exactWritten = Js.Parse(Js.Write(exactNumbers))!;
+Check("JSON writer retains exact parsed numbers",
+    Js.Int64(exactWritten["seed"]) == 9007199254740993L &&
+    double.IsNegative(Js.Num(exactWritten["zero"])!.Value) &&
+    Js.Int64(Js.Parse("9007199254740993.0")) == 9007199254740993L);
 
 // 2. Deterministic embedder.
 var embedder = new DeterministicEmbedder(Dims);
@@ -268,14 +278,70 @@ var accuracy = predicted.Zip(y).Count(p => p.First == p.Second) / (double)y.Leng
 Line("linear.labels", string.Join(",", linear.Labels));
 Line("linear.train_accuracy", F(accuracy));
 Line("linear.weights.sha256", Hashing.Sha256Hex(Hashing.Float64Bytes(linear.W.SelectMany(r => r).Concat(linear.B).ToArray())));
+Line("linear.identity", linear.Identity ?? "<unavailable>");
+Line("linear.training.sha256", Js.Str(linear.Report["training_sha256"]) ?? "<unavailable>");
 Check("linear family separates clusters", accuracy == 1.0);
+
+var trainingRows = new JsonArray();
+for (var i = 0; i < x.Length; i++)
+    Js.Add(trainingRows, new JsonObject { ["state"] = Js.FromVector(x[i].Select(v => (float)v).ToArray()), ["label"] = familyLabels[y[i]] });
+var trainingOptions = new JsonArray();
+for (var i = 0; i < familyLabels.Length; i++)
+    Js.Add(trainingOptions, new JsonObject { ["label"] = familyLabels[i], ["vector"] = Js.FromVector(familyOptions[i]) });
+var registered = service.RegisterFamily("colors", new JsonObject
+{
+    ["form"] = "linear",
+    ["examples"] = trainingRows,
+    ["options"] = Js.Clone(trainingOptions),
+    ["instructions_vec"] = Js.FromVector(question),
+    ["cv"] = Js.Parse("{\"folds\":2,\"max_epochs\":3}"),
+});
+Line("registered.training.sha256", Js.Str(registered["training_sha256"]) ?? "<unavailable>");
+var registeredFamily = service.Family("colors")!;
+Check("registered family binds reader and prompt",
+    Js.Str(registeredFamily.Report["embedding_profile"]!["reader"]) == embedder.Profile.Reader &&
+    Js.Str(registeredFamily.Report["embedding_profile"]!["prompt"]) == embedder.Profile.Prompt);
+var hotter = new DecisionService(
+    new HeadBundle(null, head, bundle.ChoiceTemperature * 4, head.Temperature, head.NoneIntercept, false), embedder);
+hotter.CommitFamily(registeredFamily);
+var noulRequest = new JsonObject
+{
+    ["state"] = Js.FromVector(x[0].Select(v => (float)v).ToArray()),
+    ["questions"] = new JsonObject
+    {
+        ["q"] = new JsonObject
+        {
+            ["type"] = "Noul",
+            ["family"] = "colors",
+            ["instructions_vec"] = Js.FromVector(question),
+            ["options"] = Js.Clone(trainingOptions),
+        },
+    },
+};
+var coldNoul = service.Decide(noulRequest)["answers"]!["q"]!;
+var hotNoul = hotter.Decide(noulRequest)["answers"]!["q"]!;
+Check("family Noul scorer binds choice temperature",
+    Js.Str(coldNoul["family_identity"]) == Js.Str(hotNoul["family_identity"]) &&
+    Js.Str(coldNoul["scorer_identity"]) != Js.Str(hotNoul["scorer_identity"]));
 
 var regression = RegressionFamily.Fit("price", familyTag, x, targets, "ridge", 0, null, 3);
 var prices = regression.Head.Predict(new[] { x[0], x[1], x[2] });
 Line("regression.form", regression.Form);
 Line("regression.checksum", regression.Head.Checksum());
+Line("regression.identity", regression.Identity ?? "<unavailable>");
+Line("regression.training.sha256", Js.Str(regression.Report["training_sha256"]) ?? "<unavailable>");
 Line("regression.predict", string.Join(",", prices.Select(F)));
 Check("regression recovers targets", Math.Abs(prices[2] - 20.0) < 2.0);
+var regressionRows = new[] { x[0].Select(v => (float)v).ToArray() };
+var fittedAnswer = service.RegressionAnswers(regression, regressionRows, null, default)[0];
+regression.Head.Coef![0] += 0.5;
+var editedAnswer = service.RegressionAnswers(regression, regressionRows, null, default)[0];
+var fittedProvenance = Js.Str(fittedAnswer["family_provenance"]);
+var editedProvenance = Js.Str(editedAnswer["family_provenance"]);
+Line("regression.answer.provenance", $"{fittedProvenance},{editedProvenance}");
+Check("edited regression loses fitted provenance",
+    fittedProvenance == "fitted" && editedProvenance == "caller" &&
+    Js.Str(fittedAnswer["family_identity"]) != Js.Str(editedAnswer["family_identity"]));
 
 // 9. Event history/temperature calibration on synthetic logits.
 var calRng = new Rng(5);

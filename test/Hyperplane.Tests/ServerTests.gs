@@ -13,7 +13,11 @@ import Xunit
 
 public class ServerTests {
     @Fact
-    public func StoppingTheListenerCancelsAnInFlightEmbedding() {
+    public async func StoppingTheListenerCancelsAnInFlightEmbedding() {
+        await TestWorker.Run(() -> CheckStoppingTheListener())
+    }
+
+    private func CheckStoppingTheListener() {
         let reader = BlockingEmbedder()
         let service = DecisionService(HeadBundle.Heuristic(2), reader)
         service.CommitFamily(ProbeRegressionFamily(service.TextTag))
@@ -27,7 +31,18 @@ public class ServerTests {
         body["questions"] = Js.Parse("{\"q\":{\"type\":\"score\",\"family\":\"probe\"}}")
         let response = client.PostAsync("http://127.0.0.1:$port/api/alpha/decisions", StringContent(Js.Write(body), Encoding.UTF8, "application/json"))
         try {
-            Assert.True(reader.Started.Wait(TimeSpan.FromSeconds(3)))
+            if !reader.Started.Wait(TimeSpan.FromSeconds(3)) {
+                var detail = "HTTP request is still pending"
+                if response.IsCompletedSuccessfully {
+                    let early = response.GetAwaiter().GetResult()
+                    detail = "HTTP ${int32(early.StatusCode)}: ${early.Content.ReadAsStringAsync().GetAwaiter().GetResult()}"
+                } else if response.IsFaulted {
+                    detail = response.Exception!!.ToString()
+                } else if response.IsCanceled {
+                    detail = "HTTP request was canceled"
+                }
+                Assert.Fail("Embedding did not start: $detail")
+            }
             server.Stop()
             Assert.True(reader.Completed.Wait(TimeSpan.FromSeconds(3)))
             Assert.Equal(0L, service.EmbedCount)

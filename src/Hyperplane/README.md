@@ -137,6 +137,24 @@ fallback heads likewise preserve the manifest for a later compatible startup. St
 self-contained. Custom loaders should throw `FamilyCompatibilityException` for configuration mismatches
 and `InvalidDataException` for confirmed corruption; a generic `ContractError` alone does not trigger quarantine.
 Healthy families still load.
+Built-in registered families expose a deterministic `Identity`, training digest and split hashes; answer
+metadata identifies both the family and the actual scorer, including generic fallback. Legacy families remain
+usable with unknown training provenance; custom families do not acquire one automatically. New service-fitted
+families bind the reader and prompt; older identities without that binding remain usable but cannot verify them.
+Native family-backed
+`Noul` scorer identity also includes its effective generic choice temperature. The in-memory `FamilyHistory`
+exposes verifiable event links for current fitted families and reconstructs them on reload.
+Calibration records are bound to family and generic-head identity. See
+[family identity and lineage](https://github.com/DavidObando/Hyperplane/blob/main/docs/DESIGN.md#family-identity-and-lineage)
+for the canonical format and its limits.
+The service snapshots its generic head at construction and built-in families on registration. `Family(name)`
+returns a detached copy; edit it and call `CommitFamily` to publish changes. Changing model parameters removes
+the old training-provenance claim. `RegressionAnswers` scores caller-owned built-in regression families using
+a detached snapshot, stripping stale provenance from that snapshot without modifying the caller's family.
+Registered decisions retain their cached fast path. Create a new service to use an edited generic head. Custom
+families remain caller-owned. Do not mutate inputs concurrently with snapshotting.
+To measure decision latency, allocations and four-worker throughput with a real head, run
+`dotnet run -c Release --project test/Hyperplane.ServerConcurrency -- --identity-benchmark "$HYPERPLANE_VENN1_DIR"`.
 Previously quarantined manifests are not automatically reinstated; validate them before restoring their
 original `.json` names.
 Family deletion removes disk state before the registry.

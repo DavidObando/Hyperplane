@@ -3,13 +3,1020 @@ package Hyperplane.Tests
 import Hyperplane
 import System
 import System.Collections.Generic
+import System.Diagnostics
 import System.IO
 import System.Text.Json.Nodes
 import System.Threading
+import System.Threading.Tasks
 import Xunit
 
 // Family registration through DecisionService: JSON bodies, decide with `family`, persistence and deletion.
 public class FamilyServiceTests {
+    @Fact
+    public async func ChildProcessDrainsBothPipesAndKillsTimedOutChildren() {
+        using let flooded = StartChild("--pipe-probe", "flood")
+        let (output, errors) = await ReadChild(flooded, TimeSpan.FromSeconds(10))
+        Assert.Equal("finished", output)
+        Assert.Equal(1024 * 1024, errors.Length)
+        Assert.Equal(0, flooded.ExitCode)
+        using let hung = StartChild("--pipe-probe", "hang")
+        let watch = Stopwatch.StartNew()
+        var timedOut = false
+        try {
+            await ReadChild(hung, TimeSpan.FromSeconds(1))
+        } catch (e TimeoutException) {
+            timedOut = true
+        }
+        Assert.True(timedOut)
+        Assert.True(hung.HasExited)
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(8))
+    }
+
+    @Fact
+    public func RegistrationTrainingDigestsPreserveOriginalMaterial() {
+        let service = Service()
+        let choice = ChoiceBody("linear")
+        for i in 0 ... choice["examples"]!!.AsArray().Count {
+            choice["examples"]!![i]!!["group_id"] = "group${i / 3}"
+        }
+        choice["class_weight"] = Js.Parse("{\"red\":2,\"green\":3,\"blue\":4}")
+        let choiceDigest = Js.Str(service.RegisterFamily("weighted", choice)["training_sha256"])!!
+        choice["form"] = "residual"
+        choice["cv"] = Js.Parse("{\"folds\":2,\"max_epochs\":3}")
+        let residualDigest = Js.Str(service.RegisterFamily("weighted-residual", choice)["training_sha256"])!!
+
+        let examples = JsonArray()
+        let vectors = JsonArray()
+        let ids = JsonArray()
+        let outcomes = JsonArray()
+        for i in 0 ... 30 {
+            let raw = [8]float32
+            raw[i % 3] = 2.0f
+            let vector = Js.FromVector(raw)
+            let row = JsonObject()
+            row["state"] = Js.Clone(vector)
+            row["price"] = float64(i % 3) * 10.0
+            Js.Add(examples, row)
+            Js.Add(vectors, vector)
+            ids.Add("r$i")
+            outcomes.Add(float64(i % 3) * 10.0)
+        }
+        let regression = JsonObject()
+        regression["objective"] = "regress"
+        regression["target"] = "price"
+        regression["examples"] = examples
+        regression["alphas"] = Js.Parse("[1]")
+        regression["cv"] = Js.Parse("{\"folds\":2,\"repeats\":1}")
+        let exampleDigest = Js.Str(service.RegisterFamily("examples", regression)["training_sha256"])!!
+        regression["form"] = "kernel_ridge"
+        regression["gammas"] = Js.Parse("[1]")
+        let kernelDigest = Js.Str(service.RegisterFamily("examples-kernel", regression)["training_sha256"])!!
+        regression["form"] = "ridge"
+        let changed = [8]float32
+        changed[0] = 4.0f
+        examples[0]!!["state"] = Js.FromVector(changed)
+        Assert.NotEqual(exampleDigest, Js.Str(service.RegisterFamily("scaled", regression)["training_sha256"]))
+        changed[0] = 2.0f
+        examples[0]!!["state"] = Js.FromVector(changed)
+        let index = service.RegisterIndex(vectors, ids, outcomes)
+        regression.Remove("examples")
+        regression["from_store"] = index
+        let indexDigest = Js.Str(service.RegisterFamily("index", regression)["training_sha256"])!!
+
+        let table = JsonObject()
+        for i in 0 ... 3 {
+            let vector = [8]float32
+            vector[i] = 1.0f
+            table[labels[i].Substring(0, 1)] = Js.FromVector(vector)
+        }
+        let textService = DecisionService(HeadBundle.Heuristic(8), TableEmbedder(table, 8))
+        let textExamples = JsonArray()
+        for i in 0 ... 30 {
+            let row = JsonObject()
+            row["state"] = labels[i % 3].Substring(0, 1)
+            row["price"] = i
+            Js.Add(textExamples, row)
+        }
+        regression.Remove("from_store")
+        regression["examples"] = textExamples
+        regression["inputs"] = Js.Parse("[\"log_words\",\"log_chars\"]")
+        let textDigest = Js.Str(textService.RegisterFamily("text", regression)["training_sha256"])!!
+        Assert.Equal("d70c829e2352dbee6e6f3dbbd5bbe26ac6b60d25dd5cc16bbf84422de6c56c9e", choiceDigest)
+        Assert.Equal(choiceDigest, residualDigest)
+        Assert.Equal("89aeaaa359ceb2d8398bdda19df3cbdc56687a45407b2de455f9a682f7d9ae99", exampleDigest)
+        Assert.Equal(exampleDigest, kernelDigest)
+        Assert.Equal("72291e5207cff351e9918efc9ad378373cf4b74cf63a8396843a1ba57adc1b4a", indexDigest)
+        Assert.Equal("80861f56cda3924c8ad31494a312b8789737289f159573f186c00cd901cb04e2", textDigest)
+    }
+
+    @Fact
+    public func FamilyNoulScorerIdentityTracksTheGenericChoiceTemperature() {
+        let cold = Service()
+        let head = cold.Bundle.Head
+        let hot = DecisionService(
+            HeadBundle(nil, head, cold.GenericTemperature * 4.0, head.Temperature, head.NoneIntercept, false),
+            cold.Embedder
+        )
+        let family = LinearChoiceFamily(
+            "noul",
+            cold.TextTag,
+            labels,
+            [][]float32{Option(0), Option(1), Option(2)},
+            [][]float64{
+                []float64{2, 0, 0, 0, 0, 0, 0, 0},
+                []float64{0, 1, 0, 0, 0, 0, 0, 0},
+                []float64{0, 0, 0.5, 0, 0, 0, 0, 0}
+            },
+            []float64{0, 0, 0},
+            1.0,
+            false,
+            JsonObject()
+        )
+        cold.CommitFamily(family)
+        hot.CommitFamily(family)
+        let q = JsonObject()
+        q["type"] = "Noul"
+        q["family"] = "noul"
+        q["options"] = Options()
+        q["instructions_vec"] = Js.FromVector(Option(0))
+        let request = JsonObject()
+        request["state"] = Js.FromVector(Option(0))
+        let questions = JsonObject()
+        questions["q"] = q
+        request["questions"] = questions
+        let first = cold.Decide(request)["answers"]!!["q"]!!
+        let second = hot.Decide(request)["answers"]!!["q"]!!
+        Assert.Equal(family.Identity, Js.Str(first["family_identity"]))
+        Assert.Equal(Js.Str(first["family_identity"]), Js.Str(second["family_identity"]))
+        Assert.NotEqual(Js.Num(first["probabilities"]!!["red"]), Js.Num(second["probabilities"]!!["red"]))
+        Assert.NotEqual(Js.Str(first["scorer_identity"]), Js.Str(second["scorer_identity"]))
+        Assert.Equal(Js.Str(first["scorer_identity"]), Js.Str(cold.Decide(request)["answers"]!!["q"]!!["scorer_identity"]))
+        let coldReference = cold.RegisterQuestion(q)
+        let hotReference = hot.RegisterQuestion(q)
+        questions["q"] = Js.Parse("{\"question_ref\":\"$coldReference\"}")
+        Assert.Equal(Js.Str(first["scorer_identity"]), Js.Str(cold.Decide(request)["answers"]!!["q"]!!["scorer_identity"]))
+        questions["q"] = Js.Parse("{\"question_ref\":\"$hotReference\"}")
+        Assert.Equal(Js.Str(second["scorer_identity"]), Js.Str(hot.Decide(request)["answers"]!!["q"]!!["scorer_identity"]))
+        q["type"] = "Choice"
+        questions["q"] = q
+        let firstChoice = cold.Decide(request)["answers"]!!["q"]!!
+        let secondChoice = hot.Decide(request)["answers"]!!["q"]!!
+        Assert.Equal(family.Identity, Js.Str(firstChoice["scorer_identity"]))
+        Assert.Equal(Js.Str(firstChoice["scorer_identity"]), Js.Str(secondChoice["scorer_identity"]))
+    }
+
+    @Fact
+    public func DecisionsApiNoulUsesFamilyChoiceScoring() {
+        let table = JsonObject()
+        table["no"] = Js.FromVector(Option(0))
+        table["yes"] = Js.FromVector(Option(1))
+        table["question"] = Js.FromVector(Option(2))
+        let reader = TableEmbedder(table, 8)
+        let head = HeadBundle.Heuristic(8).Head
+        let cold = DecisionService(HeadBundle(nil, head, 0.5, head.Temperature, head.NoneIntercept, false), reader)
+        let hot = DecisionService(HeadBundle(nil, head, 2.0, head.Temperature, head.NoneIntercept, false), reader)
+        let family = LinearChoiceFamily(
+            "noul",
+            cold.TextTag,
+            []string{"false", "true"},
+            [][]float32{Option(0), Option(1)},
+            [][]float64{[]float64{2, 0, 0, 0, 0, 0, 0, 0}, []float64{0, 1, 0, 0, 0, 0, 0, 0}},
+            []float64{0, 0},
+            1.0,
+            false,
+            JsonObject()
+        )
+        cold.CommitFamily(family)
+        hot.CommitFamily(family)
+        let request = JsonObject()
+        request["model"] = cold.Profile.Id
+        let state = JsonObject()
+        state["vector"] = Js.FromVector(Option(0))
+        request["state"] = state
+        request["questions"] = Js.Parse(
+            "{\"q\":{\"type\":\"noul\",\"family\":\"noul\",\"instructions\":\"question\",\"criteria\":{\"false\":\"no\",\"true\":\"yes\"}}}"
+        )
+        let first = DecisionsApi.Decide(cold, request)["answers"]!!["q"]!!
+        let second = DecisionsApi.Decide(hot, request)["answers"]!!["q"]!!
+        Assert.Equal(Js.Num(first["noul"]), Js.Num(second["noul"]))
+        for key in[]string{"hyperplane", "venn"} {
+            Assert.Equal(family.Identity, Js.Str(first[key]!!["family_identity"]))
+            Assert.Equal(family.Identity, Js.Str(second[key]!!["family_identity"]))
+            Assert.Equal(family.Identity, Js.Str(first[key]!!["scorer_identity"]))
+            Assert.Equal(Js.Str(first[key]!!["scorer_identity"]), Js.Str(second[key]!!["scorer_identity"]))
+        }
+    }
+
+    @Fact
+    public func FamilyStorePreservesSignedZeroWithoutQuarantine() {
+        let home = Home()
+        try {
+            let service = Service(home)
+            let options = [][]float32{Option(0), Option(1), Option(2)}
+            options[0][7] = BitConverter.Int32BitsToSingle(Int32.MinValue)
+            let family = LinearChoiceFamily(
+                "zero",
+                service.TextTag,
+                labels,
+                options,
+                [][]float64{
+                    []float64{1, 0, 0, 0, 0, 0, 0, 0},
+                    []float64{0, 1, 0, 0, 0, 0, 0, 0},
+                    []float64{0, 0, 1, 0, 0, 0, 0, 0}
+                },
+                []float64{0, 0, 0},
+                1.0,
+                false,
+                JsonObject()
+            )
+            let store = FamilyStore(Path.Combine(home, "registry", "families"))
+            store.Commit(family)
+            let loaded = Assert.IsType[LinearChoiceFamily](
+                Assert.Single(store.LoadAll(FamilyFormats.Loader(service.Bundle.Head)))
+            )
+            Assert.Equal(family.Identity, loaded.Identity)
+            Assert.Equal(Int32.MinValue, BitConverter.SingleToInt32Bits(loaded.OptionVectors[0][7]))
+            Assert.Empty(Directory.GetFiles(store.Directory, "*.invalid"))
+        } finally {
+            Directory.Delete(home, true)
+        }
+    }
+
+    @Fact
+    public async func CanonicalManifestRoundTripsSignedZeroAndLargeInt64() {
+        let value = JsonObject()
+        value["seed"] = 9007199254740993L
+        value["zero"] = BitConverter.Int64BitsToDouble(Int64.MinValue)
+        let encoded = CanonicalJson.Serialize(value)
+        Assert.Equal("{\"seed\":9007199254740993,\"zero\":-0.0}", encoded)
+        let decoded = Js.Parse(encoded)!!
+        Assert.Equal(encoded, CanonicalJson.Serialize(decoded))
+        Assert.True(Double.IsNegative(Js.Num(decoded["zero"])!!))
+        Assert.Equal(encoded, CanonicalJson.Serialize(Js.Parse(Js.Write(value))))
+        Assert.Equal(encoded, CanonicalJson.Serialize(Js.Parse(Js.Write(decoded))))
+
+        let home = Home()
+        try {
+            let service = Service(home)
+            let options = [][]float32{Option(0), Option(1), Option(2)}
+            options[0][7] = BitConverter.Int32BitsToSingle(Int32.MinValue)
+            let report = JsonObject()
+            report["seed"] = 9007199254740993L
+            let family = LinearChoiceFamily(
+                "numbers",
+                service.TextTag,
+                labels,
+                options,
+                [][]float64{
+                    []float64{1, 0, 0, 0, 0, 0, 0, 0},
+                    []float64{0, 1, 0, 0, 0, 0, 0, 0},
+                    []float64{0, 0, 1, 0, 0, 0, 0, 0}
+                },
+                []float64{0, 0, 0},
+                1.0,
+                false,
+                report
+            )
+            let identity = family.Identity
+            let store = FamilyStore(Path.Combine(home, "registry", "families"))
+            store.Commit(family)
+            let path = Path.Combine(store.Directory, store.Key("numbers") + ".json")
+            let stored = Js.Parse(File.ReadAllText(path))!!
+            Assert.Equal("9007199254740993", CanonicalJson.Serialize(stored["report"]!!["seed"]))
+            Assert.Equal("-0.0", CanonicalJson.Serialize(stored["options"]!![0]!![7]))
+            let crossProcessIdentity = await CrossProcessIdentity(path)
+            Assert.Equal(identity, crossProcessIdentity)
+            let loaded = Assert.IsType[LinearChoiceFamily](
+                Assert.Single(store.LoadAll(FamilyFormats.Loader(service.Bundle.Head)))
+            )
+            Assert.Equal(identity, loaded.Identity)
+            Assert.Equal(Int32.MinValue, BitConverter.SingleToInt32Bits(loaded.OptionVectors[0][7]))
+            Assert.Empty(Directory.GetFiles(store.Directory, "*.invalid"))
+        } finally {
+            Directory.Delete(home, true)
+        }
+    }
+
+    @Fact
+    public func RequestSeedsKeepFullInt64Precision() {
+        let service = Service()
+        let body = ChoiceBody("linear")
+        for value in[]string{"9007199254740993", "9223372036854775807", "-9223372036854775808"} {
+            body["seed"] = Js.Parse(value)
+            let report = service.RegisterFamily("seed", body)
+            Assert.Equal(value, CanonicalJson.Serialize(report["seed"]))
+            Assert.Equal(value, CanonicalJson.Serialize(Js.Parse(Js.Write(report))!!["seed"]))
+        }
+        for value in[]string{"9223372036854775808", "-9223372036854775809", "1.5"} {
+            body["seed"] = Js.Parse(value)
+            Assert.Equal("family_seed", Assert.Throws[ContractError](() -> service.RegisterFamily("seed", body)).Code)
+        }
+        Assert.Equal(9007199254740993L, Js.Int64(Js.Parse("9007199254740993.0"))!!)
+        Assert.Equal(9007199254740993L, Js.Int64(Js.Parse("90071992547409930e-1"))!!)
+        Assert.Equal(9007199254740993L, Js.Int64(Js.Parse(Js.Write(Js.Parse("9007199254740993.0"))))!!)
+        Assert.Equal(Int64.MaxValue, Js.Int64(Js.Parse("9223372036854775807.0"))!!)
+        Assert.Equal(Int64.MinValue, Js.Int64(JsonValue.Create(-9223372036854775808.0))!!)
+        Assert.Null(Js.Int64(Js.Parse("1e-100")))
+        Assert.Null(Js.Int64(Js.Parse("1.0000000000000000000000000000001")))
+        Assert.Null(Js.Int64(JsonValue.Create(9223372036854775808.0)))
+    }
+
+    @Fact
+    public async func FittedExtremeSeedAndSignedZeroReloadWithLineage() {
+        let home = Home()
+        try {
+            let service = Service(home)
+            let body = ChoiceBody("linear")
+            body["seed"] = Js.Parse("9007199254740993")
+            body["options"]!![0]!!["vector"]!![7] = JsonValue.Create(BitConverter.Int64BitsToDouble(Int64.MinValue))
+            let report = service.RegisterFamily("extreme", body)
+            let reopened = Service(home)
+            let family = (reopened.Family("extreme") as LinearChoiceFamily)!!
+            Assert.Equal(Js.Str(report["identity"]), family.Identity)
+            let path = Path.Combine(home, "registry", "families", Hashing.Sha256Hex("extreme") + ".json")
+            let crossProcessIdentity = await CrossProcessIdentity(path)
+            Assert.Equal(family.Identity, crossProcessIdentity)
+            Assert.Equal("9007199254740993", CanonicalJson.Serialize(family.Report["seed"]))
+            Assert.Equal(Int32.MinValue, BitConverter.SingleToInt32Bits(family.OptionVectors[0][7]))
+            Assert.NotNull(reopened.FamilyLineageHead("extreme"))
+            Assert.Empty(Directory.GetFiles(Path.Combine(home, "registry", "families"), "*.invalid"))
+        } finally {
+            Directory.Delete(home, true)
+        }
+    }
+
+    @Fact
+    public func SavingRejectsChangedOrForgedTrainingReports() {
+        let home = Home()
+        try {
+            let service = Service(home)
+            service.RegisterFamily("linear", ChoiceBody("linear"))
+            let family = service.Family("linear")!!
+            family.Report["split_hashes"]!!["train"] = String('a', 64)
+            Assert.Throws[InvalidOperationException](() -> family.Save(Path.Combine(home, "changed")))
+            let original = (service.Family("linear") as LinearChoiceFamily)!!
+            let caller = LinearChoiceFamily(
+                "caller",
+                original.Tag,
+                original.Labels,
+                original.OptionVectors,
+                original.W,
+                original.B,
+                original.Temperature,
+                original.Calibrated,
+                original.Report
+            )
+            caller.Report["training_sha256"] = Js.Clone(original.Report["training_sha256"])
+            caller.Report["split_hashes"] = Js.Clone(original.Report["split_hashes"])
+            Assert.Throws[InvalidOperationException](() -> caller.Save(Path.Combine(home, "forged")))
+        } finally {
+            Directory.Delete(home, true)
+        }
+    }
+
+    @Fact
+    public func LinearDirectSaveRejectsStaleProvenance() {
+        CheckStaleProvenance("linear", false)
+    }
+
+    @Fact
+    public func ResidualDirectSaveRejectsStaleProvenance() {
+        CheckStaleProvenance("residual", false)
+    }
+
+    @Fact
+    public func RidgeDirectSaveRejectsStaleProvenance() {
+        CheckStaleProvenance("ridge", false)
+    }
+
+    @Fact
+    public func KernelDirectSaveRejectsStaleProvenance() {
+        CheckStaleProvenance("kernel_ridge", false)
+    }
+
+    @Fact
+    public func LinearStoreRejectsStaleProvenance() {
+        CheckStaleProvenance("linear", true)
+    }
+
+    @Fact
+    public func ResidualStoreRejectsStaleProvenance() {
+        CheckStaleProvenance("residual", true)
+    }
+
+    @Fact
+    public func RidgeStoreRejectsStaleProvenance() {
+        CheckStaleProvenance("ridge", true)
+    }
+
+    @Fact
+    public func KernelStoreRejectsStaleProvenance() {
+        CheckStaleProvenance("kernel_ridge", true)
+    }
+
+    private func CheckStaleProvenance(form string, throughStore bool) {
+        let home = Home()
+        try {
+            let service = Service(home)
+            if form == "linear" || form == "residual" {
+                service.RegisterFamily(form, ChoiceBody(form))
+            } else {
+                let examples = JsonArray()
+                let random = Random(23)
+                for i in 0 ... 30 {
+                    let row = JsonObject()
+                    row["state"] = Js.FromVector(Noisy(i % 3, random))
+                    row["value"] = i
+                    Js.Add(examples, row)
+                }
+                let body = JsonObject()
+                body["objective"] = "regress"
+                body["form"] = form
+                body["target"] = "value"
+                body["examples"] = examples
+                body["alphas"] = Js.Parse("[1]")
+                body["gammas"] = Js.Parse("[1]")
+                body["cv"] = Js.Parse("{\"folds\":2,\"repeats\":1}")
+                service.RegisterFamily(form, body)
+            }
+            let family = service.Family(form)!!
+            let identity = family.Identity
+            let direct = Path.Combine(home, "direct")
+            let saved = family.Save(direct)
+            let decoded = Js.Parse(CanonicalJson.Serialize(saved))!!.AsObject()
+            let directLoaded = FamilyFormats.Load(decoded, direct, service.Bundle.Head)
+            Assert.Equal(identity, directLoaded.Identity)
+            Assert.NotNull(Js.Str(directLoaded.Report["training_sha256"]))
+            let store = FamilyStore(Path.Combine(home, "registry", "families"))
+            let path = Path.Combine(store.Directory, store.Key(form) + ".json")
+            let oldManifest = File.ReadAllText(path)
+            Assert.Equal(identity, Service(home).Family(form)!!.Identity)
+            Assert.NotNull(Service(home).FamilyLineageHead(form))
+
+            if let linear = family as LinearChoiceFamily {
+                linear.W[0][0] += 1.0
+            } else if let residual = family as ResidualChoiceFamily {
+                residual.Scorer.NoneB2[0] += 1.0
+            } else {
+                let regression = (family as RegressionFamily)!!
+                if form == "ridge" {
+                    regression.Head.Coef!![0] += 1.0
+                } else {
+                    regression.Head.Dual!![0] += 1.0
+                }
+            }
+            if throughStore {
+                Assert.Throws[InvalidOperationException](() -> store.Commit(family))
+            } else {
+                Assert.Throws[InvalidOperationException](() -> family.Save(Path.Combine(home, "stale")))
+                Assert.Empty(Directory.GetFiles(home, "stale.*"))
+            }
+            Assert.Equal(oldManifest, File.ReadAllText(path))
+            Assert.Equal(identity, Service(home).Family(form)!!.Identity)
+            Assert.NotNull(Service(home).FamilyLineageHead(form))
+            family.Report.Remove("training_sha256")
+            family.Report.Remove("split_hashes")
+            if throughStore {
+                Assert.Throws[InvalidOperationException](() -> store.Commit(family))
+            } else {
+                Assert.Throws[InvalidOperationException](() -> family.Save(Path.Combine(home, "stale-profile")))
+            }
+            family.Report.Remove("embedding_profile")
+            let unverified = if throughStore {
+                store.Commit(family)
+            } else {
+                family.Save(Path.Combine(home, "unverified"))
+            }
+            Assert.True(Js.IsNull(unverified["training_sha256"]))
+            Assert.True(Js.IsNull(unverified["split_hashes"]))
+            let basePath = if throughStore {
+                Path.Combine(store.Directory, Js.Str(unverified["generation"])!!)
+            } else {
+                Path.Combine(home, "unverified")
+            }
+            let reloaded = FamilyFormats.Load(
+                Js.Parse(CanonicalJson.Serialize(unverified))!!.AsObject(),
+                basePath,
+                service.Bundle.Head
+            )
+            Assert.Equal(family.Identity, reloaded.Identity)
+            Assert.Null(Js.Str(reloaded.Report["training_sha256"]))
+            if throughStore {
+                Assert.Null(Service(home).FamilyLineageHead(form))
+            }
+        } finally {
+            Directory.Delete(home, true)
+        }
+    }
+
+    @Fact
+    public func TextTrainingDigestsDistinguishInputsWithIdenticalEmbeddingsAndApiReturnsIdentity() {
+        let body = ChoiceBody("linear")
+        let fixture = Fixture.Load("decisions.json")
+        let table = Js.Clone(fixture["table"])!!.AsObject()
+        let state = body["examples"]!![0]!!["state"]
+        table["training-one"] = Js.Clone(state)
+        table["training-two"] = Js.Clone(state)
+        table["instructions"] = Js.Clone(body["instructions_vec"])
+        for i in 0 ... labels.Length {
+            table[labels[i]] = Js.FromVector(Option(i))
+        }
+        let head = CosineAbstentionHead.FromTensors(SafeTensors.Read(Fixture.Path("tiny_head.safetensors")))
+        let service = DecisionService(
+            HeadBundle(nil, head, 1.0, head.Temperature, head.NoneIntercept, false),
+            TableEmbedder(table, 8)
+        )
+        body["examples"]!![0]!!["state"] = JsonValue.Create("training-one")
+        let first = service.RegisterFamily("text", body)
+        body["examples"]!![0]!!["state"] = JsonValue.Create("training-two")
+        let second = service.RegisterFamily("text", body)
+        Assert.NotEqual(Js.Str(first["training_sha256"]), Js.Str(second["training_sha256"]))
+        Assert.NotEqual(Js.Str(first["identity"]), Js.Str(second["identity"]))
+        let question = Js.Parse(
+            "{\"type\":\"choice\",\"family\":\"text\",\"instructions\":\"instructions\",\"criteria\":{\"red\":\"red\",\"green\":\"green\",\"blue\":\"blue\"}}"
+        )!!
+        let stateObject = JsonObject()
+        stateObject["vector"] = Js.FromVector(Option(0))
+        let request = JsonObject()
+        request["model"] = service.Profile.Id
+        request["state"] = stateObject
+        let questions = JsonObject()
+        questions["q"] = question
+        request["questions"] = questions
+        let answer = DecisionsApi.Decide(service, request)["answers"]!!["q"]!!
+        Assert.Equal(Js.Str(second["identity"]), Js.Str(answer["hyperplane"]!!["family_identity"]))
+        Assert.Equal(Js.Str(second["identity"]), Js.Str(answer["venn"]!!["family_identity"]))
+    }
+
+    @Fact
+    public async func FamilyIdentityTracksTrainingAndPersistsLineageAndCalibrationBinding() {
+        let home = Home()
+        try {
+            let service = Service(home)
+            let body = ChoiceBody("linear")
+            let first = service.RegisterFamily("identity", body)
+            let identity = Js.Str(first["identity"])!!
+            let training = Js.Str(first["training_sha256"])!!
+            Assert.Equal(64, identity.Length)
+            Assert.Equal(64, training.Length)
+            let parent = service.FamilyHistory.Lineage(service.FamilyLineageHead("identity")!!)
+            Assert.Equal(2, parent.Count)
+            Assert.Equal(training, Js.Str(parent[0]["payload"]!!["training_sha256"]))
+            Assert.Equal(Js.Str(parent[0]["id"]), Js.Str(parent[1]["parent"]))
+            Assert.Equal(identity, Js.Str(parent[1]["payload"]!!["family_identity"]))
+            let repeated = service.RegisterFamily("identity", ChoiceBody("linear"))
+            Assert.Equal(identity, Js.Str(repeated["identity"]))
+            Assert.Equal(training, Js.Str(repeated["training_sha256"]))
+            let directory = Path.Combine(home, "registry", "families")
+            let path = Path.Combine(directory, Hashing.Sha256Hex("identity") + ".json")
+            let manifest = Js.Parse(File.ReadAllText(path))!!
+            Assert.Equal(identity, Js.Str(manifest["identity"]))
+            Assert.Equal(training, Js.Str(manifest["training_sha256"]))
+            Assert.NotNull(manifest["split_hashes"])
+            let reopened = Service(home)
+            Assert.Equal(identity, reopened.Family("identity")!!.Identity)
+            let crossProcessIdentity = await CrossProcessIdentity(path)
+            Assert.Equal(identity, crossProcessIdentity)
+            Assert.Equal(service.FamilyLineageHead("identity"), reopened.FamilyLineageHead("identity"))
+            Assert.Equal(identity, Js.Str(Decide(reopened, "identity", Option(0))["family_identity"]))
+            reopened.SetCalibration("identity", "Choice", 2.0)
+            Assert.Equal(2.0, Service(home).Calibration("identity")!!)
+            let intercept = reopened.Bundle.Head.NoneIntercept
+            reopened.Bundle.Head.NoneIntercept += 0.1
+            Assert.Equal(2.0, reopened.Calibration("identity")!!)
+            let changedHead = DecisionService(reopened.Bundle, reopened.Embedder, home)
+            Assert.Null(changedHead.Calibration("identity"))
+            reopened.Bundle.Head.NoneIntercept = intercept
+            Assert.Equal(2.0, reopened.Calibration("identity")!!)
+
+            let changed = ChoiceBody("linear")
+            let state = Js.Vector(changed["examples"]!![0]!!["state"])!!
+            for i in 0 ... state.Length {
+                state[i] *= 2.0f
+            }
+            changed["examples"]!![0]!!["state"] = Js.FromVector(state)
+            let next = reopened.RegisterFamily("identity", changed)
+            Assert.NotEqual(identity, Js.Str(next["identity"]))
+            Assert.NotEqual(training, Js.Str(next["training_sha256"]))
+            Assert.Null(reopened.Calibration("identity"))
+            Assert.Null(Service(home).Calibration("identity"))
+        } finally {
+            Directory.Delete(home, true)
+        }
+    }
+
+    @Fact
+    public func RegistrySnapshotsIsolateMutableHeadsAndFamilyWeights() {
+        let home = Home()
+        try {
+            let service = Service(home)
+            service.SetCalibration("generic", "Choice", 2.0)
+            let genericBefore = Decide(service, "generic", Option(0))
+            service.Bundle.Head.NoneIntercept += 2.0
+            service.Bundle.Head.W1[0] += 1.0f
+            Assert.Equal(2.0, service.Calibration("generic")!!)
+            Assert.Equal(CanonicalJson.Serialize(genericBefore), CanonicalJson.Serialize(Decide(service, "generic", Option(0))))
+            let changedHead = DecisionService(service.Bundle, service.Embedder, home)
+            Assert.Null(changedHead.Calibration("generic"))
+            Assert.NotEqual(
+                Js.Str(genericBefore["scorer_identity"]),
+                Js.Str(Decide(changedHead, "generic", Option(0))["scorer_identity"])
+            )
+            let genericQuestion = JsonObject()
+            genericQuestion["type"] = "Choice"
+            genericQuestion["options"] = Options()
+            genericQuestion["instructions_vec"] = Js.FromVector(Option(0))
+            let genericHandle = service.RegisterQuestion(genericQuestion)
+            let exposedQuestion = service.Question(genericHandle)!!
+            Assert.False(exposedQuestion.Scorer is PreparedQuestion)
+            exposedQuestion.Labels[0] = "changed"
+            exposedQuestion.Definition["family"] = "changed"
+            Assert.NotEqual("changed", service.Question(genericHandle)!!.Labels[0])
+            Assert.Null(Js.Str(service.Question(genericHandle)!!.Definition["family"]))
+
+            let first = service.RegisterFamily("identity", ChoiceBody("linear"))
+            let identity = Js.Str(first["identity"])!!
+            service.SetCalibration("identity", "Choice", 2.0)
+            let before = Decide(service, "identity", Option(0))
+            let detached = (service.Family("identity") as LinearChoiceFamily)!!
+            detached.W[0][0] += 10.0
+            Assert.NotEqual(identity, detached.Identity)
+            Assert.Equal(identity, service.Family("identity")!!.Identity)
+            Assert.Equal(2.0, service.Calibration("identity")!!)
+            Assert.Equal(CanonicalJson.Serialize(before), CanonicalJson.Serialize(Decide(service, "identity", Option(0))))
+            service.CommitFamily(detached)
+            let after = Decide(service, "identity", Option(0))
+            Assert.NotEqual(identity, Js.Str(after["family_identity"]))
+            Assert.Equal("caller", Js.Str(after["family_provenance"]))
+            Assert.Null(service.Calibration("identity"))
+            Assert.Null(service.FamilyLineageHead("identity"))
+            detached.W[0][0] += 10.0
+            Assert.Equal(CanonicalJson.Serialize(after), CanonicalJson.Serialize(Decide(service, "identity", Option(0))))
+            Assert.Equal(Js.Str(after["family_identity"]), Service(home).Family("identity")!!.Identity)
+        } finally {
+            Directory.Delete(home, true)
+        }
+    }
+
+    @Fact
+    public func ResidualRegistrySnapshotDoesNotExposeItsScorer() {
+        let service = Service()
+        service.RegisterFamily("residual", ChoiceBody("residual"))
+        service.SetCalibration("residual", "Choice", 2.0)
+        let before = Decide(service, "residual", Option(0))
+        let detached = (service.Family("residual") as ResidualChoiceFamily)!!
+        detached.Scorer.NoneB2[0] += 1.0
+        detached.Universal.NoneIntercept += 1.0
+        Assert.Equal(2.0, service.Calibration("residual")!!)
+        Assert.Equal(CanonicalJson.Serialize(before), CanonicalJson.Serialize(Decide(service, "residual", Option(0))))
+        let question = JsonObject()
+        question["type"] = "Choice"
+        question["family"] = "residual"
+        question["options"] = Options()
+        question["instructions_vec"] = Js.FromVector(Option(0))
+        let handle = service.RegisterQuestion(question)
+        Assert.False(service.Question(handle)!!.Scorer is ResidualQuestion)
+        service.CommitFamily(detached)
+        let after = Decide(service, "residual", Option(0))
+        Assert.NotEqual(Js.Str(before["family_identity"]), Js.Str(after["family_identity"]))
+        Assert.Equal("caller", Js.Str(after["family_provenance"]))
+        Assert.Null(service.Calibration("residual"))
+        Assert.Null(service.FamilyLineageHead("residual"))
+    }
+
+    @Fact
+    public func LegacyFamilyRemainsUsableWithoutInventingTrainingProvenance() {
+        let home = Home()
+        try {
+            let service = Service(home)
+            service.RegisterFamily("legacy", ChoiceBody("linear"))
+            let path = Path.Combine(home, "registry", "families", Hashing.Sha256Hex("legacy") + ".json")
+            let manifest = Js.Parse(File.ReadAllText(path))!!.AsObject()
+            manifest.Remove("identity")
+            manifest.Remove("training_sha256")
+            manifest.Remove("split_hashes")
+            manifest["report"]!!.AsObject().Remove("training_sha256")
+            manifest["report"]!!.AsObject().Remove("split_hashes")
+            File.WriteAllText(path, Js.Write(manifest))
+            let reopened = Service(home)
+            Assert.NotNull(reopened.Family("legacy"))
+            Assert.Null(reopened.FamilyLineageHead("legacy"))
+            let answer = Decide(reopened, "legacy", Option(0))
+            Assert.Equal("legacy", Js.Str(answer["family_provenance"]))
+            Assert.NotNull(Js.Str(answer["family_identity"]))
+            Assert.False(File.Exists(path + ".invalid"))
+        } finally {
+            Directory.Delete(home, true)
+        }
+    }
+
+    @Fact
+    public func LegacyCalibrationIsNotAppliedToARegisteredFamily() {
+        let home = Home()
+        try {
+            let registry = Path.Combine(home, "registry")
+            Directory.CreateDirectory(registry)
+            File.WriteAllText(Path.Combine(registry, "calibrations.json"), "{\"identity/Choice\":2.0}")
+            let service = Service(home)
+            Assert.Equal(2.0, service.Calibration("identity")!!)
+            service.RegisterFamily("identity", ChoiceBody("linear"))
+            Assert.Null(service.Calibration("identity"))
+            Assert.Null(Service(home).Calibration("identity"))
+        } finally {
+            Directory.Delete(home, true)
+        }
+    }
+
+    @Fact
+    public func TamperedIdentityOrProvenanceCannotBeReloadedAsVerified() {
+        for field in[]string{"identity", "training_sha256", "options"} {
+            let home = Home()
+            try {
+                Service(home).RegisterFamily("tamper", ChoiceBody("linear"))
+                let path = Path.Combine(home, "registry", "families", Hashing.Sha256Hex("tamper") + ".json")
+                let manifest = Js.Parse(File.ReadAllText(path))!!.AsObject()
+                if field == "options" {
+                    manifest["options"]!![0]!![0] = 0.125
+                } else {
+                    manifest[field] = String('0', 64)
+                }
+                File.WriteAllText(path, Js.Write(manifest))
+                let service = Service(home)
+                Assert.Null(service.Family("tamper"))
+                Assert.Null(service.FamilyLineageHead("tamper"))
+                Assert.Single(Directory.GetFiles(Path.GetDirectoryName(path)!!, "*.invalid"))
+            } finally {
+                Directory.Delete(home, true)
+            }
+        }
+    }
+
+    @Fact
+    public func FailedOrCancelledPublicationDoesNotAppendFamilyLineage() {
+        let home = Home()
+        try {
+            let service = Service(home)
+            service.RegisterFamily("identity", ChoiceBody("linear"))
+            let old = service.Family("identity")!!
+            let id = old.Identity
+            let head = service.FamilyLineageHead("identity")
+            let count = service.FamilyHistory.Count
+            using let cancelled = CancellationTokenSource()
+            cancelled.Cancel()
+            Assert.ThrowsAny[OperationCanceledException](() -> service.CommitFamily(old, cancelled.Token))
+            Assert.Equal(count, service.FamilyHistory.Count)
+            let path = Path.Combine(home, "registry", "families", Hashing.Sha256Hex("identity") + ".json")
+            File.Move(path, path + ".saved")
+            Directory.CreateDirectory(path)
+            Assert.ThrowsAny[IOException](() -> service.CommitFamily(old))
+            Assert.Equal(id, service.Family("identity")!!.Identity)
+            Assert.Equal(head, service.FamilyLineageHead("identity"))
+            Assert.Equal(count, service.FamilyHistory.Count)
+        } finally {
+            Directory.Delete(home, true)
+        }
+    }
+
+    @Fact
+    public func DetachedRidgeScoringUsesTruthfulSnapshot() { CheckDetachedRegression("ridge") }
+
+    @Fact
+    public func DetachedKernelScoringUsesTruthfulSnapshot() { CheckDetachedRegression("kernel_ridge") }
+
+    @Fact
+    public func CustomRegressionScoringRemainsCallerOwned() {
+        let service = Service()
+        let family = ProbeRegressionFamily(service.TextTag)
+        let answer = service.RegressionAnswers(family, [][]float32{Option(0)})[0]
+        Assert.Equal(1, family.Calls)
+        Assert.Equal("custom", Js.Str(answer["family_provenance"]))
+        Assert.Null(Js.Str(answer["family_identity"]))
+    }
+
+    private func CheckDetachedRegression(form string) {
+        let home = Home()
+        try {
+            let service = Service(home)
+            let examples = JsonArray()
+            let random = Random(23)
+            for i in 0 ... 30 {
+                let row = JsonObject()
+                row["state"] = Js.FromVector(Noisy(i % 3, random))
+                row["value"] = i
+                Js.Add(examples, row)
+            }
+            let body = JsonObject()
+            body["objective"] = "regress"
+            body["form"] = form
+            body["target"] = "value"
+            body["examples"] = examples
+            body["alphas"] = Js.Parse("[1]")
+            body["gammas"] = Js.Parse("[1]")
+            body["cv"] = Js.Parse("{\"folds\":2,\"repeats\":1}")
+            let report = service.RegisterFamily(form, body)
+            let id = Js.Str(report["identity"])!!
+            let family = (service.Family(form) as RegressionFamily)!!
+            let inputs = [][]float32{Option(0), Option(1)}
+            using let cancellation = CancellationTokenSource()
+            cancellation.Cancel()
+            Assert.ThrowsAny[OperationCanceledException](() -> service.RegressionAnswers(family, inputs, nil, cancellation.Token))
+            let unchanged = service.RegressionAnswers(family, inputs)
+            for answer in unchanged {
+                Assert.Equal("fitted", Js.Str(answer["family_provenance"]))
+                Assert.Equal(id, Js.Str(answer["family_identity"]))
+                Assert.Equal(id, Js.Str(answer["scorer_identity"]))
+            }
+            Assert.Equal(Js.Num(Decide(service, form, Option(0), "Score")["score"]), Js.Num(unchanged[0]["score"]))
+
+            let path = Path.Combine(home, "legacy")
+            let manifest = family.Save(path)
+            manifest.Remove("identity")
+            manifest.Remove("training_sha256")
+            manifest.Remove("split_hashes")
+            manifest["report"]!!.AsObject().Remove("training_sha256")
+            manifest["report"]!!.AsObject().Remove("split_hashes")
+            let legacy = RegressionFamily.Load(manifest, path)
+            let legacyAnswer = service.RegressionAnswers(legacy, inputs)[0]
+            Assert.Equal("legacy", Js.Str(legacyAnswer["family_provenance"]))
+            Assert.Equal(legacy.Identity, Js.Str(legacyAnswer["family_identity"]))
+
+            if form == "ridge" { family.Head.Coef!![0] += 1.0 }
+            else { family.Head.Dual!![0] += 1.0 }
+            let callerIdentity = family.Identity
+            let digest = Js.Str(family.Report["training_sha256"])
+            let direct = family.Answers(inputs, nil)
+            let changed = service.RegressionAnswers(family, inputs)
+            for i in 0 ... inputs.Length {
+                Assert.Equal("caller", Js.Str(changed[i]["family_provenance"]))
+                Assert.NotEqual(callerIdentity, Js.Str(changed[i]["family_identity"]))
+                Assert.Equal(Js.Str(changed[i]["family_identity"]), Js.Str(changed[i]["scorer_identity"]))
+                Assert.Equal(Js.Num(direct[i]["score"]), Js.Num(changed[i]["score"]))
+            }
+            Assert.Equal(callerIdentity, family.Identity)
+            Assert.Equal(digest, Js.Str(family.Report["training_sha256"]))
+            let caller = RegressionFamily("manual", family.Tag, family.Head, family.Report)
+            caller.Report["training_sha256"] = Js.Clone(family.Report["training_sha256"])
+            caller.Report["split_hashes"] = Js.Clone(family.Report["split_hashes"])
+            let callerAnswer = service.RegressionAnswers(caller, inputs)[0]
+            Assert.Equal("caller", Js.Str(callerAnswer["family_provenance"]))
+            Assert.NotEqual(caller.Identity, Js.Str(callerAnswer["family_identity"]))
+            let registry = Decide(service, form, Option(0), "Score")
+            Assert.Equal(id, Js.Str(registry["family_identity"]))
+            Assert.Equal("fitted", Js.Str(registry["family_provenance"]))
+            service.CommitFamily(family)
+            let committed = Decide(service, form, Option(0), "Score")
+            Assert.Equal(Js.Str(changed[0]["family_identity"]), Js.Str(committed["family_identity"]))
+            Assert.Equal(Js.Num(changed[0]["score"]), Js.Num(committed["score"]))
+            Assert.Equal("caller", Js.Str(committed["family_provenance"]))
+        } finally {
+            Directory.Delete(home, true)
+        }
+    }
+
+    @Fact
+    public async func RegressionIdentitiesSurviveCrossProcessAndTrackTargets() {
+        let home = Home()
+        try {
+            let service = Service(home)
+            for form in[]string{"ridge", "kernel_ridge"} {
+                let examples = JsonArray()
+                let random = Random(23)
+                for i in 0 ... 30 {
+                    let row = JsonObject()
+                    row["state"] = Js.FromVector(Noisy(i % 3, random))
+                    row["value"] = i
+                    Js.Add(examples, row)
+                }
+                let body = JsonObject()
+                body["objective"] = "regress"
+                body["form"] = form
+                body["target"] = "value"
+                body["examples"] = examples
+                body["alphas"] = Js.Parse("[1]")
+                body["gammas"] = Js.Parse("[1]")
+                body["cv"] = Js.Parse("{\"folds\":2,\"repeats\":1}")
+                let first = service.RegisterFamily(form, body)
+                let id = Js.Str(first["identity"])!!
+                let path = Path.Combine(home, "registry", "families", Hashing.Sha256Hex(form) + ".json")
+                let crossProcessIdentity = await CrossProcessIdentity(path)
+                Assert.Equal(id, crossProcessIdentity)
+                Assert.Equal(id, Service(home).Family(form)!!.Identity)
+                let question = JsonObject()
+                question["type"] = "score"
+                question["family"] = form
+                let questions = JsonObject()
+                questions["one"] = Js.Clone(question)
+                questions["two"] = Js.Clone(question)
+                let state = JsonObject()
+                state["vector"] = Js.FromVector(Option(0))
+                let request = JsonObject()
+                request["model"] = service.Profile.Id
+                request["state"] = state
+                request["questions"] = questions
+                let answers = DecisionsApi.Decide(service, request)["answers"]!!
+                for key in[]string{"one", "two"} {
+                    Assert.Equal(id, Js.Str(answers[key]!!["hyperplane"]!!["family_identity"]))
+                    Assert.Equal(id, Js.Str(answers[key]!!["venn"]!!["family_identity"]))
+                }
+                let handle = service.RegisterIndex(
+                    Js.FromMatrix([]([]float32){Option(0), Option(1)}),
+                    Js.Parse("[\"a\",\"b\"]")
+                )
+                let streamQuestion = JsonObject()
+                streamQuestion["family"] = form
+                streamQuestion["type"] = "IndexApply"
+                streamQuestion["batch_size"] = 1
+                for line in service.StreamIndex(handle, streamQuestion) {
+                    Assert.Equal(id, Js.Str(Js.Parse(line)!!["rows"]!![0]!!["family_identity"]))
+                }
+                Assert.Equal(id, Js.Str(service.RegisterFamily(form, body)["identity"]))
+                body["examples"]!![0]!!["value"] = 0.25
+                Assert.NotEqual(id, Js.Str(service.RegisterFamily(form, body)["identity"]))
+                let beforeMutation = Decide(service, form, Option(0), "Score")
+                let detached = (service.Family(form) as RegressionFamily)!!
+                if form == "ridge" {
+                    detached.Head.Coef!![0] += 1.0
+                } else {
+                    detached.Head.Dual!![0] += 1.0
+                }
+                Assert.Equal(CanonicalJson.Serialize(beforeMutation), CanonicalJson.Serialize(Decide(service, form, Option(0), "Score")))
+                service.CommitFamily(detached)
+                let afterMutation = Decide(service, form, Option(0), "Score")
+                Assert.NotEqual(Js.Str(beforeMutation["family_identity"]), Js.Str(afterMutation["family_identity"]))
+                Assert.Equal("caller", Js.Str(afterMutation["family_provenance"]))
+                Assert.Null(service.FamilyLineageHead(form))
+            }
+        } finally {
+            Directory.Delete(home, true)
+        }
+    }
+
+    @Fact
+    public func GenericFallbackReportsBothFamilyAndActualHeadIdentities() {
+        let home = Home()
+        try {
+            let service = Service(home)
+            service.RegisterFamily("fallback", ChoiceBody("residual"))
+            let original = (service.Family("fallback") as ResidualChoiceFamily)!!
+            let family = ResidualChoiceFamily(
+                "fallback",
+                original.Tag,
+                original.Scorer,
+                original.Universal,
+                original.Question,
+                original.Labels,
+                original.OptionVectors,
+                original.Temperature,
+                original.Calibrated,
+                true,
+                original.Report
+            )
+            service.CommitFamily(family)
+            let options = Options()
+            options.RemoveAt(2)
+            let question = JsonObject()
+            question["type"] = "Choice"
+            question["family"] = "fallback"
+            question["options"] = options
+            question["instructions_vec"] = Js.FromVector(family.Question)
+            let questions = JsonObject()
+            questions["first"] = Js.Clone(question)
+            questions["second"] = Js.Clone(question)
+            let request = JsonObject()
+            request["questions"] = questions
+            request["state"] = Js.FromVector(Option(0))
+            let directAnswers = service.Decide(request)["answers"]!!
+            Assert.Equal("caller", Js.Str(directAnswers["first"]!!["family_provenance"]))
+            Assert.Null(service.FamilyLineageHead("fallback"))
+            let answers = Service(home).Decide(request)["answers"]!!
+            for name in[]string{"first", "second"} {
+                let answer = answers[name]!!
+                Assert.Equal(family.Identity, Js.Str(answer["family_identity"]))
+                Assert.Equal("legacy", Js.Str(answer["family_provenance"]))
+                Assert.Equal("generic", Js.Str(answer["scorer_type"]))
+                Assert.NotNull(Js.Str(answer["scorer_identity"]))
+                Assert.NotEqual(family.Identity, Js.Str(answer["scorer_identity"]))
+            }
+            let head = service.Bundle.Head
+            let hotter = DecisionService(
+                HeadBundle(nil, head, service.GenericTemperature * 4.0, head.Temperature, head.NoneIntercept, false),
+                service.Embedder
+            )
+            hotter.CommitFamily(family)
+            question["type"] = "Noul"
+            questions["first"] = Js.Clone(question)
+            questions["second"] = Js.Clone(question)
+            let coldNoul = service.Decide(request)["answers"]!!["first"]!!
+            let hotNoul = hotter.Decide(request)["answers"]!!["first"]!!
+            Assert.Equal(family.Identity, Js.Str(coldNoul["family_identity"]))
+            Assert.Equal(Js.Str(coldNoul["family_identity"]), Js.Str(hotNoul["family_identity"]))
+            Assert.Equal("generic", Js.Str(coldNoul["scorer_type"]))
+            Assert.NotEqual(Js.Str(coldNoul["scorer_identity"]), Js.Str(hotNoul["scorer_identity"]))
+        } finally {
+            Directory.Delete(home, true)
+        }
+    }
+
     @Fact
     public func RegressionRequestGridsValidateAndForwardKernelGamma() {
         let service = Service()
@@ -271,17 +1278,55 @@ public class FamilyServiceTests {
         return home
     }
 
-    private func ChoiceRoundTrip(form string) {
+    private async func CrossProcessIdentity(manifest string) string {
+        using let process = StartChild("--family-identity", manifest)
+        let (output, errors) = await ReadChild(process, TimeSpan.FromSeconds(30))
+        Assert.True(process.ExitCode == 0, errors)
+        return output.Trim()
+    }
+
+    private func StartChild(mode string, argument string) Process {
+        let start = ProcessStartInfo("dotnet")
+        start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "Hyperplane.ServerConcurrency.dll"))
+        start.ArgumentList.Add(mode)
+        start.ArgumentList.Add(argument)
+        start.UseShellExecute = false
+        start.RedirectStandardOutput = true
+        start.RedirectStandardError = true
+        return Process.Start(start)!!
+    }
+
+    private async func ReadChild(process Process, timeout TimeSpan) (string, string) {
+        let output = process.StandardOutput.ReadToEndAsync()
+        let errors = process.StandardError.ReadToEndAsync()
+        try {
+            await Task.WhenAll([]Task{process.WaitForExitAsync(), output, errors}).WaitAsync(timeout)
+            return (await output, await errors)
+        } finally {
+            if !process.HasExited {
+                try {
+                    process.Kill(true)
+                } catch (e InvalidOperationException) { }
+                await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(3))
+            }
+        }
+    }
+
+    private async func ChoiceRoundTrip(form string) {
         let home = Home()
         defer Directory.Delete(home, true)
         let service = Service(home)
         let report = service.RegisterFamily("colors", ChoiceBody(form))
-        Assert.False(report.ContainsKey("split_hashes"))
+        Assert.NotNull(report["split_hashes"])
         Assert.NotNull(service.Family("colors"))
         let first = Decide(service, "colors", Option(2))
         Assert.Equal("blue", Js.Str(first["answer"]))
         let reloaded = Service(home)
         Assert.NotNull(reloaded.Family("colors"))
+        Assert.Equal(service.Family("colors")!!.Identity, reloaded.Family("colors")!!.Identity)
+        let manifest = Path.Combine(home, "registry", "families", Hashing.Sha256Hex("colors") + ".json")
+        let crossProcessIdentity = await CrossProcessIdentity(manifest)
+        Assert.Equal(reloaded.Family("colors")!!.Identity, crossProcessIdentity)
         let second = Decide(reloaded, "colors", Option(2))
         Assert.Equal("blue", Js.Str(second["answer"]))
         Assert.Equal(Js.Num(first["confidence"])!!, Js.Num(second["confidence"])!!, 9)
@@ -291,8 +1336,8 @@ public class FamilyServiceTests {
     }
 
     @Fact
-    public func LinearFamilyRegistersDecidesAndPersists() {
-        ChoiceRoundTrip("linear")
+    public async func LinearFamilyRegistersDecidesAndPersists() {
+        await ChoiceRoundTrip("linear")
     }
 
     private func AssertSameChoice(expected JsonNode, actual JsonNode) {
@@ -310,6 +1355,7 @@ public class FamilyServiceTests {
             let state = []float32{1.0f, 1.0f, 0.0f, 0.5f, 0.5f, 0.0f, 0.0f, 0.0f}
             let scaled = []float32{3.0f, 3.0f, 0.0f, 1.5f, 1.5f, 0.0f, 0.0f, 0.0f}
             let first = Decide(original, "colors", state)
+            let identity = Js.Str(first["family_identity"])
             let service = Service(home)
             if single {
                 AssertSameChoice(first, Decide(original, "colors", scaled))
@@ -341,6 +1387,7 @@ public class FamilyServiceTests {
             Assert.Equal(2, lines.Count)
             for line in lines {
                 AssertSameChoice(first, Js.Parse(line)!!["rows"]!![0]!!)
+                Assert.Equal(identity, Js.Str(Js.Parse(line)!!["rows"]!![0]!!["family_identity"]))
             }
 
             using let source = CancellationTokenSource()
@@ -365,8 +1412,8 @@ public class FamilyServiceTests {
     }
 
     @Fact
-    public func ResidualFamilyRegistersDecidesAndPersists() {
-        ChoiceRoundTrip("residual")
+    public async func ResidualFamilyRegistersDecidesAndPersists() {
+        await ChoiceRoundTrip("residual")
     }
 
     @Fact

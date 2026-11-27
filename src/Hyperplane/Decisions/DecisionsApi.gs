@@ -1,10 +1,10 @@
 package Hyperplane
 
 import System
-import System.Threading
 import System.Collections.Generic
 import System.Linq
 import System.Text.Json.Nodes
+import System.Threading
 
 // How a translated Decisions API question maps back to client labels; nil for extension types.
 public data class DecisionMapping(Kind string, Labels []string, NativeLabels []string, RegisteredFamily bool, Nulls []string, Criteria JsonObject?)
@@ -290,6 +290,12 @@ public shared class DecisionsApi {
                         result[key] = Js.Clone(raw[key])
                     }
                 }
+                let metadata = JsonObject()
+                for key in[]string{"family_identity", "family_provenance", "scorer_type", "scorer_identity"} {
+                    metadata[key] = Js.Clone(raw[key])
+                }
+                result["hyperplane"] = metadata
+                result["venn"] = Js.Clone(metadata)
                 answers[kv.Key] = result
                 continue
             }
@@ -353,6 +359,9 @@ public shared class DecisionsApi {
         metadata["none_probability"] = none
         metadata["abstained"] = Js.Str(raw["answer"]) == "none"
         metadata["probabilities_conditioned_on_not_none"] = m.Nulls.Length == 0
+        for key in[]string{"family_identity", "family_provenance", "scorer_type", "scorer_identity"} {
+            metadata[key] = Js.Clone(raw[key])
+        }
         let result = JsonObject()
         result["type"] = m.Kind
         switch m.Kind {

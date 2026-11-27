@@ -238,10 +238,32 @@ public class ResidualFamilyTests {
         let states = Fixture.Mat(f["states"])
         let names = []string{"a", "b", "c", "d", "e"}
         let scorer = FixtureScorer(f, "mlp")
-        scorer.RoundToFloat32()
+        scorer.Parameters[0][0] += 1e-10
         let report = JsonObject()
         report["scorer"] = scorer.Kind
-        let family = ResidualChoiceFamily("fixture", Tag(states[0].Length), scorer, head, question, names, optionVectors, 1.25, true, false, report)
+        let family = ResidualChoiceFamily(
+            "fixture",
+            Tag(states[0].Length),
+            scorer,
+            head,
+            question,
+            names,
+            optionVectors,
+            1.25,
+            true,
+            false,
+            report
+        )
+        let initialIdentity = family.Identity
+        let originalParameter = scorer.Parameters[0][0]
+        scorer.Parameters[0][0] += 1e-10
+        Assert.NotEqual(initialIdentity, family.Identity)
+        scorer.Parameters[0][0] = originalParameter
+        let originalTemperature = head.Temperature
+        head.Temperature += 0.000001
+        Assert.NotEqual(initialIdentity, family.Identity)
+        head.Temperature = originalTemperature
+        Assert.Equal(initialIdentity, family.Identity)
         let subset = family.Bind(question, []string{"e", "b"}, [][]float32{optionVectors[4], optionVectors[1]})
         Assert.Equal(3, subset.Logits(states[0]).Length)
         Assert.Throws[ContractError](() -> family.Bind(question, []string{"zzz"}, [][]float32{optionVectors[0]}))
@@ -256,6 +278,7 @@ public class ResidualFamilyTests {
         Assert.Equal("choice", Js.Str(manifest["objective"]))
         let reread = JsonNode.Parse(Js.Write(manifest))!!.AsObject()
         let loaded = ResidualChoiceFamily.Load(reread, basePath)
+        Assert.Equal(family.Identity, loaded.Identity)
         Assert.Equal(1.25, loaded.Temperature)
         Assert.True(loaded.Calibrated)
         Assert.Equal(names, loaded.Labels)

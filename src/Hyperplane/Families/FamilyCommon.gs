@@ -16,6 +16,10 @@ public interface IFamily {
     prop Form string { get }
     prop Tag VectorTag { get }
     prop Report JsonObject { get }
+    // Custom implementations have no implied, verifiable identity unless they provide one.
+    prop Identity string? {
+        get -> nil
+    }
     func Save(basePath string) JsonObject;
 }
 

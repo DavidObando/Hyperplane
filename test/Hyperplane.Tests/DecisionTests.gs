@@ -187,7 +187,10 @@ public class DecisionTests {
         Directory.CreateDirectory(path)
         Assert.ThrowsAny[IOException](() -> service.SetCalibration("replacement", "Choice", 3.5))
         Assert.Equal(2.5, service.Calibration("replacement")!!)
-        Assert.Equal(2.5, Js.Num(Js.Parse(File.ReadAllText(path + ".saved"))!!["replacement/Choice"])!!)
+        Assert.Equal(
+            2.5,
+            Js.Num(Js.Parse(File.ReadAllText(path + ".saved"))!!["replacement/Choice"]!!["temperature"])!!
+        )
         Assert.Empty(Directory.GetFiles(registry, "*.pending"))
     }
 
@@ -226,7 +229,18 @@ public class DecisionTests {
             let response = service.Decide(request)
             let expected = Substitute(item!!["response"], handle)
             // The reference permutes with numpy, so permutation p-values differ; its text tag pins 768 dimensions.
-            Fixture.JsonClose(expected, Js.Parse(Js.Write(response)), []string{"p_value", "vector_tag"})
+            Fixture.JsonClose(
+                expected,
+                Js.Parse(Js.Write(response)),
+                []string{
+                    "p_value",
+                    "vector_tag",
+                    "family_identity",
+                    "family_provenance",
+                    "scorer_type",
+                    "scorer_identity"
+                }
+            )
         }
     }
 
@@ -242,7 +256,18 @@ public class DecisionTests {
             expected.Remove("provider")
             response.Remove("id")
             response.Remove("provider")
-            Fixture.JsonClose(expected, Js.Parse(Js.Write(response)), []string{"vector_tag", "hyperplane"})
+            Fixture.JsonClose(
+                expected,
+                Js.Parse(Js.Write(response)),
+                []string{
+                    "vector_tag",
+                    "hyperplane",
+                    "family_identity",
+                    "family_provenance",
+                    "scorer_type",
+                    "scorer_identity"
+                }
+            )
             Fixture.JsonClose(response["hyperplane"], response["venn"], [0]string)
         }
     }

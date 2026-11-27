@@ -1,12 +1,62 @@
 using System.Net.Sockets;
+using System.Reflection;
 using System.Text;
+using System.Text.Json.Nodes;
 using Hyperplane;
 using Hyperplane.Server;
+
+if (args is ["--identity-benchmark", var headDirectory])
+{
+    IdentityPerformanceProbe.Run(headDirectory);
+    return;
+}
+
+if (args is ["--family-identity", var manifestPath])
+{
+    var manifest = JsonNode.Parse(File.ReadAllText(manifestPath))!.AsObject();
+    var generation = manifest["generation"]!.GetValue<string>();
+    var tag = VectorTag.Parse(manifest["tag"]);
+    var head = HeadBundle.Heuristic(tag.Dimensions).Head;
+    var family = FamilyFormats.Load(manifest, Path.Combine(Path.GetDirectoryName(manifestPath)!, generation), head);
+    Console.WriteLine(family.Identity ?? "<unavailable>");
+    return;
+}
 
 if (args is ["--cancellation-probe", var probe])
 {
     Environment.ExitCode = CancellationProbe.Run(probe);
     return;
+}
+
+if (args is ["--listener-stop-probe"])
+{
+    ThreadPool.GetMaxThreads(out _, out var io);
+    if (!ThreadPool.SetMinThreads(1, 1) || !ThreadPool.SetMaxThreads(1, io))
+        throw new InvalidOperationException("Could not constrain worker pool");
+    var tests = Assembly.LoadFrom(Path.Combine(AppContext.BaseDirectory, "Hyperplane.Tests.dll"));
+    var type = tests.GetType("Hyperplane.Tests.ServerTests", throwOnError: true)!;
+    var method = type.GetMethod("StoppingTheListenerCancelsAnInFlightEmbedding")!;
+    Task.Run(() => method.Invoke(Activator.CreateInstance(type), null) as Task ?? Task.CompletedTask)
+        .GetAwaiter().GetResult();
+    Console.WriteLine("one-worker listener stop passed");
+    return;
+}
+
+if (args is ["--pipe-probe", var mode])
+{
+    if (mode == "flood")
+    {
+        Console.Error.Write(new string('e', 1024 * 1024));
+        Console.Out.Write("finished");
+        return;
+    }
+    if (mode == "hang")
+    {
+        Console.Out.WriteLine("started");
+        Thread.Sleep(Timeout.Infinite);
+        return;
+    }
+    throw new ArgumentException("Unknown pipe probe");
 }
 
 // Run in a child process: never change the test runner's global thread-pool settings.

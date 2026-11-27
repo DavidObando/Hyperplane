@@ -15,10 +15,29 @@ public data class IndexEntry(Handle string, Vectors [][]float32, Ids []string, O
 public data class RegisteredQuestion(Definition JsonObject, Scorer IChoiceScorer, Labels []string, Question []float32)
 
 // A question resolved to a scorer, with its labels, temperature and calibration flag.
-public data class ResolvedQuestion(Scorer IChoiceScorer, Labels []string, Question []float32, Temperature float64, Calibrated bool)
+public data class ResolvedQuestion(
+    Scorer IChoiceScorer,
+    Labels[]string,
+    Question[]float32,
+    Temperature float64,
+    Calibrated bool,
+    FamilyIdentity string? = nil,
+    FamilyProvenance string = "generic",
+    ScorerIdentity string? = nil,
+    ScorerType string = "generic"
+)
 
 // A resolved state: one vector, or rows when the state was plural.
-public data class StateValue(Rows [][]float32, Plural bool)
+public data class StateValue(Rows[][]float32, Plural bool)
+
+internal data class CalibrationRecord(Temperature float64, Binding string?)
+
+// Do not expose a registry-owned scorer's mutable head or residual parameters through Question().
+internal class RegistryScorerView : IChoiceScorer {
+    private let scorer IChoiceScorer
+    public init(scorer IChoiceScorer) { this.scorer = scorer }
+    public func Logits(state []float32) []float64 -> scorer.Logits(state)
+}
 
 // Answers typed questions over vectors (Venn `DecisionService`): Choice, Score, Noul and IndexApply through the
 // generic head or a registered family, NearestReference / SetMembership / PopulationShift over geometry, and
@@ -29,6 +48,8 @@ public class DecisionService {
     public let Bundle HeadBundle
     public let Embedder IEmbedder?
     public let Outcomes OutcomeService
+    // Reconstructed from verified persisted manifests on startup; event IDs are independent of family IDs.
+    public let FamilyHistory EventHistory = EventHistory()
     public let Home string?
     public var EmbedCount int64 = 0
     public var PrewarmCount int64 = 0
@@ -36,6 +57,9 @@ public class DecisionService {
     public const MaximumTextLength = 32768
 
     private let gate Object = Object()
+    private let inferenceHead CosineAbstentionHead
+    private let genericConfiguration string
+    private let genericBinding string
     private let readerGate Object = Object()
     private let familyWriter Object = Object()
     private let calibrationWriter Object = Object()
@@ -43,8 +67,11 @@ public class DecisionService {
     private let indexes Dictionary[string, IndexEntry] = Dictionary[string, IndexEntry]()
     private let questions Dictionary[string, RegisteredQuestion] = Dictionary[string, RegisteredQuestion]()
     private var prepared Dictionary[string, IChoiceScorer] = Dictionary[string, IChoiceScorer]()
-    private var calibrations Dictionary[string, float64] = Dictionary[string, float64]()
+    private var calibrations Dictionary[string, CalibrationRecord] = Dictionary[string, CalibrationRecord]()
     private let families Dictionary[string, IFamily] = Dictionary[string, IFamily]()
+    private let familyIdentities Dictionary[IFamily, string] = Dictionary[IFamily, string]()
+    private let familyEvents Dictionary[string, string] = Dictionary[string, string]()
+    private let familyBindings Dictionary[string, string] = Dictionary[string, string]()
     private let familyStore FamilyStore?
     private let calibrationPath string?
 
@@ -64,6 +91,9 @@ public class DecisionService {
             throw ArgumentException("The head expects ${bundle.Head.Dimensions}-dimensional vectors but the profile has ${p.Dimensions}")
         }
         Bundle = bundle
+        inferenceHead = bundle.Head.Clone()
+        genericConfiguration = CalculateGenericConfiguration(inferenceHead)
+        genericBinding = "generic:" + genericConfiguration
         Outcomes = outcomes ?? OutcomeService()
         Home = home
         if let h = home {
@@ -77,13 +107,24 @@ public class DecisionService {
                         throw InvalidDataException("Invalid calibrations object")
                     }
                     for kv in stored {
-                        guard let t = Js.Num(kv.Value) else {
+                        let obj = Js.Obj(kv.Value)
+                        let t = if let record = obj {
+                            Js.Num(record["temperature"])
+                        } else {
+                            Js.Num(kv.Value)
+                        }
+                        guard let temperature = t else {
                             throw InvalidDataException("Invalid calibration temperature")
                         }
-                        if !Double.IsFinite(t) || t <= 0 {
+                        if !Double.IsFinite(temperature) || temperature <= 0 {
                             throw InvalidDataException("Invalid calibration temperature")
                         }
-                        calibrations[kv.Key] = t
+                        let binding = if let record = obj {
+                            Js.Str(record["binding"]) ?? throw InvalidDataException("Invalid calibration binding")
+                        } else {
+                            nil
+                        }
+                        calibrations[kv.Key] = CalibrationRecord(temperature, binding)
                     }
                 } catch (e Exception) {
                     calibrations.Clear()
@@ -95,7 +136,7 @@ public class DecisionService {
             }
             let store = FamilyStore(Path.Combine(registry, "families"))
             familyStore = store
-            let loader = familyLoader ?? FamilyFormats.Loader(bundle.Head)
+            let loader = familyLoader ?? FamilyFormats.Loader(inferenceHead.Clone())
             let loaded = store.LoadAll((manifest, basePath) -> {
                 let family = loader(manifest, basePath)
                 if family.Tag.Profile != Profile.Id || family.Tag.Revision != Profile.Revision ||
@@ -104,10 +145,20 @@ public class DecisionService {
                         "Registered family profile, revision or dimensions differ; restore compatible configuration"
                     )
                 }
+                if FamilySnapshot.IsBuiltin(family) && !FamilyIdentity.MatchesEmbeddingProfile(family, Profile) {
+                    throw FamilyCompatibilityException("Registered family reader or prompt differs; restore compatible configuration")
+                }
                 return family
             })
             for family in loaded {
-                families[family.Name] = family
+                let snapshot = FamilySnapshot.CopyFamily(family)
+                let identity = if FamilySnapshot.IsBuiltin(snapshot) { snapshot.Identity } else { nil }
+                families[snapshot.Name] = snapshot
+                if FamilySnapshot.IsBuiltin(snapshot) {
+                    if let id = identity { familyIdentities[snapshot] = id }
+                }
+                familyBindings[snapshot.Name] = BindingForFamily(snapshot, identity)
+                RecordFamilyLineage(snapshot, identity)
             }
         } else {
             calibrationPath = nil
@@ -354,6 +405,10 @@ public class DecisionService {
     // Fits and stores a temperature for `family`/`kind` from 200..10000 labeled logit rows.
     public func RegisterCalibration(family string, logits JsonNode?, targets JsonNode?, kind string = "Choice", cancellationToken CancellationToken = default(CancellationToken)) float64 {
         using let operation = OperationScope.Enter(cancellationToken)
+        var binding = ""
+        lock gate {
+            binding = CurrentBinding(family)
+        }
         let rows = Js.Arr(logits)
         let labels = Js.Arr(targets)
         if rows == nil || labels == nil || rows!!.Count < 200 || rows!!.Count > 10000 || labels!!.Count != rows!!.Count {
@@ -376,7 +431,7 @@ public class DecisionService {
             y[i] = int32(label)
         }
         let temperature = TemperatureCalibration.Fit(values, y)
-        SetCalibration(family, kind, temperature)
+        ChangeCalibration(family, kind, temperature, binding)
         return temperature
     }
 
@@ -386,43 +441,88 @@ public class DecisionService {
         if !Double.IsFinite(temperature) || temperature <= 0 {
             throw ContractError("calibration_labels", "Calibration temperature must be positive and finite")
         }
-        ChangeCalibration(family + "/" + kind, temperature)
+        ChangeCalibration(family, kind, temperature)
     }
 
     public func DeleteCalibration(family string, kind string = "Choice", cancellationToken CancellationToken = default(CancellationToken)) {
         using let operation = OperationScope.Enter(cancellationToken)
-        ChangeCalibration(family + "/" + kind, nil)
+        ChangeCalibration(family, kind, nil)
     }
 
     public func Calibration(family string, kind string = "Choice") float64? {
         lock gate {
             if calibrations.TryGetValue(family + "/" + kind, out let t) {
-                return t
+                let expected = CurrentBinding(family)
+                if t.Binding == expected || (t.Binding == nil && !families.ContainsKey(family)) {
+                    return t.Temperature
+                }
             }
             return nil
         }
     }
 
-    private func ChangeCalibration(key string, value float64?) {
+    private func BindingForFamily(family IFamily, identity string?) string {
+        if FamilySnapshot.IsBuiltin(family) {
+            if let id = identity {
+                return "family:" + id + ":generic:" + genericConfiguration
+            }
+        }
+        return "runtime:" + Guid.NewGuid().ToString("N")
+    }
+
+    // Callers hold gate; bindings describe the private model snapshots, not caller-owned arrays.
+    private func CurrentBinding(family string) string {
+        if familyBindings.TryGetValue(family, out let binding) {
+            return binding
+        }
+        return genericBinding
+    }
+
+    private func CalculateGenericConfiguration(head CosineAbstentionHead) string {
+        let content = JsonObject()
+        content["format"] = "hyperplane-generic-configuration-v2"
+        content["head"] = FamilyIdentity.GenericHead(head)
+        content["choice_temperature"] = GenericTemperature
+        content["embedding_profile"] = FamilyIdentity.EmbeddingProfile(Profile)
+        return Hashing.Sha256Hex(CanonicalJson.Serialize(content))
+    }
+
+    private func ChangeCalibration(family string, kind string, value float64?, expectedBinding string? = nil) {
+        using let familyLock = OperationScope.Acquire(familyWriter)
         using let writer = OperationScope.Acquire(calibrationWriter)
-        var next = Dictionary[string, float64]()
+        let key = family + "/" + kind
+        var next = Dictionary[string, CalibrationRecord]()
+        var binding = ""
         lock gate {
-            next = Dictionary[string, float64](calibrations)
+            next = Dictionary[string, CalibrationRecord](calibrations)
+            binding = CurrentBinding(family)
+            if let expected = expectedBinding {
+                if expected != binding {
+                    throw ContractError("calibration_family_changed", "Family changed while fitting calibration")
+                }
+            }
         }
         if let t = value {
-            next[key] = t
+            next[key] = CalibrationRecord(t, binding)
         } else {
             next.Remove(key)
         }
         SaveCalibrations(next)
     }
 
-    private func SaveCalibrations(next Dictionary[string, float64]) {
+    private func SaveCalibrations(next Dictionary[string, CalibrationRecord]) {
         if let path = calibrationPath {
             let o = JsonObject()
             for kv in next {
                 OperationScope.Check()
-                o[kv.Key] = kv.Value
+                if let binding = kv.Value.Binding {
+                    let record = JsonObject()
+                    record["temperature"] = kv.Value.Temperature
+                    record["binding"] = binding
+                    o[kv.Key] = record
+                } else {
+                    o[kv.Key] = kv.Value.Temperature
+                }
             }
             let pending = path + "." + Guid.NewGuid().ToString("N") + ".pending"
             try {
@@ -443,24 +543,51 @@ public class DecisionService {
         }
     }
 
-    private func TemperatureFor(key string) float64 {
-        lock gate {
-            if calibrations.TryGetValue(key, out let t) {
-                return t
-            }
-            return GenericTemperature
-        }
-    }
+    private func TemperatureFor(family string, kind string) float64 -> Calibration(family, kind) ?? GenericTemperature
 
     // ---- Families ------------------------------------------------------------------------------------------
 
     public func Family(name string) IFamily? {
+        var family IFamily? = nil
         lock gate {
             if families.TryGetValue(name, out let f) {
-                return f
+                family = f
+            }
+        }
+        if let f = family { return FamilySnapshot.CopyFamily(f) }
+        return nil
+    }
+
+    public func FamilyLineageHead(name string) string? {
+        lock gate {
+            if familyEvents.TryGetValue(name, out let id) {
+                return id
             }
             return nil
         }
+    }
+
+    private func RecordFamilyLineage(family IFamily, identity string?) {
+        familyEvents.Remove(family.Name)
+        if FamilyProvenance(family) != "fitted" {
+            return
+        }
+        guard let id = identity, let training = Js.Str(family.Report["training_sha256"]) else {
+            return
+        }
+        if !FamilyIdentity.IsSha256(id) || !FamilyIdentity.HasProvenance(family.Report) {
+            return
+        }
+        let provenance = JsonObject()
+        provenance["source"] = "hyperplane.family"
+        provenance["revision"] = "1"
+        let trainingPayload = JsonObject()
+        trainingPayload["training_sha256"] = training
+        let parent = FamilyHistory.Append("families", "training_data", trainingPayload, provenance, true)
+        let payload = JsonObject()
+        payload["family_identity"] = id
+        payload["training_sha256"] = training
+        familyEvents[family.Name] = FamilyHistory.Append("families", "fitted_family", payload, provenance, true, parent)
     }
 
     public prop FamilyNames []string {
@@ -481,10 +608,17 @@ public class DecisionService {
             throw ContractError("embedder_revision", "The family's vectors are not from this service's profile")
         }
         using let writer = OperationScope.Acquire(familyWriter)
+        let snapshot = FamilySnapshot.CopyFamily(family)
+        OperationScope.Check()
+        if FamilySnapshot.IsBuiltin(snapshot) && !FamilyIdentity.MatchesEmbeddingProfile(snapshot, Profile) {
+            throw ContractError("embedder_revision", "The family's reader or prompt differs from this service")
+        }
+        let identity = if FamilySnapshot.IsBuiltin(snapshot) { snapshot.Identity } else { nil }
+        let binding = BindingForFamily(snapshot, identity)
         if let store = familyStore {
-            store.CommitWithPublication(family, publish -> PublishFamily(family.Name, family, publish), OperationScope.Token)
+            store.CommitWithPublication(snapshot, publish -> PublishFamily(snapshot.Name, snapshot, identity, binding, publish), OperationScope.Token)
         } else {
-            PublishFamily(family.Name, family, () -> OperationScope.Check())
+            PublishFamily(snapshot.Name, snapshot, identity, binding, () -> OperationScope.Check())
         }
     }
 
@@ -494,7 +628,7 @@ public class DecisionService {
         }
     }
 
-    private func PublishFamily(name string, family IFamily?, persist Action) {
+    private func PublishFamily(name string, family IFamily?, identity string?, binding string?, persist Action) {
         while true {
             OperationScope.Check()
             let (version, snapshot) = QuestionSnapshot()
@@ -507,7 +641,7 @@ public class DecisionService {
                     if family is IRegressionFamily {
                         throw ContractError("family_questions", "Prepared option questions cannot use a regression family; use a new family name")
                     }
-                    let r = Prepare(definition, Js.Str(Js.Get(definition, "type")) ?? "Choice", family, cache)
+                    let r = Prepare(definition, Js.Str(Js.Get(definition, "type")) ?? "Choice", family, cache, identity)
                     rebound[kv.Key] = RegisteredQuestion(definition, r.Scorer, r.Labels, r.Question)
                 }
             }
@@ -516,10 +650,20 @@ public class DecisionService {
                     continue
                 }
                 persist()
+                if families.TryGetValue(name, out let previous) {
+                    familyIdentities.Remove(previous)
+                }
                 if let entry = family {
                     families[name] = entry
+                    if FamilySnapshot.IsBuiltin(entry) {
+                        if let id = identity { familyIdentities[entry] = id }
+                    }
+                    familyBindings[name] = binding!!
+                    RecordFamilyLineage(entry, identity)
                 } else {
                     families.Remove(name)
+                    familyBindings.Remove(name)
+                    familyEvents.Remove(name)
                 }
                 prepared = cache
                 for kv in rebound {
@@ -534,13 +678,15 @@ public class DecisionService {
     public func DeleteFamily(name string, cancellationToken CancellationToken = default(CancellationToken)) {
         using let operation = OperationScope.Enter(cancellationToken)
         using let writer = OperationScope.Acquire(familyWriter)
-        if Family(name) == nil {
+        var exists = false
+        lock gate { exists = families.ContainsKey(name) }
+        if !exists {
             throw ContractError("family_name", "Family is not registered", 404)
         }
         if let store = familyStore {
-            store.DeleteWithPublication(name, publish -> PublishFamily(name, nil, publish))
+            store.DeleteWithPublication(name, publish -> PublishFamily(name, nil, nil, nil, publish))
         } else {
-            PublishFamily(name, nil, () -> OperationScope.Check())
+            PublishFamily(name, nil, nil, nil, () -> OperationScope.Check())
         }
     }
 
@@ -553,7 +699,28 @@ public class DecisionService {
         if !VectorMath.CheckRows(values, Dimensions) {
             throw ContractError("family_state", "Vectors do not match the family's profile")
         }
-        return family.AnswersWithCancellation(values, texts, OperationScope.Token)
+        var scorer = family
+        var cachedIdentity string? = nil
+        if family is RegressionFamily {
+            lock gate {
+                if familyIdentities.TryGetValue(family, out let registered) {
+                    cachedIdentity = registered
+                }
+            }
+            if cachedIdentity == nil {
+                scorer = (FamilySnapshot.CopyFamily(family) as IRegressionFamily)!!
+                if !FamilyIdentity.MatchesEmbeddingProfile(scorer, Profile) {
+                    throw ContractError("embedder_revision", "The family's reader or prompt differs from this service")
+                }
+            }
+        }
+        let rows = scorer.AnswersWithCancellation(values, texts, OperationScope.Token)
+        let identity = cachedIdentity ?? scorer.Identity
+        let provenance = FamilyProvenance(scorer)
+        for row in rows {
+            ApplyFamilyIdentity(row, identity, provenance)
+        }
+        return rows
     }
 
     // Trains and commits a family from a `PUT /families/{name}` body; returns the fitting report.
@@ -568,15 +735,10 @@ public class DecisionService {
         }
         var seed = 0L
         if body.ContainsKey("seed") {
-            guard let value = Js.Num(body["seed"]) else {
+            guard let value = Js.Int64(body["seed"]) else {
                 throw ContractError("family_seed", "seed must be a finite int64 integer")
             }
-            if !Double.IsFinite(value) || value != Math.Floor(value) ||
-                value < -9223372036854775808.0 ||
-                value >= 9223372036854775808.0 {
-                throw ContractError("family_seed", "seed must be a finite int64 integer")
-            }
-            seed = int64(value)
+            seed = value
         }
         let objective = Js.Str(Js.Get(body, "objective")) ?? "choice"
         if objective == "regress" {
@@ -606,6 +768,8 @@ public class DecisionService {
         }
         let labels = [options.Count]string
         let optionVectors = [options.Count][]float32
+        let optionTexts = [options.Count]string
+        var anyOptionText = false
         let lookup = Dictionary[string, int32]()
         for i in 0 ... options.Count {
             guard let option = Js.Obj(options[i]) else {
@@ -616,10 +780,13 @@ public class DecisionService {
             }
             labels[i] = IdText(option["label"])
             optionVectors[i] = Single(Vector(option["vector"]))
+            optionTexts[i] = InputText(option["vector"]) ?? ""
+            anyOptionText = anyOptionText || optionTexts[i].Length > 0
             lookup[labels[i]] = i
         }
         FamilyMath.CheckLabels(labels, "family_examples")
         let rows = [examples.Count][]float64
+        let originalTexts = [examples.Count]string
         let target = [examples.Count]int32
         var grouped = false
         for e in examples {
@@ -646,7 +813,9 @@ public class DecisionService {
                 throw ContractError("family_examples", "Example label '$label' is not an option label")
             }
             target[i] = lookup[label]
-            rows[i] = Unit64(Single(Vector(example["state"])))
+            let original = Single(Vector(example["state"]))
+            originalTexts[i] = InputText(example["state"]) ?? ""
+            rows[i] = ToDouble(original)
             if let g = groups {
                 guard let id = Js.Str(Js.Get(example, "group_id")) else {
                     throw ContractError("family_examples", "Provide a string group_id for every grouped example")
@@ -704,13 +873,40 @@ public class DecisionService {
                 throw ContractError("family_class_weight", "class_weight must be \"balanced\" or {label: positive weight}")
             }
         }
+        let effectiveWeights = weights ?? [target.Length]float64
+        if weights == nil {
+            Array.Fill(effectiveWeights, 1.0)
+        }
+        let trainingDigest = FamilyIdentity.ChoiceTraining(
+            rows,
+            target,
+            effectiveWeights,
+            groups,
+            originalTexts,
+            if anyOptionText {
+                optionTexts
+            } else {
+                nil
+            },
+            InputText(body["instructions_vec"])
+        )
+        for i in 0 ... rows.Length {
+            OperationScope.Check()
+            rows[i] = Unit64Of(rows[i])
+        }
         let family IChoiceFamily = if form == "linear" {
             LinearChoiceFamily.Fit(name, TextTag, rows, target, labels, optionVectors, seed, split, groups, folds, weights, weightReport)
         } else {
             FitResidual(name, rows, target, labels, optionVectors, question, seed, split, groups, folds, maxEpochs, weights, weightReport)
         }
+        family.Report["training_sha256"] = trainingDigest
+        family.Report["embedding_profile"] = FamilyIdentity.EmbeddingProfile(Profile)
+        if let linear = family as LinearChoiceFamily { linear.MarkFitted() }
+        if let residual = family as ResidualChoiceFamily { residual.MarkFitted() }
         CommitFamily(family)
-        return PublicReport(family.Report)
+        let report = PublicReport(family.Report)
+        report["identity"] = family.Identity
+        return report
     }
 
     private func RegisterRegression(name string, body JsonObject, seed int64) JsonObject {
@@ -782,6 +978,7 @@ public class DecisionService {
                     throw ContractError("family_examples", "Each example needs a state and a numeric '$field'")
                 }
                 y[i] = value
+                collected[i] = InputText(Js.Get(example, "state")) ?? ""
                 if textOnly {
                     let state = Js.Get(example, "state")
                     let text = Js.Str(state) ?? Js.Str(Js.Get(Js.Obj(state) ?? JsonObject(), "text"))
@@ -798,8 +995,8 @@ public class DecisionService {
                 for i in 0 ... embedded.Length {
                     values[i] = ToDouble(embedded[i])
                 }
-                texts = collected
             }
+            texts = collected
             source["kind"] = "examples"
             source["rows"] = y.Length
             source["target"] = field
@@ -859,9 +1056,6 @@ public class DecisionService {
                 throw ContractError("family_store", "Unknown index or outcome-store handle", 404)
             }
         }
-        for i in 0 ... values.Length {
-            values[i] = Unit64Of(values[i])
-        }
         let split = SplitOf(Js.Get(body, "split"), y.Length, false)
         let extra = if let t = texts {
             if inputs.Length > 0 {
@@ -872,15 +1066,25 @@ public class DecisionService {
         } else {
             nil
         }
+        let trainingDigest = FamilyIdentity.RegressionTraining(values, y, extra, texts)
+        for i in 0 ... values.Length {
+            OperationScope.Check()
+            values[i] = Unit64Of(values[i])
+        }
         let names = if inputs.Length > 0 {
             inputs
         } else {
             nil
         }
         let family = RegressionFamily.Fit(name, TextTag, values, y, form, seed, split, folds, repeats, alphas, extra, names, gammas, scales)
+        family.Report["training_sha256"] = trainingDigest
+        family.Report["embedding_profile"] = FamilyIdentity.EmbeddingProfile(Profile)
+        family.MarkFitted()
         family.Report["source"] = source
         CommitFamily(family)
-        return PublicReport(family.Report)
+        let report = PublicReport(family.Report)
+        report["identity"] = family.Identity
+        return report
     }
 
     // The residual Choice family over the generic head.
@@ -921,13 +1125,11 @@ public class DecisionService {
             }
             classWeights = byClass
         }
-        return ResidualChoiceFamily.Fit(name, TextTag, Bundle.Head, question, states, target, labels, optionVectors, seed, split, groups, folds, maxEpochs, balanced, classWeights)
+        return ResidualChoiceFamily.Fit(name, TextTag, inferenceHead, question, states, target, labels, optionVectors, seed, split, groups, folds, maxEpochs, balanced, classWeights)
     }
 
     private func PublicReport(report JsonObject) JsonObject {
-        let o = Js.Clone(report)!!.AsObject()
-        o.Remove("split_hashes")
-        return o
+        return Js.Clone(report)!!.AsObject()
     }
 
     private func Single(v StateValue) []float32 {
@@ -937,6 +1139,16 @@ public class DecisionService {
         return v.Rows[0]
     }
 
+    private func InputText(node JsonNode?) string? {
+        if let text = Js.Str(node) {
+            return text
+        }
+        if let obj = Js.Obj(node) {
+            return Js.Str(Js.Get(obj, "text"))
+        }
+        return nil
+    }
+
     private func ToDouble(v []float32) []float64 {
         let r = [v.Length]float64
         for i in 0 ... v.Length {
@@ -944,8 +1156,6 @@ public class DecisionService {
         }
         return r
     }
-
-    private func Unit64(v []float32) []float64 -> Unit64Of(ToDouble(v))
 
     private func Unit64Of(v []float64) []float64 {
         var sum = 0.0
@@ -1027,7 +1237,17 @@ public class DecisionService {
     public func Question(handle string) RegisteredQuestion? {
         lock gate {
             if questions.TryGetValue(handle, out let q) {
-                return q
+                var scorer = q.Scorer
+                let name = Js.Str(Js.Get(q.Definition, "family")) ?? ""
+                let registered = families.GetValueOrDefault(name)
+                if (scorer is PreparedQuestion && Object.ReferenceEquals((scorer as PreparedQuestion)!!.Head, inferenceHead)) ||
+                    (scorer is ResidualQuestion && registered != nil && FamilySnapshot.IsBuiltin(registered!!)) {
+                    scorer = RegistryScorerView(scorer)
+                }
+                return RegisteredQuestion(
+                    (Js.Clone(q.Definition) as JsonObject)!!, scorer,
+                    q.Labels.ToArray(), q.Question.ToArray()
+                )
             }
             return nil
         }
@@ -1044,7 +1264,105 @@ public class DecisionService {
         return Prepare(question, kind, entry, nil)
     }
 
-    private func Prepare(question JsonObject, kind string, entry IFamily?, cache Dictionary[string, IChoiceScorer]?) ResolvedQuestion {
+    private func FamilyProvenance(family IFamily?) string {
+        guard let entry = family else {
+            return "generic"
+        }
+        if let linear = entry as LinearChoiceFamily {
+            return linear.Provenance
+        }
+        if let residual = entry as ResidualChoiceFamily {
+            return residual.Provenance
+        }
+        if let regression = entry as RegressionFamily {
+            return regression.Provenance
+        }
+        return "custom"
+    }
+
+    private func ApplyFamilyMetadata(row JsonObject, family IFamily) {
+        ApplyFamilyIdentity(row, IdentityOf(family), FamilyProvenance(family))
+    }
+
+    private func IdentityOf(family IFamily?) string? {
+        guard let entry = family else { return nil }
+        lock gate {
+            if familyIdentities.TryGetValue(entry, out let identity) { return identity }
+        }
+        return entry.Identity
+    }
+
+    private func ApplyFamilyIdentity(row JsonObject, identity string?, provenance string) {
+        row["family_identity"] = identity
+        row["family_provenance"] = provenance
+        row["scorer_type"] = "family"
+        row["scorer_identity"] = identity
+    }
+
+    private func ApplyResolvedMetadata(row JsonObject, resolved ResolvedQuestion) {
+        row["family_identity"] = resolved.FamilyIdentity
+        row["family_provenance"] = resolved.FamilyProvenance
+        row["scorer_type"] = resolved.ScorerType
+        row["scorer_identity"] = resolved.ScorerIdentity
+    }
+
+    private func Resolved(
+        scorer IChoiceScorer,
+        labels[]string,
+        question[]float32,
+        temperature float64,
+        calibrated bool,
+        entry IFamily?,
+        kind string,
+        knownIdentity string?
+    ) ResolvedQuestion {
+        let identity = knownIdentity ?? IdentityOf(entry)
+        let generic = scorer is PreparedQuestion
+        let scorerIdentity = if generic {
+            let content = JsonObject()
+            content["format"] = "hyperplane-generic-scorer-v1"
+            let head = (scorer as PreparedQuestion)!!.Head
+            content["configuration"] = if Object.ReferenceEquals(head, inferenceHead) {
+                genericConfiguration
+            } else {
+                CalculateGenericConfiguration(head)
+            }
+            content["temperature"] = temperature
+            Hashing.Sha256Hex(CanonicalJson.Serialize(content))
+        } else if kind == "Noul" && identity != nil {
+            let content = JsonObject()
+            content["format"] = "hyperplane-family-noul-scorer-v1"
+            content["family_identity"] = identity
+            content["temperature"] = temperature
+            content["choice_temperature"] = GenericTemperature
+            Hashing.Sha256Hex(CanonicalJson.Serialize(content))
+        } else {
+            identity
+        }
+        return ResolvedQuestion(
+            scorer,
+            labels,
+            question,
+            temperature,
+            calibrated,
+            identity,
+            FamilyProvenance(entry),
+            scorerIdentity,
+            if generic {
+                "generic"
+            } else {
+                "family"
+            }
+        )
+    }
+
+    private func Prepare(
+        question JsonObject,
+        kind string,
+        entry IFamily?,
+        cache Dictionary[string, IChoiceScorer]?,
+        knownIdentity string? = nil
+    ) ResolvedQuestion {
         let name = Js.Str(Js.Get(question, "family")) ?? ""
         let target = cache ?? prepared
         let calibrationKind = if kind == "IndexApply" {
@@ -1065,10 +1383,28 @@ public class DecisionService {
             let registered = questions[handle]
             if let cf = choiceFamily {
                 if !(registered.Scorer is PreparedQuestion) {
-                    return ResolvedQuestion(registered.Scorer, registered.Labels, registered.Question, cf.Temperature, familyCalibrated)
+                    return Resolved(
+                        registered.Scorer,
+                        registered.Labels,
+                        registered.Question,
+                        cf.Temperature,
+                        familyCalibrated,
+                        entry,
+                        kind,
+                        knownIdentity
+                    )
                 }
             }
-            return ResolvedQuestion(registered.Scorer, registered.Labels, registered.Question, TemperatureFor(name + "/" + calibrationKind), false)
+            return Resolved(
+                registered.Scorer,
+                registered.Labels,
+                registered.Question,
+                TemperatureFor(name, calibrationKind),
+                false,
+                entry,
+                kind,
+                knownIdentity
+            )
         }
         let options = Js.Arr(Js.Get(question, "options")) ?? JsonArray()
         if options.Count < 1 || options.Count > 256 {
@@ -1139,16 +1475,16 @@ public class DecisionService {
             if target.Count >= PreparedCapacity {
                 target.Remove(target.Keys.First())
             }
-            target[key] = scorer ?? PreparedQuestion(Bundle.Head, q, vectors)
+            target[key] = scorer ?? PreparedQuestion(inferenceHead, q, vectors)
             Interlocked.Increment(&PrewarmCount)
         }
         let result = target[key]
         if let cf = choiceFamily {
             if !(result is PreparedQuestion) {
-                return ResolvedQuestion(result, labels, q, cf.Temperature, familyCalibrated)
+                return Resolved(result, labels, q, cf.Temperature, familyCalibrated, entry, kind, knownIdentity)
             }
         }
-        return ResolvedQuestion(result, labels, q, TemperatureFor(name + "/" + calibrationKind), false)
+        return Resolved(result, labels, q, TemperatureFor(name, calibrationKind), false, entry, kind, knownIdentity)
     }
 
     // ---- Index apply ---------------------------------------------------------------------------------------
@@ -1187,6 +1523,8 @@ public class DecisionService {
 
     private func RegressionLines(family IRegressionFamily, rows [][]float32, ids []string, batch int32, cancellationToken CancellationToken) sequence[string] {
         cancellationToken.ThrowIfCancellationRequested()
+        let identity = IdentityOf(family)
+        let provenance = FamilyProvenance(family)
         var offset = 0
         while offset < rows.Length {
             using let operation = OperationScope.Enter(cancellationToken)
@@ -1195,6 +1533,7 @@ public class DecisionService {
             let answers = family.AnswersWithCancellation(rows.Skip(offset).Take(count).ToArray(), nil, cancellationToken)
             let list = JsonArray()
             for i in 0 ... answers.Length {
+                ApplyFamilyIdentity(answers[i], identity, provenance)
                 answers[i]["id"] = ids[offset + i]
                 list.Add(answers[i])
             }
@@ -1218,6 +1557,7 @@ public class DecisionService {
                 OperationScope.Check()
                 let p = Prob.Softmax(RowLogits(r.Scorer, rows[offset + i]), r.Temperature)
                 let row = Answer(p, r.Labels, r.Calibrated, threshold)
+                ApplyResolvedMetadata(row, r)
                 row["id"] = ids[offset + i]
                 list.Add(row)
             }
@@ -1468,6 +1808,7 @@ public class DecisionService {
             }
             let wrapped = JsonObject()
             wrapped["rows"] = list
+            ApplyFamilyMetadata(wrapped, regress)
             return wrapped
         }
         let r = resolved!!
@@ -1491,6 +1832,7 @@ public class DecisionService {
             for i in 0 ... count {
                 let p = Prob.Softmax(RowLogits(r.Scorer, values.Rows[i]), r.Temperature)
                 let row = Answer(p, r.Labels, r.Calibrated, threshold)
+                ApplyResolvedMetadata(row, r)
                 row["id"] = if let ix = index {
                     JsonValue.Create(ix.Ids[i]) as JsonNode
                 } else {
@@ -1501,6 +1843,7 @@ public class DecisionService {
             let result = JsonObject()
             result["rows"] = list
             result["batches"] = (count + batch - 1) / batch
+            ApplyResolvedMetadata(result, r)
             return result
         }
         if values.Plural {
@@ -1535,6 +1878,7 @@ public class DecisionService {
             p[k] = none
         }
         let answer = Answer(p, r.Labels, r.Calibrated, threshold)
+        ApplyResolvedMetadata(answer, r)
         if kind == "Score" {
             var scores = [k]float64
             for i in 0 ... k {
@@ -1591,7 +1935,7 @@ public class DecisionService {
         }
         let nearest = SpaceOps.Nearest(scores, referenceLabel, distinct)
         let familyName = Js.Str(Js.Get(question, "family")) ?? ""
-        let t = TemperatureFor(familyName + "/NearestReference")
+        let t = TemperatureFor(familyName, "NearestReference")
         let probability = Prob.Sigmoid(nearest.Margin / t)
         let k = if question.ContainsKey("k") {
             Js.Int(question["k"]) ?? -1

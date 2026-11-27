@@ -2,6 +2,7 @@ package Hyperplane
 
 import System
 import System.Collections.Generic
+import System.Globalization
 import System.IO
 import System.Text
 import System.Text.Encodings.Web
@@ -71,6 +72,103 @@ public shared class Js {
             }
         }
         return nil
+    }
+
+    // Reads integral JSON numbers without rounding through float64, including decimal/exponent notation.
+    public func Int64(node JsonNode?) int64? {
+        if Kind(node) != JsonValueKind.Number {
+            return nil
+        }
+        let value = node!!.AsValue()
+        var text = ""
+        if value.TryGetValue[JsonElement](out let element) {
+            text = element.GetRawText()
+        } else if value.TryGetValue[int64](out let longValue) {
+            return longValue
+        } else if value.TryGetValue[int32](out let intValue) {
+            return int64(intValue)
+        } else if value.TryGetValue[uint64](out let unsignedValue) {
+            if unsignedValue > uint64(System.Int64.MaxValue) {
+                return nil
+            }
+            return int64(unsignedValue)
+        } else if value.TryGetValue[decimal](out let decimalValue) {
+            text = decimalValue.ToString(CultureInfo.InvariantCulture)
+        } else if value.TryGetValue[float64](out let doubleValue) {
+            return FloatInt64(doubleValue)
+        } else if value.TryGetValue[float32](out let floatValue) {
+            return FloatInt64(float64(floatValue))
+        } else {
+            return nil
+        }
+        let exponentAt = text.IndexOfAny([]char{'e', 'E'})
+        let mantissa = if exponentAt < 0 {
+            text
+        } else {
+            text.Substring(0, exponentAt)
+        }
+        let negative = mantissa.StartsWith("-", StringComparison.Ordinal)
+        let unsigned = if negative {
+            mantissa.Substring(1)
+        } else {
+            mantissa
+        }
+        let dot = unsigned.IndexOf('.')
+        let fractional = if dot < 0 {
+            0
+        } else {
+            unsigned.Length - dot - 1
+        }
+        var digits = unsigned.Replace(".", "").TrimStart('0')
+        if digits.Length == 0 {
+            return 0L
+        }
+        var exponent = 0
+        if exponentAt >= 0 && !Int32.TryParse(
+            text.Substring(exponentAt + 1),
+            NumberStyles.AllowLeadingSign,
+            CultureInfo.InvariantCulture,
+            out exponent
+        ) {
+            return nil
+        }
+        let shift = int64(exponent) - int64(fractional)
+        if shift >= 0 {
+            if shift > 19 || int64(digits.Length) + shift > 19 {
+                return nil
+            }
+            digits += String('0', int32(shift))
+        } else {
+            let remove = -shift
+            if remove >= digits.Length {
+                return nil
+            }
+            let start = digits.Length - int32(remove)
+            for i in start ... digits.Length {
+                if digits[i] != '0' {
+                    return nil
+                }
+            }
+            digits = digits.Substring(0, start)
+        }
+        let signed = if negative {
+            "-" + digits
+        } else {
+            digits
+        }
+        if System.Int64.TryParse(signed, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out let result) {
+            return result
+        }
+        return nil
+    }
+
+    private func FloatInt64(value float64) int64? {
+        if !Double.IsFinite(value) || Math.Floor(value) != value ||
+            value < -9223372036854775808.0 ||
+            value >= 9223372036854775808.0 {
+            return nil
+        }
+        return int64(value)
     }
 
     public func Bool(node JsonNode?) bool? {
@@ -243,11 +341,33 @@ public shared class Js {
         } else if kind == JsonValueKind.String {
             writer.WriteStringValue(n.GetValue[string]())
         } else if kind == JsonValueKind.Number {
-            let v = Number(n.AsValue())
+            let value = n.AsValue()
+            if value.TryGetValue[JsonElement](out let element) {
+                if !Double.IsFinite(element.GetDouble()) {
+                    throw ContractError("nonfinite_json", "JSON numbers must be finite", 500)
+                }
+                writer.WriteRawValue(element.GetRawText())
+                return
+            }
+            if value.TryGetValue[int64](out let signed) {
+                writer.WriteNumberValue(signed)
+                return
+            }
+            if value.TryGetValue[uint64](out let unsigned) {
+                writer.WriteNumberValue(unsigned)
+                return
+            }
+            if value.TryGetValue[decimal](out let exactDecimal) {
+                writer.WriteNumberValue(exactDecimal)
+                return
+            }
+            let v = Number(value)
             if !Double.IsFinite(v) {
                 throw ContractError("nonfinite_json", "JSON numbers must be finite", 500)
             }
-            if Math.Floor(v) == v && Math.Abs(v) < 9007199254740992.0 {
+            if v == 0 && Double.IsNegative(v) {
+                writer.WriteRawValue("-0.0")
+            } else if Math.Floor(v) == v && Math.Abs(v) < 9007199254740992.0 {
                 writer.WriteNumberValue(int64(v))
             } else {
                 writer.WriteNumberValue(v)
