@@ -48,7 +48,8 @@ The published head is loaded from `universal.safetensors` + `config.json`, verif
 SHA-256 values, and pinned to the reader revision ([ADR-0002](adr/0002-venn1-head-parity-download-and-integrity.md)).
 
 `TemperatureCalibration.Fit` fits `τ` by L-BFGS on `log τ` (clamped to [−5, 5]) to minimize the cross-entropy
-of held-out logits. Calibrations are stored per `family/kind` and persisted under `home`.
+of held-out logits. Calibrations are stored per `family/kind` in a version 1 envelope
+(`{"version":1,"records":{...}}`) under `home`; unversioned files migrate on the next write.
 Replacement uses a same-directory pending file and atomic rename. Invalid startup calibrations are ignored
 and preserved as a unique `*.invalid` file (or left in place if quarantine is not permitted).
 
@@ -131,7 +132,23 @@ minimums (5 examples per label, 10 overall), a fitting report, and persistence w
    bilinear scorer below 1000 examples, else a hidden-64 MLP, plus a hidden-64 abstention residual. Training
    samples episodes with variable K and about 30% none targets; AdamW with weight decay chosen from
    {0.001, 0.01, 0.1}, batch 128, up to 24 epochs with patience 4, by 5-fold CV. It is marked `calibrated` only
-   with at least 500 report examples and a bootstrap ECE upper bound ≤ 0.05.
+   with at least 500 report examples and a bootstrap ECE upper bound ≤ 0.05 by default.
+   Family registration accepts `calibration_minimum_report_rows` (1..1000000) and
+   `calibration_error_bar` (finite, 0..1); both are reported. Regression uses the same
+   settings for the minimum report rows and the permitted distance of the coverage interval
+   from its nominal level. Changing these criteria changes the meaning of `calibrated`.
+
+`PlattCalibration.Fit` fits an offline binary sigmoid to finite scores and 0/1 targets; the
+positive class is target 1. It requires both classes, varying scores and overlapping score distributions
+(separated data has no finite unregularized optimum). The caller must choose
+and retain the mapping from model scores and labels: this helper does not bind or apply the
+model to served answers. `ThresholdCalibration.Search` takes probability rows whose last column
+is `none`, and target indices in the same order. It finds the largest answered fraction meeting
+the requested empirical accuracy. Argmax ties favor the first column and equal-confidence rows
+are included together because serving abstains only when confidence is strictly below threshold.
+Natural `none` answers never count as answered, and coverage divides by all rows. A null
+threshold denotes that no nonempty representable selection meets the target. These offline
+results are not persisted or automatically applied by the server.
 
 `DecisionService.RegisterFamily` validates a JSON body, fits, persists (when `home` is set) and atomically swaps
 the family in, rebinding prepared questions that name it.
@@ -221,8 +238,8 @@ full embedding profile. This configuration is now v2: records bound to the earli
 must be recalibrated; legacy unbound numeric records retain their documented compatibility policy. Replacing a
 family or generic head invalidates incompatible records; custom families use an ephemeral per-registration
 binding. Legacy numeric calibration records remain usable for generic names only, never for a registered family.
-Calibration fitting detects a family replacement during fitting. This is temperature binding, not Platt or
-threshold calibration.
+Calibration fitting detects a family replacement during fitting. Only temperature records are bound and
+served; the offline Platt and threshold helpers do not provide serving-time binding.
 
 Confirmed invalid family manifests or failed weight validation quarantine only that family instead of
 blocking startup. Transient I/O/permission failures skip the family without renaming its manifest, so the

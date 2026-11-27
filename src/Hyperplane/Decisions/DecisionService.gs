@@ -128,7 +128,14 @@ public class DecisionService {
                     guard let stored = Js.Obj(Js.Parse(File.ReadAllText(path))) else {
                         throw InvalidDataException("Invalid calibrations object")
                     }
-                    for kv in stored {
+                    var records = stored
+                    if stored.ContainsKey("version") {
+                        if Js.Int(stored["version"]) != 1 || stored.Count != 2 {
+                            throw InvalidDataException("Unsupported calibration file version")
+                        }
+                        records = Js.Obj(stored["records"]) ?? throw InvalidDataException("Invalid calibration records")
+                    }
+                    for kv in records {
                         let obj = Js.Obj(kv.Value)
                         let t = if let record = obj {
                             Js.Num(record["temperature"])
@@ -586,15 +593,18 @@ public class DecisionService {
     private func SaveCalibrations(next Dictionary[string, CalibrationRecord]) {
         if let path = calibrationPath {
             let o = JsonObject()
+            let records = JsonObject()
+            o["version"] = 1
+            o["records"] = records
             for kv in next {
                 OperationScope.Check()
                 if let binding = kv.Value.Binding {
                     let record = JsonObject()
                     record["temperature"] = kv.Value.Temperature
                     record["binding"] = binding
-                    o[kv.Key] = record
+                    records[kv.Key] = record
                 } else {
-                    o[kv.Key] = kv.Value.Temperature
+                    records[kv.Key] = kv.Value.Temperature
                 }
             }
             let pending = path + "." + Guid.NewGuid().ToString("N") + ".pending"
@@ -819,11 +829,18 @@ public class DecisionService {
             seed = value
         }
         let objective = Js.Str(Js.Get(body, "objective")) ?? "choice"
+        let minimumReportRows = if body.ContainsKey("calibration_minimum_report_rows") {
+            Js.Int(body["calibration_minimum_report_rows"]) ?? -1
+        } else { 500 }
+        let calibrationErrorBar = if body.ContainsKey("calibration_error_bar") {
+            Js.Num(body["calibration_error_bar"]) ?? Double.NaN
+        } else { 0.05 }
+        FamilyMath.CheckCalibrationCriteria(minimumReportRows, calibrationErrorBar)
         let featureTag = if body.ContainsKey("tag") {
             FeatureTag(body["tag"]) ?? throw ContractError("vector_tag", "Invalid features tag")
         } else { nil }
         if objective == "regress" {
-            return RegisterRegression(name, body, seed, featureTag)
+            return RegisterRegression(name, body, seed, featureTag, minimumReportRows, calibrationErrorBar)
         }
         if objective != "choice" {
             throw ContractError("family_objective", "Use objective choice or regress")
@@ -978,9 +995,9 @@ public class DecisionService {
             rows[i] = Unit64Of(rows[i])
         }
         let family IChoiceFamily = if form == "linear" {
-            LinearChoiceFamily.Fit(name, featureTag ?? TextTag, rows, target, labels, optionVectors, seed, split, groups, folds, weights, weightReport)
+            LinearChoiceFamily.Fit(name, featureTag ?? TextTag, rows, target, labels, optionVectors, seed, split, groups, folds, weights, weightReport, minimumReportRows: minimumReportRows, calibrationErrorBar: calibrationErrorBar)
         } else {
-            FitResidual(name, featureTag ?? TextTag, rows, target, labels, optionVectors, question, seed, split, groups, folds, maxEpochs, weights, weightReport)
+            FitResidual(name, featureTag ?? TextTag, rows, target, labels, optionVectors, question, seed, split, groups, folds, maxEpochs, weights, weightReport, minimumReportRows, calibrationErrorBar)
         }
         family.Report["training_sha256"] = trainingDigest
         family.Report["embedding_profile"] = FamilyIdentity.EmbeddingProfile(Profile)
@@ -992,7 +1009,7 @@ public class DecisionService {
         return report
     }
 
-    private func RegisterRegression(name string, body JsonObject, seed int64, featureTag VectorTag?) JsonObject {
+    private func RegisterRegression(name string, body JsonObject, seed int64, featureTag VectorTag?, minimumReportRows int32, calibrationErrorBar float64) JsonObject {
         let form = Js.Str(Js.Get(body, "form")) ?? "ridge"
         if form != "ridge" && form != "kernel_ridge" {
             throw ContractError("family_form", "Regression families support form ridge or kernel_ridge")
@@ -1173,7 +1190,7 @@ public class DecisionService {
         } else {
             nil
         }
-        let family = RegressionFamily.Fit(name, featureTag ?? TextTag, values, y, form, seed, split, folds, repeats, alphas, extra, names, gammas, scales)
+        let family = RegressionFamily.Fit(name, featureTag ?? TextTag, values, y, form, seed, split, folds, repeats, alphas, extra, names, gammas, scales, minimumReportRows: minimumReportRows, calibrationErrorBar: calibrationErrorBar)
         family.Report["training_sha256"] = trainingDigest
         family.Report["embedding_profile"] = FamilyIdentity.EmbeddingProfile(Profile)
         family.MarkFitted()
@@ -1204,7 +1221,7 @@ public class DecisionService {
     }
 
     private func FitResidual(name string, tag VectorTag, rows [][]float64, target []int32, labels []string, optionVectors [][]float32, question []float32, seed int64,
-        split FamilySplit?, groups []?string, folds int32, maxEpochs int32, weights []?float64, weightReport JsonNode?) IChoiceFamily {
+        split FamilySplit?, groups []?string, folds int32, maxEpochs int32, weights []?float64, weightReport JsonNode?, minimumReportRows int32, calibrationErrorBar float64) IChoiceFamily {
         let states = [rows.Length][]float32
         for i in 0 ... rows.Length {
             let r = [rows[i].Length]float32
@@ -1222,7 +1239,7 @@ public class DecisionService {
             }
             classWeights = byClass
         }
-        return ResidualChoiceFamily.Fit(name, tag, inferenceHead, question, states, target, labels, optionVectors, seed, split, groups, folds, maxEpochs, balanced, classWeights)
+        return ResidualChoiceFamily.Fit(name, tag, inferenceHead, question, states, target, labels, optionVectors, seed, split, groups, folds, maxEpochs, balanced, classWeights, minimumReportRows: minimumReportRows, calibrationErrorBar: calibrationErrorBar)
     }
 
     private func PublicReport(report JsonObject) JsonObject {

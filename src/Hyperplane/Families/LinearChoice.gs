@@ -316,8 +316,9 @@ public class LinearChoiceFamily : IChoiceFamily {
         // Fits a linear choice family (Venn `fit_linear_family` plus the registration checks of `_register_choice`).
         // `vectors` are unit-normalized states; `labels` index `labelNames`/`optionVectors`. `rowWeights` are per-row
         // loss weights over all rows (see FamilyMath.RowWeights); `classWeightReport` is echoed as `class_weight`.
-        public func Fit(name string, tag VectorTag, vectors [][]float64, labels []int32, labelNames []string, optionVectors [][]float32, seed int64 = 0, split FamilySplit? = nil, groups []?string = nil, folds int32 = 5, rowWeights []?float64 = nil, classWeightReport JsonNode? = nil, cs []?float64 = nil, cancellationToken CancellationToken = default(CancellationToken)) LinearChoiceFamily {
+        public func Fit(name string, tag VectorTag, vectors [][]float64, labels []int32, labelNames []string, optionVectors [][]float32, seed int64 = 0, split FamilySplit? = nil, groups []?string = nil, folds int32 = 5, rowWeights []?float64 = nil, classWeightReport JsonNode? = nil, cs []?float64 = nil, cancellationToken CancellationToken = default(CancellationToken), minimumReportRows int32 = 500, calibrationErrorBar float64 = 0.05) LinearChoiceFamily {
             using let operation = OperationScope.Enter(cancellationToken)
+            FamilyMath.CheckCalibrationCriteria(minimumReportRows, calibrationErrorBar)
             let started = Stopwatch.StartNew()
             if name.Length < 1 || name.Length > 128 {
                 throw ContractError("family_name", "Family name must contain 1..128 characters")
@@ -469,6 +470,8 @@ public class LinearChoiceFamily : IChoiceFamily {
             let cvP = FamilyMath.Probabilities(trainOof, t)
             let (cvEce, cvInterval) = FamilyMath.EceInterval(cvP, trainLabels, seed, 500, trainGroups)
             let info = JsonObject()
+            info["calibration_minimum_report_rows"] = minimumReportRows
+            info["calibration_error_bar"] = calibrationErrorBar
             info["examples"] = vectors.Length
             info["split_counts"] = FamilyArrays.Ints([]int32{train.Length, selection.Length, reportRows.Length})
             info["form"] = "linear"
@@ -507,8 +510,8 @@ public class LinearChoiceFamily : IChoiceFamily {
                     reportGroups = FamilyArrays.PickStrings(g, reportRows)
                 }
                 let (ece, interval) = FamilyMath.EceInterval(p, reportLabels, seed, 500, reportGroups)
-                let required = Math.Max(0, 500 - reportRows.Length)
-                isCalibrated = required == 0 && interval[1] <= 0.05
+                let required = Math.Max(0, minimumReportRows - reportRows.Length)
+                isCalibrated = required == 0 && interval[1] <= calibrationErrorBar
                 info["report_accuracy"] = Accuracy(p, reportLabels)
                 info["report_ece"] = ece
                 info["report_ece_ci95"] = Js.FromVector64(interval)
@@ -519,7 +522,7 @@ public class LinearChoiceFamily : IChoiceFamily {
                 info["report_ece"] = nil
                 info["report_ece_ci95"] = nil
                 info["calibrated"] = false
-                info["additional_report_items_needed"] = 500
+                info["additional_report_items_needed"] = minimumReportRows
             }
             info["wall_seconds"] = started.Elapsed.TotalSeconds
             let family = LinearChoiceFamily(name, tag, labelNames, optionVectors, w, b, t, isCalibrated, info)

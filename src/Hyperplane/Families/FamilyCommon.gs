@@ -66,6 +66,12 @@ public data class Episodes(Rows []int32, Options [][]int32, Mask [][]bool, Targe
 // Helpers shared by Choice and numeric families (Venn `venn/heads/family.py`). Seeded draws use Hyperplane's `Rng`,
 // so splits are deterministic but not numpy-identical.
 public shared class FamilyMath {
+    public func CheckCalibrationCriteria(minimumRows int32, errorBar float64) {
+        if minimumRows < 1 || minimumRows > 1000000 || !Double.IsFinite(errorBar) || errorBar < 0 || errorBar > 1 {
+            throw ContractError("calibration_criteria", "Minimum report rows must be 1..1000000 and error bar must be finite and in [0,1]")
+        }
+    }
+
     // Debiased expected calibration error over `bins` equal-width confidence bins.
     public func DebiasedEce(p [][]float64, targets []int32, bins int32 = 15) float64 {
         let n = p.Length
