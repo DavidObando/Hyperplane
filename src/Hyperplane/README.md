@@ -325,6 +325,8 @@ so weights affect fitting and CV loss, not the amount of calibration evidence. R
 enter `training_sha256` after merging; split hashes use merged row indices. Floating-point weight summation is
 order-dependent. Direct `Fit` callers must supply the same group for repeated states; unlike registration,
 direct fits do not coalesce rows. Unknown example fields are rejected; regression does not support example weights.
+Duplicate and state lookup stores row-index metadata rather than serialized vector keys; it compares the
+underlying vectors on hash collisions. Registration still retains raw and normalized vectors while fitting.
 
 Choice fits accept `max_degree_of_parallelism` in the registration body, or
 `fitOptions: FitOptions(2)` in `LinearChoiceFamily.Fit` and `ResidualChoiceFamily.Fit`.

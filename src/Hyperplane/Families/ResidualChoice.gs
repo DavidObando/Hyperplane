@@ -1006,16 +1006,15 @@ public class ResidualChoiceFamily : IChoiceFamily {
                     throw ContractError("family_examples", "Example labels must index the family options")
                 }
             }
-            let stateOwners = Dictionary[string, int32]()
+            let stateOwners = Dictionary[int32, int32](ChoiceStateComparer(vectors))
             for i in 0 ... vectors.Length {
                 OperationScope.Check()
-                let key = ChoiceStateKey.From32(VectorMath.Normalize(vectors[i]))
-                if stateOwners.TryGetValue(key, out let owner) {
+                if stateOwners.TryGetValue(i, out let owner) {
                     if groups == nil || groups[i] != groups[owner] {
                         throw ContractError("family_examples", "Identical states must share a cross-validation group")
                     }
                 } else {
-                    stateOwners[key] = i
+                    stateOwners[i] = i
                 }
             }
             let n = labels.Length

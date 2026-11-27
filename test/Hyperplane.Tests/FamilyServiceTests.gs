@@ -1715,6 +1715,34 @@ public class FamilyServiceTests {
     }
 
     @Fact
+    public func MixedDuplicateTrainingDigestRemainsStableAcrossLookupChanges() {
+        let service = Service()
+        let actual = List[string]()
+        for form in[]string{"linear", "residual"} {
+            let body = ChoiceBody(form)
+            body["cv"] = Js.Parse("{\"folds\":2,\"max_epochs\":1}")
+            body["class_weight"] = "balanced"
+            let rows = body["examples"]!!.AsArray()
+            for i in 0 ... rows.Count {
+                rows[i]!!["group_id"] = "g$i"
+            }
+            rows[1]!!["state"] = Js.Clone(rows[0]!!["state"])
+            rows[2]!!["group_id"] = "g1"
+            rows[0]!!["weight"] = 2.0
+            Js.Add(rows, Js.Clone(rows[0]))
+            let report = service.RegisterFamily("golden", body)
+            actual.Add(Js.Str(report["training_sha256"])!!)
+        }
+        Assert.Equal(
+            []string{
+                "805c1076f2f4c6ed4744a3132dcc3a0c5da978ded88c68d93c44efc651cb0d60",
+                "805c1076f2f4c6ed4744a3132dcc3a0c5da978ded88c68d93c44efc651cb0d60"
+            },
+            actual.ToArray()
+        )
+    }
+
+    @Fact
     public func RegressionCvTranslatorRejectsInvalidIntegersAndShapes() {
         let service = Service()
         for cv in[]string{

@@ -374,24 +374,24 @@ public class LinearChoiceFamily : IChoiceFamily {
                 throw ContractError("family_examples", "Provide a string group_id for every grouped example")
             }
             let counts = [classes]int32
-            let distinct = HashSet[string]()
-            let stateOwners = Dictionary[string, int32]()
+            let stateComparer = ChoiceStateComparer(vectors, false)
+            let distinct = HashSet[int32](ChoiceLabeledStateComparer(stateComparer, labels))
+            let stateOwners = Dictionary[int32, int32](stateComparer)
             for i in 0 ... labels.Length {
                 OperationScope.Check()
                 let l = labels[i]
                 if l < 0 || l >= classes {
                     throw ContractError("family_examples", "Example labels must name a registered option")
                 }
-                let key = ChoiceStateKey.From64(vectors[i], false)
-                if distinct.Add(l.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + key) {
+                if distinct.Add(i) {
                     counts[l] += 1
                 }
-                if stateOwners.TryGetValue(key, out let owner) {
+                if stateOwners.TryGetValue(i, out let owner) {
                     if groups == nil || groups[i] != groups[owner] {
                         throw ContractError("family_examples", "Identical states must share a cross-validation group")
                     }
                 } else {
-                    stateOwners[key] = i
+                    stateOwners[i] = i
                 }
             }
             for c in counts {
