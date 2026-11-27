@@ -129,6 +129,8 @@ public class DecisionService {
     private let readerGate Object = Object()
     private let familyWriter Object = Object()
     private let calibrationWriter Object = Object()
+    private let diagnostics Action[DecisionDiagnostic]?
+    private let notifying AsyncLocal[bool] = AsyncLocal[bool]()
     private var questionVersion int64 = 0
     private let indexes Dictionary[string, IndexEntry] = Dictionary[string, IndexEntry]()
     private let questions Dictionary[string, RegisteredQuestion] = Dictionary[string, RegisteredQuestion]()
@@ -145,9 +147,18 @@ public class DecisionService {
 
     // `head` defaults to the heuristic head; `home` enables persisted calibrations and families
     // (`<home>/registry/calibrations.json`, `<home>/registry/families/`); `familyLoader` reloads stored families.
-    public init(head HeadBundle? = nil, embedder IEmbedder? = nil, home string? = nil, profile EmbedderProfile? = nil,
-                outcomes OutcomeService? = nil, familyLoader Func[JsonObject, string, IFamily]? = nil,
-                allowUnboundCalibration bool = false) {
+    public init(
+        head HeadBundle? = nil,
+        embedder IEmbedder? = nil,
+        home string? = nil,
+        profile EmbedderProfile? = nil,
+        outcomes OutcomeService? = nil,
+        familyLoader Func[JsonObject, string, IFamily]? = nil,
+        allowUnboundCalibration bool = false,
+        diagnostics Action[DecisionDiagnostic]? = nil
+    ) {
+        this.diagnostics = diagnostics
+        let startup = List[DecisionDiagnostic]()
         AllowUnboundCalibration = allowUnboundCalibration
         Embedder = embedder
         var p = profile ?? Venn1.Profile
@@ -173,6 +184,23 @@ public class DecisionService {
         }
         genericConfiguration = CalculateGenericConfiguration(inferenceHead)
         genericBinding = "generic:" + genericConfiguration
+        if diagnostics != nil {
+            startup.Add(
+                DecisionDiagnostic(
+                    "head",
+                    if bundle.IsHeuristic {
+                        "heuristic"
+                    } else if HeadWeightsSha256 != nil {
+                        "verified"
+                    } else {
+                        "unverified"
+                    },
+                    nil,
+                    nil,
+                    genericConfiguration
+                )
+            )
+        }
         Outcomes = outcomes ?? OutcomeService()
         Home = home
         if let h = home {
@@ -180,6 +208,7 @@ public class DecisionService {
             System.IO.Directory.CreateDirectory(registry)
             let path = Path.Combine(registry, "calibrations.json")
             calibrationPath = path
+            var calibrationStatus = "absent"
             if File.Exists(path) {
                 try {
                     guard let stored = Js.Obj(Js.Parse(File.ReadAllText(path))) else {
@@ -223,46 +252,135 @@ public class DecisionService {
                         }
                         calibrations[kv.Key] = CalibrationRecord(temperature, binding)
                     }
+                    calibrationStatus = "loaded"
                 } catch (e Exception) {
                     calibrations.Clear()
                     scopedCalibrations.Clear()
+                    calibrationStatus = "invalid"
                     try {
                         File.Move(path, path + "." + Guid.NewGuid().ToString("N") + ".invalid")
+                        calibrationStatus = "quarantined"
                     } catch (IOException) { } catch (UnauthorizedAccessException) { }
                     Console.Error.WriteLine("Ignoring invalid calibrations: ${e.GetType().Name}: ${e.Message}")
                 }
             }
+            if diagnostics != nil {
+                startup.Add(DecisionDiagnostic("calibration_load", calibrationStatus))
+            }
             let store = FamilyStore(Path.Combine(registry, "families"))
             familyStore = store
             let loader = familyLoader ?? FamilyFormats.Loader(inferenceHead.Clone())
-            let loaded = store.LoadAll((manifest, basePath) -> {
-                let family = loader(manifest, basePath)
-                if family.Tag.Profile != Profile.Id || family.Tag.Revision != Profile.Revision ||
-                    family.Tag.Dimensions != Dimensions {
-                    throw FamilyCompatibilityException(
-                        "Registered family profile, revision or dimensions differ; restore compatible configuration"
-                    )
+            let loaded = store.LoadAllWithStatus(
+                (manifest, basePath) -> {
+                    let family = loader(manifest, basePath)
+                    if family
+                        .Tag
+                        .Profile != Profile.Id ||
+                        family
+                        .Tag
+                        .Revision != Profile.Revision ||
+                        family
+                        .Tag
+                        .Dimensions != Dimensions {
+                        throw FamilyCompatibilityException(
+                            "Registered family profile, revision or dimensions differ; restore compatible configuration"
+                        )
+                    }
+                    if FamilySnapshot.IsBuiltin(family) && !FamilyIdentity.MatchesEmbeddingProfile(family, Profile) {
+                        throw FamilyCompatibilityException(
+                            "Registered family reader or prompt differs; restore compatible configuration"
+                        )
+                    }
+                    return family
+                },
+                if diagnostics != nil {
+                    startup
+                } else {
+                    nil
                 }
-                if FamilySnapshot.IsBuiltin(family) && !FamilyIdentity.MatchesEmbeddingProfile(family, Profile) {
-                    throw FamilyCompatibilityException("Registered family reader or prompt differs; restore compatible configuration")
-                }
-                return family
-            })
+            )
             for family in loaded {
                 let snapshot = FamilySnapshot.CopyFamily(family)
-                let identity = if FamilySnapshot.IsBuiltin(snapshot) { snapshot.Identity } else { nil }
+                let identity = if FamilySnapshot.IsBuiltin(snapshot) {
+                    snapshot.Identity
+                } else {
+                    nil
+                }
                 families[snapshot.Name] = snapshot
                 if FamilySnapshot.IsBuiltin(snapshot) {
-                    if let id = identity { familyIdentities[snapshot] = id }
+                    if let id = identity {
+                        familyIdentities[snapshot] = id
+                    }
                 }
                 familyBindings[snapshot.Name] = BindingForFamily(snapshot, identity)
                 RecordFamilyLineage(snapshot, identity)
+                if diagnostics != nil {
+                    startup.Add(DecisionDiagnostic("family_load", "loaded", Hashing.Sha256Hex(snapshot.Name), identity))
+                }
             }
         } else {
             calibrationPath = nil
             familyStore = nil
+            if diagnostics != nil {
+                startup.Add(DecisionDiagnostic("calibration_load", "absent"))
+            }
         }
         PublishRegistry()
+        for item in startup {
+            Notify(item)
+        }
+    }
+
+    private func Notify(item DecisionDiagnostic) {
+        if let callback = diagnostics {
+            if notifying.Value {
+                return
+            }
+            notifying.Value = true
+            try {
+                callback(item)
+            } catch (Exception) { } finally {
+                notifying.Value = false
+            }
+        }
+    }
+
+    private func Served(
+        events List[DecisionDiagnostic]?,
+        family string,
+        entry IFamily?,
+        r ResolvedQuestion,
+        answer JsonObject
+    ) {
+        guard let events = events else {
+            return
+        }
+        let key = Hashing.Sha256Hex(family)
+        let scorer = Js.Str(answer["scorer_identity"])
+        events.Add(
+            DecisionDiagnostic(
+                "calibration",
+                if Js.Bool(answer["calibrated"]) == true {
+                    "active"
+                } else {
+                    "inactive"
+                },
+                key,
+                r.FamilyIdentity,
+                scorer
+            )
+        )
+        if (entry != nil || family.Length > 0) && r.Scorer is PreparedQuestion {
+            let choice = entry as IChoiceFamily
+            let reason = if entry == nil {
+                "family_missing"
+            } else if choice != nil && choice!!.K2Fallback && r.Labels.Length == 2 {
+                "k2"
+            } else {
+                "generic"
+            }
+            events.Add(DecisionDiagnostic("scorer_fallback", reason, key, r.FamilyIdentity, scorer))
+        }
     }
 
     // Called while gate is held (or during construction).
@@ -818,6 +936,19 @@ public class DecisionService {
         let nextScoped = Dictionary[string, ScopedCalibration](latest.Scoped)
         nextScoped[ScopedKey(family)] = record
         SaveCalibrations(next, nextScoped)
+        writer.Dispose()
+        familyLock.Dispose()
+        if diagnostics != nil {
+            Notify(
+                DecisionDiagnostic(
+                    "calibration_change",
+                    "installed",
+                    Hashing.Sha256Hex(family),
+                    r.FamilyIdentity,
+                    r.ScorerIdentity
+                )
+            )
+        }
         return report.DeepClone().AsObject()
     }
 
@@ -952,9 +1083,27 @@ public class DecisionService {
             nextScoped.Remove(ScopedKey(family))
         }
         SaveCalibrations(next, nextScoped)
+        writer.Dispose()
+        familyLock.Dispose()
+        if diagnostics != nil {
+            Notify(
+                DecisionDiagnostic(
+                    "calibration_change",
+                    if value == nil {
+                        "deleted"
+                    } else {
+                        "installed"
+                    },
+                    Hashing.Sha256Hex(family)
+                )
+            )
+        }
     }
 
-    private func SaveCalibrations(next Dictionary[string, CalibrationRecord], nextScoped Dictionary[string, ScopedCalibration]) {
+    private func SaveCalibrations(
+        next Dictionary[string, CalibrationRecord],
+        nextScoped Dictionary[string, ScopedCalibration]
+    ) {
         if let path = calibrationPath {
             let o = JsonObject()
             let records = JsonObject()
@@ -1190,9 +1339,13 @@ public class DecisionService {
         } else {
             PublishFamily(snapshot.Name, snapshot, identity, binding, () -> OperationScope.Check())
         }
+        writer.Dispose()
+        if diagnostics != nil {
+            Notify(DecisionDiagnostic("family_change", "committed", Hashing.Sha256Hex(snapshot.Name), identity))
+        }
     }
 
-    private func QuestionSnapshot() (int64, []KeyValuePair[string, RegisteredQuestion]) {
+    private func QuestionSnapshot()(int64, []KeyValuePair[string, RegisteredQuestion]) {
         lock gate {
             return (questionVersion, questions.ToArray())
         }
@@ -1259,6 +1412,10 @@ public class DecisionService {
             store.DeleteWithPublication(name, publish -> PublishFamily(name, nil, nil, nil, publish))
         } else {
             PublishFamily(name, nil, nil, nil, () -> OperationScope.Check())
+        }
+        writer.Dispose()
+        if diagnostics != nil {
+            Notify(DecisionDiagnostic("family_change", "deleted", Hashing.Sha256Hex(name)))
         }
     }
 
@@ -2315,10 +2472,30 @@ public class DecisionService {
                 throw ContractError("family_state", "Multi-vector families cannot consume single-vector index rows")
             }
         }
-        return ChoiceLines(r, rows, index.Ids, batch, threshold, index.Tag, index.InputKind, OperationScope.Token)
+        let familyName = Js.Str(Js.Get(q, "family")) ?? ""
+        let entry = snapshot.Families.GetValueOrDefault(familyName) as IFamily
+        return ChoiceLines(
+            r,
+            rows,
+            index.Ids,
+            batch,
+            threshold,
+            index.Tag,
+            index.InputKind,
+            OperationScope.Token,
+            familyName,
+            entry
+        )
     }
 
-    private func RegressionLines(family IRegressionFamily, rows [][]float32, ids []string, batch int32, cancellationToken CancellationToken, identity string?) sequence[string] {
+    private func RegressionLines(
+        family IRegressionFamily,
+        rows[][]float32,
+        ids[]string,
+        batch int32,
+        cancellationToken CancellationToken,
+        identity string?
+    ) sequence[string] {
         cancellationToken.ThrowIfCancellationRequested()
         let provenance = FamilyProvenance(family)
         var offset = 0
@@ -2343,7 +2520,18 @@ public class DecisionService {
         }
     }
 
-    private func ChoiceLines(r ResolvedQuestion, rows [][]float32, ids []string, batch int32, threshold float64?, tag VectorTag?, inputKind string, cancellationToken CancellationToken) sequence[string] {
+    private func ChoiceLines(
+        r ResolvedQuestion,
+        rows[][]float32,
+        ids[]string,
+        batch int32,
+        threshold float64?,
+        tag VectorTag?,
+        inputKind string,
+        cancellationToken CancellationToken,
+        familyName string,
+        entry IFamily?
+    ) sequence[string] {
         cancellationToken.ThrowIfCancellationRequested()
         var offset = 0
         while offset < rows.Length {
@@ -2351,14 +2539,27 @@ public class DecisionService {
             OperationScope.Check()
             let count = Math.Min(batch, rows.Length - offset)
             let list = JsonArray()
+            let events = if diagnostics != nil && offset == 0 {
+                List[DecisionDiagnostic]()
+            } else {
+                nil
+            }
             for i in 0 ... count {
                 OperationScope.Check()
                 let row = ChoiceAnswer(r, RowLogits(r.Scorer, rows[offset + i]), tag, inputKind, threshold)
+                if offset == 0 && i == 0 {
+                    Served(events, familyName, entry, r, row)
+                }
                 row["id"] = ids[offset + i]
                 list.Add(row)
             }
             let line = Line(offset, list)
             operation.Dispose()
+            if let pending = events {
+                for item in pending {
+                    Notify(item)
+                }
+            }
             yield line
             offset += batch
         }
@@ -2523,6 +2724,11 @@ public class DecisionService {
         }
         let family = Js.Str(Js.Get(body, "family"))
         let answers = JsonObject()
+        let events = if diagnostics != nil {
+            List[DecisionDiagnostic]()
+        } else {
+            nil
+        }
         let normalized = JsonObject()
         for kv in named {
             normalized[kv.Key] = if let q = Js.Obj(kv.Value) {
@@ -2537,9 +2743,10 @@ public class DecisionService {
         }
         for kv in normalized {
             OperationScope.Check()
-            answers[kv.Key] = AnswerQuestion(kv.Value, family, values, index, texts, revision, snapshot)
+            answers[kv.Key] = AnswerQuestion(kv.Value, family, values, index, texts, revision, snapshot, events)
         }
-        let onDemand = Js.Str(state) != nil || (stateObject != nil && (stateObject!!.ContainsKey("text") || stateObject!!.ContainsKey("texts")))
+        let onDemand = Js.Str(state) != nil ||
+            (stateObject != nil && (stateObject!!.ContainsKey("text") || stateObject!!.ContainsKey("texts")))
         let tag = if let featureTag = values.Tag {
             featureTag
         } else if onDemand {
@@ -2564,6 +2771,12 @@ public class DecisionService {
             JsonValue.Create(ix.Handle) as JsonNode
         } else {
             nil
+        }
+        OperationScope.Check()
+        if let pending = events {
+            for item in pending {
+                Notify(item)
+            }
         }
         return response
     }
@@ -2624,11 +2837,14 @@ public class DecisionService {
         index IndexEntry?,
         texts[]?string,
         revision string,
-        snapshot DecisionRegistry
+        snapshot DecisionRegistry,
+        events List[DecisionDiagnostic]?
     ) JsonObject {
         OperationScope.Check()
         let (question, kind, threshold, entry, resolved) = PlanQuestion(node, requestFamily, snapshot)
-        if let family = entry { CheckFamilyFeatures(family, values.Tag) }
+        if let family = entry {
+            CheckFamilyFeatures(family, values.Tag)
+        }
         switch kind {
             case "NearestReference" {
                 return NearestReference(question, values, threshold, snapshot)
@@ -2691,6 +2907,9 @@ public class DecisionService {
             let count = Math.Min(cap, values.Rows.Length)
             for i in 0 ... count {
                 let row = ChoiceAnswer(r, RowLogits(r.Scorer, values.Rows[i]), values.Tag, values.InputKind, threshold)
+                if i == 0 {
+                    Served(events, Js.Str(Js.Get(question, "family")) ?? "", entry, r, row)
+                }
                 row["id"] = if let ix = index {
                     JsonValue.Create(ix.Ids[i]) as JsonNode
                 } else {
@@ -2770,6 +2989,7 @@ public class DecisionService {
                 "in_scope"
             }
         }
+        Served(events, Js.Str(Js.Get(question, "family")) ?? "", entry, r, answer)
         return answer
     }
 

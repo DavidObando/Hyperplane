@@ -99,6 +99,12 @@ public class FamilyStore {
 
     // Quarantine confirmed invalid data only; unavailable files remain in place for a later startup.
     public func LoadAll(loader Func[JsonObject, string, IFamily]) List[IFamily] {
+        return LoadAllWithStatus(loader, nil)
+    }
+
+    internal func LoadAllWithStatus(loader Func[JsonObject, string, IFamily], failures List[DecisionDiagnostic]?) List[
+        IFamily
+    ] {
         let result = List[IFamily]()
         let files = System.IO.Directory.GetFiles(Directory, "*.json")
         Array.Sort(files, StringComparer.Ordinal)
@@ -113,9 +119,11 @@ public class FamilyStore {
                 rethrow
             } catch (e Exception) {
                 let invalid = e is InvalidDataException || e is JsonException
+                var quarantined = false
                 if invalid {
                     try {
                         File.Move(path, path + "." + Guid.NewGuid().ToString("N") + ".invalid")
+                        quarantined = true
                     } catch (IOException) { } catch (UnauthorizedAccessException) { }
                 }
                 let reason = if invalid {
@@ -124,6 +132,25 @@ public class FamilyStore {
                     "incompatible"
                 } else {
                     "unavailable"
+                }
+                if let events = failures {
+                    let filename = Path.GetFileNameWithoutExtension(path)
+                    let key = if FamilyIdentity.IsSha256(filename) {
+                        filename
+                    } else {
+                        Hashing.Sha256Hex(filename)
+                    }
+                    events.Add(
+                        DecisionDiagnostic(
+                            "family_load",
+                            if invalid && quarantined {
+                                "quarantined"
+                            } else {
+                                reason
+                            },
+                            key
+                        )
+                    )
                 }
                 Console.Error.WriteLine(
                     "Ignoring $reason family manifest ${Path.GetFileName(path)}: ${e.GetType().Name}: ${e.Message}"

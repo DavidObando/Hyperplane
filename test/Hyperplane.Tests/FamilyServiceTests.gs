@@ -2,9 +2,11 @@ package Hyperplane.Tests
 
 import Hyperplane
 import System
+import System.Collections.Concurrent
 import System.Collections.Generic
 import System.Diagnostics
 import System.IO
+import System.Linq
 import System.Text.Json.Nodes
 import System.Threading
 import System.Threading.Tasks
@@ -12,6 +14,217 @@ import Xunit
 
 // Family registration through DecisionService: JSON bodies, decide with `family`, persistence and deletion.
 public class FamilyServiceTests {
+    @Fact
+    public func DiagnosticsDescribeCommittedFallbackAndStreamSnapshots() {
+        let home = Path.Combine(Directory.GetCurrentDirectory(), "diagnostics-" + Guid.NewGuid().ToString("N"))
+        Directory.CreateDirectory(home)
+        try {
+            let events = ConcurrentQueue[DecisionDiagnostic]()
+            let head = HeadBundle.Heuristic(8)
+            let reader = DeterministicEmbedder(8)
+            let service = DecisionService(head, reader, home, diagnostics: e -> events.Enqueue(e))
+            let scorer = ResidualChoiceScorer.Create(60, 8)
+            let family = ResidualChoiceFamily(
+                "switch",
+                service.TextTag,
+                scorer,
+                head.Head,
+                Option(0),
+                labels,
+                [][]float32{Option(0), Option(1), Option(2)},
+                1.0,
+                false,
+                true,
+                JsonObject()
+            )
+            service.CommitFamily(family)
+            let q = JsonObject()
+            q["family"] = "switch"
+            q["instructions_vec"] = Js.FromVector(Option(0))
+            q["options"] = Options()
+            q["options"]!!.AsArray().RemoveAt(2)
+            let reference = service.RegisterQuestion(q)
+            Assert.Empty(events.Where(e -> e.Kind == "scorer_fallback"))
+            let index = service.RegisterIndex(
+                Js.FromMatrix([][]float32{Option(0), Option(1), Option(0)}),
+                Js.Parse("[\"a\",\"b\",\"c\"]")
+            )
+            let stream = service.StreamIndex(
+                index,
+                Js.Parse("{\"question_ref\":\"$reference\",\"batch_size\":1}")!!.AsObject()
+            )
+            Assert.Empty(events.Where(e -> e.Kind == "scorer_fallback"))
+            let lines = List[string](stream)
+            Assert.Equal(3, lines.Count)
+            let row = Js.Parse(lines[0])!!["rows"]!![0]!!
+            let fallback = events.Where(e -> e.Kind == "scorer_fallback").Single()
+            Assert.Equal("k2", fallback.Status)
+            Assert.Equal(Hashing.Sha256Hex("switch"), fallback.FamilyKey)
+            Assert.Equal(family.Identity, fallback.FamilyIdentity)
+            Assert.Equal(Js.Str(row["scorer_identity"]), fallback.ScorerIdentity)
+            Assert.Equal("inactive", events.Where(e -> e.Kind == "calibration").Single().Status)
+            Assert.Equal("heuristic", events.Where(e -> e.Kind == "head").Single().Status)
+            let loaded = List[DecisionDiagnostic]()
+            let reopened = DecisionService(head, reader, home, diagnostics: e -> loaded.Add(e))
+            Assert.Equal(family.Identity, reopened.Family("switch")!!.Identity)
+            Assert.Equal(fallback.FamilyKey, loaded.Where(e -> e.Kind == "family_load").Single().FamilyKey)
+            Assert.Equal("loaded", loaded.Where(e -> e.Kind == "family_load").Single().Status)
+            q["require_family_scorer"] = true
+            Assert.Throws[ContractError](() -> service.StreamIndex(index, q))
+            Assert.Single(events.Where(e -> e.Kind == "scorer_fallback"))
+            q["require_family_scorer"] = false
+            let request = JsonObject()
+            request["state"] = Js.FromVector(Option(0))
+            let named = JsonObject()
+            named["first"] = Js.Clone(q)
+            named["bad"] = Js.Parse("{\"type\":\"unknown\"}")
+            request["questions"] = named
+            Assert.Throws[ContractError](() -> service.Decide(request))
+            Assert.Single(events.Where(e -> e.Kind == "scorer_fallback"))
+            q["row_cap"] = 0
+            Assert.Empty(List[string](service.StreamIndex(index, q)))
+            Assert.Single(events.Where(e -> e.Kind == "scorer_fallback"))
+            q["family"] = "missing"
+            q.Remove("row_cap")
+            named.Remove("bad")
+            named["first"] = Js.Clone(q)
+            service.Decide(request)
+            let missing = events.Last(e -> e.Kind == "scorer_fallback")
+            Assert.Equal("family_missing", missing.Status)
+            Assert.Equal(Hashing.Sha256Hex("missing"), missing.FamilyKey)
+        } finally {
+            Directory.Delete(home, true)
+        }
+    }
+
+    @Fact
+    public func DiagnosticCallbacksAreIsolatedReentrantAndConcurrent() {
+        let events = ConcurrentQueue[DecisionDiagnostic]()
+        var service DecisionService? = nil
+        let instance = DecisionService(
+            HeadBundle.Heuristic(8),
+            DeterministicEmbedder(8),
+            diagnostics: e -> {
+                events.Enqueue(e)
+                if e.Kind == "family_change" {
+                    let nested = Task.Run(() -> service!!.SetCalibration("switch", "Choice", 2.0))
+                    if !nested.Wait(TimeSpan.FromSeconds(5)) {
+                        throw TimeoutException()
+                    }
+                    throw InvalidOperationException("host error")
+                }
+            }
+        )
+        service = instance
+        let family = ResidualChoiceFamily(
+            "switch",
+            instance.TextTag,
+            ResidualChoiceScorer.Create(60, 8),
+            instance.Bundle.Head,
+            Option(0),
+            labels,
+            [][]float32{Option(0), Option(1), Option(2)},
+            1.0,
+            false,
+            true,
+            JsonObject()
+        )
+        instance.CommitFamily(family)
+        Assert.NotNull(instance.Family("switch"))
+        Assert.Equal(2.0, instance.Calibration("switch")!!)
+        Assert.Empty(events.Where(e -> e.Kind == "calibration_change"))
+        let workers = [8]Task
+        for i in 0 ... workers.Length {
+            workers[i] = Task.Run(() -> Decide(instance, "switch", Option(0)))
+        }
+        Task.WaitAll(workers)
+        Assert.Equal(8, events.Count(e -> e.Kind == "calibration"))
+        Assert.Empty(events.Where(e -> e.Kind == "scorer_fallback"))
+        let quiet = DecisionService(HeadBundle.Heuristic(8), DeterministicEmbedder(8))
+        Assert.NotNull(Decide(quiet, "", Option(0)))
+    }
+
+    @Fact
+    public func DiagnosticsReportQuarantinedLoads() {
+        let home = Path.Combine(Directory.GetCurrentDirectory(), "diagnostics-" + Guid.NewGuid().ToString("N"))
+        let directory = Path.Combine(home, "registry", "families")
+        Directory.CreateDirectory(directory)
+        try {
+            File.WriteAllText(Path.Combine(home, "registry", "calibrations.json"), "{")
+            File.WriteAllText(Path.Combine(directory, "bad.json"), "{")
+            let events = List[DecisionDiagnostic]()
+            DecisionService(HeadBundle.Heuristic(8), DeterministicEmbedder(8), home, diagnostics: e -> events.Add(e))
+            Assert.Equal("quarantined", events.Where(e -> e.Kind == "calibration_load").Single().Status)
+            let failed = events.Where(e -> e.Kind == "family_load").Single()
+            Assert.Equal("quarantined", failed.Status)
+            Assert.Equal(Hashing.Sha256Hex("bad"), failed.FamilyKey)
+            Assert.Empty(Directory.GetFiles(directory, "*.json"))
+        } finally {
+            Directory.Delete(home, true)
+        }
+    }
+
+    @Fact
+    public func DiagnosticsPreserveStreamSnapshotDuringReentrantReplacement() {
+        var service DecisionService? = nil
+        var replacement ResidualChoiceFamily? = nil
+        let head = HeadBundle.Heuristic(8)
+        let instance = DecisionService(
+            head,
+            DeterministicEmbedder(8),
+            diagnostics: e -> {
+                if e.Kind == "calibration" {
+                    service!!.CommitFamily(replacement!!)
+                }
+            }
+        )
+        service = instance
+        let scorer = ResidualChoiceScorer.Create(60, 8)
+        let vectors = [][]float32{Option(0), Option(1), Option(2)}
+        let first = ResidualChoiceFamily(
+            "switch",
+            instance.TextTag,
+            scorer,
+            head.Head,
+            Option(0),
+            labels,
+            vectors,
+            1.0,
+            false,
+            true,
+            JsonObject()
+        )
+        replacement = ResidualChoiceFamily(
+            "switch",
+            instance.TextTag,
+            scorer,
+            head.Head,
+            Option(0),
+            labels,
+            vectors,
+            1.0,
+            false,
+            false,
+            JsonObject()
+        )
+        instance.CommitFamily(first)
+        let q = JsonObject()
+        q["family"] = "switch"
+        q["instructions_vec"] = Js.FromVector(Option(0))
+        q["options"] = Options()
+        q["options"]!!.AsArray().RemoveAt(2)
+        q["batch_size"] = 1
+        let index = instance.RegisterIndex(Js.FromMatrix([][]float32{Option(0), Option(1)}), Js.Parse("[\"a\",\"b\"]"))
+        let lines = List[string](instance.StreamIndex(index, q))
+        Assert.Equal(2, lines.Count)
+        for line in lines {
+            let row = Js.Parse(line)!!["rows"]!![0]!!
+            Assert.Equal("generic", Js.Str(row["scorer_type"]))
+            Assert.Equal(first.Identity, Js.Str(row["family_identity"]))
+        }
+        Assert.Equal(replacement!!.Identity, instance.Family("switch")!!.Identity)
+    }
+
     @Fact
     public func CalibrationCriteriaAreConfigurableAndReported() {
         let service = Service()
