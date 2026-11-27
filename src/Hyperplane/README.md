@@ -26,9 +26,31 @@ The library is pure managed code with no native dependencies, and is NativeAOT c
 let directory = HeadDownloader.DownloadAsync().Result
 let bundle = HeadBundle.Load(directory)
 
-// Or: use HYPERPLANE_HEAD_DIR / the default cache when present, else the uncalibrated heuristic head.
+// Or: use HYPERPLANE_HEAD_DIR when set, else the uncalibrated heuristic head.
 let resolved = HeadBundle.Resolve()
+
+let service = DecisionService(bundle)
+Console.WriteLine(service.HeadDirectory)
+Console.WriteLine(service.HeadConfigSha256)
+Console.WriteLine(service.HeadWeightsSha256)
 ```
+
+For reproducible deployments prefer `HeadBundle.Load(directory)` with an explicitly chosen directory;
+`Resolve(directory)` also loads that directory, while `Resolve()` consults the environment and falls back
+to the heuristic unless `allowHeuristic: false`. Neither discovers the default cache automatically.
+
+The service properties identify the **generic inference head snapshot**: the absolute, normalized load
+directory (not symlink-resolved), and lowercase SHA-256 values of the exact verified config and weights bytes.
+Both artifacts must appear in the manifest; all listed artifacts are checked. The manifest is not a trusted
+signature or a pin: compare both digests with independently trusted values, or use `HeadDownloader` for its
+published pins. The paths and hashes are not included in API responses or persisted; log them explicitly if
+appropriate, taking care with local path disclosure. They do not identify a fitted family scorer or prove
+which scorer answered; inspect `scorer_type` and `scorer_identity` for that.
+
+All three properties are null for heuristic or manually constructed bundles, and when the loaded head was
+modified before service construction. A service snapshots its head and provenance at construction, so later
+mutations or file changes do not change them. Copying a head into a new manually constructed bundle does not
+transfer provenance; on restart load the head again.
 
 The head is tied to the `venn-1` profile (EmbeddingGemma 2, 768 dimensions, `Classification` prompt).
 Vectors from any other reader must use an `experimental:` profile and a fitted family or the heuristic head.

@@ -18,7 +18,8 @@ numbers as Venn to be a faithful port.
 - Do not commit or package the weights. `HeadDownloader` fetches `universal.safetensors`, `config.json` and
   `manifest.json` from a pinned revision into a user cache on request (`hyperplane-server download-head`,
   `--download-head`), never at build time.
-- `HeadBundle.Load` verifies every file in `manifest.json` by SHA-256 and checks the reader pin in `config.json`.
+- `HeadBundle.Load` requires config and weights in the manifest, verifies every listed file by SHA-256,
+  and checks the reader pin in the verified config. The manifest is not itself a trust anchor.
 - `HeadBundle.Heuristic` is a no-weights fallback using the published baseline constants. Its answers are always
   `calibrated: false`.
 - An optional test runs against the real head when `HYPERPLANE_VENN1_DIR` is set.

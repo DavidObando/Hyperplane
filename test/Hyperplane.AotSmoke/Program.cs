@@ -131,6 +131,32 @@ Line("head.probabilities", string.Join(",", prepared.Probabilities(new[] { embed
 var heuristic = HeadBundle.Heuristic(Dims);
 Check("heuristic head has no MLP", heuristic.IsHeuristic && !heuristic.Head.HasNoneMlp);
 
+var headDir = Path.Combine(Directory.GetCurrentDirectory(), "aot-head-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(headDir);
+try
+{
+    var configBytes = System.Text.Encoding.UTF8.GetBytes(
+        $"{{\"reader\":{{\"id\":\"{Venn1.ReaderId}\",\"revision\":\"{Venn1.ReaderRevision}\",\"dimensions\":768}},\"baseline\":{{\"temperature\":0.5,\"none_logit\":0.1}},\"choice_temperature\":1.2}}");
+    var weightBytes = SafeTensors.Encode(new CosineAbstentionHead(0.5, 0.1, 768, 2).ToTensors());
+    var configHash = Hashing.Sha256Hex(configBytes);
+    var weightHash = Hashing.Sha256Hex(weightBytes);
+    File.WriteAllBytes(Path.Combine(headDir, "config.json"), configBytes);
+    File.WriteAllBytes(Path.Combine(headDir, "universal.safetensors"), weightBytes);
+    File.WriteAllText(Path.Combine(headDir, "manifest.json"),
+        $"{{\"sha256\":{{\"config.json\":\"{configHash}\",\"universal.safetensors\":\"{weightHash}\"}}}}");
+    var loaded = HeadBundle.Load(headDir);
+    var loadedService = new DecisionService(loaded);
+    Check("loaded head provenance", loadedService.HeadDirectory == headDir &&
+        loadedService.HeadConfigSha256 == configHash && loadedService.HeadWeightsSha256 == weightHash);
+    loaded.Head.W2[0] = 1;
+    Check("loaded head provenance snapshots mutation", loadedService.HeadWeightsSha256 == weightHash &&
+        new DecisionService(loaded).HeadWeightsSha256 is null);
+}
+finally
+{
+    Directory.Delete(headDir, true);
+}
+
 // 4. Decisions API (`/api/alpha/decisions` shape) through DecisionService.
 var bundle = new HeadBundle(null, head, HeadBundle.ChoiceTemperatureDefault, head.Temperature, head.NoneIntercept, false);
 var service = new DecisionService(bundle, embedder);
