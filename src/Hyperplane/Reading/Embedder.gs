@@ -327,10 +327,16 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability {
                 ".embedding",
                 ".embedding-partial"
             } {
-                if let entry = ReadStoredInfo(Path.Combine(d, key + suffix)) {
-                    if memory == nil || Priority(entry) > Priority(memory) {
-                        memory = entry
-                    }
+                let minimum = if let cached = memory {
+                    Priority(cached)
+                } else {
+                    -1
+                }
+                if StoredPriorityLimit(suffix) <= minimum {
+                    continue
+                }
+                if let entry = ReadStoredInfo(Path.Combine(d, key + suffix), minimum) {
+                    memory = entry
                 }
             }
             if let cached = memory {
@@ -361,21 +367,35 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability {
         return memory
     }
 
-    private func ReadStoredInfo(path string) CachedEmbedding? {
+    // Category files are written only by InfoSuffix; legacy filenames can contain any priority.
+    private func StoredPriorityLimit(suffix string) int32 -> switch suffix {
+        case ".embedding-true-complete": MaxInformationPriority
+        case ".embedding-true": 5
+        case ".embedding-false-complete": 4
+        case ".embedding-false": 3
+        case ".embedding-count": 2
+        default: MaxInformationPriority
+    }
+
+    private func ReadStoredInfo(path string, minimumPriority int32) CachedEmbedding? {
         if !File.Exists(path) {
             return nil
         }
-        let bytes = ReadFile(path)
-        if bytes.Length != 12 + Profile.Dimensions * 4 || BitConverter.ToInt32(bytes, 0) != 1 {
+        // Keep header and vector on one handle across atomic replacement, without buffering the vector for a header probe.
+        using let stream = FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1)
+        if stream.Length != 12 + Profile.Dimensions * 4 {
             return nil
         }
-        let tokens = BitConverter.ToInt32(bytes, 4)
-        let truncated = BitConverter.ToInt32(bytes, 8)
+        using let reader = BinaryReader(stream)
+        let header = reader.ReadBytes(12)
+        if header.Length != 12 || BitConverter.ToInt32(header, 0) != 1 {
+            return nil
+        }
+        let tokens = BitConverter.ToInt32(header, 4)
+        let truncated = BitConverter.ToInt32(header, 8)
         if tokens < -1 || truncated < -1 || truncated > 1 {
             return nil
         }
-        let vector = [Profile.Dimensions]float32
-        Buffer.BlockCopy(bytes, 12, vector, 0, vector.Length * 4)
         let info = if tokens == -1 && truncated == -1 {
             nil
         } else {
@@ -392,6 +412,15 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability {
                 }
             )
         }
+        if InformationPriority(info, info != nil) <= minimumPriority {
+            return nil
+        }
+        let vector = [Profile.Dimensions]float32
+        let bytes = reader.ReadBytes(vector.Length * 4)
+        if bytes.Length != vector.Length * 4 {
+            return nil
+        }
+        Buffer.BlockCopy(bytes, 0, vector, 0, bytes.Length)
         return CachedEmbedding(EmbeddingRow(vector, info), info != nil)
     }
 
@@ -469,8 +498,10 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability {
         return false
     }
 
-    private func Priority(value CachedEmbedding) int32 {
-        if let info = value.Row.Info {
+    private func Priority(value CachedEmbedding) int32 -> InformationPriority(value.Row.Info, value.InfoChecked)
+
+    private func InformationPriority(information EmbeddingInfo?, infoChecked bool) int32 {
+        if let info = information {
             if let cut = info.Truncated {
                 if cut {
                     return if info.TokenCount != nil {
@@ -489,7 +520,7 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability {
                 return 2
             }
         }
-        return if value.InfoChecked {
+        return if infoChecked {
             1
         } else {
             0

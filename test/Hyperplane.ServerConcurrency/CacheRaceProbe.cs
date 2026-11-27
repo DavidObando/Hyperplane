@@ -66,6 +66,28 @@ internal static class CacheRaceProbe
                 if (!right.HasExited) { right.Kill(true); right.WaitForExit(5000); }
             }
         }
+        using (var writer = Start(directory, "full2", "hot-false"))
+        {
+            try
+            {
+                Ready(writer);
+                var cache = new CachedEmbedder(new Reader("false"), directory: directory);
+                var initial = cache.EmbedWithInfo(["hot-false"])[0];
+                if (initial.Info?.Truncated != false || initial.Info.TokenCount != 12 ||
+                    !initial.Vector.SequenceEqual(new float[] { 1, 0 }))
+                    throw new InvalidOperationException("expected a complete false cache hit");
+                Release(writer);
+                Finished(writer);
+                var rows = cache.EmbedWithInfoAsync(["hot-false", "hot-false"]).GetAwaiter().GetResult();
+                if (rows[0].Info?.Truncated != true || rows[0].Info?.TokenCount != 45 ||
+                    !rows[0].Vector.SequenceEqual(new float[] { 0, 1 }) || !ReferenceEquals(rows[0], rows[1]))
+                    throw new InvalidOperationException("hot cache missed a cross-process warning or mismatched its vector");
+            }
+            finally
+            {
+                if (!writer.HasExited) { writer.Kill(true); writer.WaitForExit(5000); }
+            }
+        }
         Console.WriteLine("cross-process cache races passed");
     }
 
@@ -133,6 +155,7 @@ internal static class CacheRaceProbe
                 "true" => new EmbeddingRow([0, 1], new EmbeddingInfo(null, true)),
                 "full1" => new EmbeddingRow([1, 0], new EmbeddingInfo(23, true)),
                 "full2" => new EmbeddingRow([0, 1], new EmbeddingInfo(45, true)),
+                "false" => new EmbeddingRow([1, 0], new EmbeddingInfo(12, false)),
                 _ => new EmbeddingRow([1, 0], new EmbeddingInfo(23, null))
             }).ToArray();
             beforeReturn?.Invoke();

@@ -46,8 +46,8 @@ public class CountingReader : IEmbedder {
     }
 }
 
-public class InformedReader : IEmbedderWithInfo {
-    private let reader DeterministicEmbedder = DeterministicEmbedder(2)
+public class InformedReader(dimensions int32 = 2) : IEmbedderWithInfo {
+    private let reader DeterministicEmbedder = DeterministicEmbedder(dimensions)
     public var Calls int32 = 0
     public var VectorCalls int32 = 0
     public var AsyncVectorCalls int32 = 0
@@ -159,6 +159,146 @@ public class PartialRaceReader : IEmbedderWithInfo {
 }
 
 public class CachedEmbedderTests {
+    private func StoredRow(tokens int32, truncated int32, vector[]float32)[]byte {
+        let bytes = [12 + vector.Length * 4]byte
+        Buffer.BlockCopy(BitConverter.GetBytes(1), 0, bytes, 0, 4)
+        Buffer.BlockCopy(BitConverter.GetBytes(tokens), 0, bytes, 4, 4)
+        Buffer.BlockCopy(BitConverter.GetBytes(truncated), 0, bytes, 8, 4)
+        Buffer.BlockCopy(vector, 0, bytes, 12, vector.Length * 4)
+        return bytes
+    }
+
+    @Fact
+    public func CompleteFalseHotHitsSkipTheirFilesButSeeExternalWarnings() {
+        let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
+        let locked = List[FileStream]()
+        try {
+            let reader = InformedReader()
+            let cache = CachedEmbedder(reader, directory: directory)
+            let initial = cache.EmbedWithInfo([]string{"hi", "ok"})
+            for text in[]string{"hi", "ok"} {
+                let path = Path.Combine(
+                    directory,
+                    EmbeddingKeys.Key(reader.Profile, text) + ".embedding-false-complete"
+                )
+                locked.Add(FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None))
+            }
+            let sync = cache.EmbedWithInfo([]string{"hi", "ok", "hi"})
+            let asyncRows = cache.EmbedWithInfoAsync([]string{"ok", "hi", "ok"}).GetAwaiter().GetResult()
+            Assert.Same(initial[0], sync[0])
+            Assert.Same(sync[0], sync[2])
+            Assert.Same(initial[1], asyncRows[0])
+            Assert.Same(asyncRows[0], asyncRows[2])
+            let warning = [20]byte
+            Buffer.BlockCopy(BitConverter.GetBytes(1), 0, warning, 0, 4)
+            Buffer.BlockCopy(BitConverter.GetBytes(19), 0, warning, 4, 4)
+            Buffer.BlockCopy(BitConverter.GetBytes(1), 0, warning, 8, 4)
+            Buffer.BlockCopy([]float32{0, 1}, 0, warning, 12, 8)
+            let warningPath = Path.Combine(
+                directory,
+                EmbeddingKeys.Key(reader.Profile, "hi") + ".embedding-true-complete"
+            )
+            File.WriteAllBytes(warningPath, warning)
+            let updated = cache.EmbedWithInfoAsync([]string{"ok", "hi", "hi"}).GetAwaiter().GetResult()
+            Assert.Same(initial[1], updated[0])
+            Assert.Same(updated[1], updated[2])
+            Assert.True(updated[1].Info!!.Truncated!!)
+            Assert.Equal(19, updated[1].Info!!.TokenCount!!)
+            Assert.Equal([]float32{0, 1}, updated[1].Vector)
+            Assert.Equal(1, reader.Calls)
+        } finally {
+            for stream in locked {
+                stream.Dispose()
+            }
+            if Directory.Exists(directory) {
+                Directory.Delete(directory, true)
+            }
+        }
+    }
+
+    @Fact
+    public func LowerAndEqualLegacyHeadersDoNotAllocateFullVectors() {
+        let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
+        try {
+            let reader = InformedReader(65536)
+            let cache = CachedEmbedder(reader, directory: directory)
+            let initial = cache.EmbedWithInfo([]string{"hi"})[0]
+            let key = EmbeddingKeys.Key(reader.Profile, "hi")
+            let vector = [65536]float32
+            vector[0] = 1
+            File.WriteAllBytes(Path.Combine(directory, key + ".embedding"), StoredRow(2, 0, vector))
+            File.WriteAllBytes(Path.Combine(directory, key + ".embedding-partial"), StoredRow(99, -1, vector))
+            cache.EmbedWithInfo([]string{"hi"})
+            let before = GC.GetAllocatedBytesForCurrentThread()
+            for i in 0 ... 4 {
+                cache.EmbedWithInfo([]string{"hi", "hi"})
+            }
+            let allocated = GC.GetAllocatedBytesForCurrentThread() - before
+            Assert.True(allocated < 131072L, "Legacy headers allocated $allocated bytes")
+            Assert.Same(initial, cache.EmbedWithInfo([]string{"hi"})[0])
+            File.WriteAllBytes(Path.Combine(directory, key + ".embedding"), StoredRow(-2, 1, vector))
+            File.WriteAllBytes(Path.Combine(directory, key + ".embedding-partial"), StoredRow(2, 2, vector))
+            Assert.Same(initial, cache.EmbedWithInfo([]string{"hi"})[0])
+            vector[0] = 0
+            vector[1] = 1
+            File.WriteAllBytes(Path.Combine(directory, key + ".embedding-partial"), StoredRow(-1, 1, vector))
+            let warning = cache.EmbedWithInfoAsync([]string{"hi"}).GetAwaiter().GetResult()[0]
+            Assert.True(warning.Info!!.Truncated!!)
+            Assert.Null(warning.Info!!.TokenCount)
+            Assert.Equal(0F, warning.Vector[0])
+            Assert.Equal(1F, warning.Vector[1])
+            Assert.Equal(1, reader.Calls)
+        } finally {
+            if Directory.Exists(directory) {
+                Directory.Delete(directory, true)
+            }
+        }
+    }
+
+    @Fact
+    public func LegacyHeaderAndVectorStayPairedAcrossAtomicReplacement() {
+        for suffix in[]string{".embedding", ".embedding-partial"} {
+            for asynchronous in[]bool{false, true} {
+                let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
+                try {
+                    let reader = InformedReader()
+                    let cache = CachedEmbedder(reader, directory: directory)
+                    let path = Path.Combine(directory, EmbeddingKeys.Key(reader.Profile, "hi") + suffix)
+                    let replacement = path + ".replacement"
+                    File.WriteAllBytes(path, StoredRow(2, 0, []float32{1, 0}))
+                    File.WriteAllBytes(replacement, StoredRow(19, 1, []float32{0, 1}))
+                    reader.ProfileAccesses = 0
+                    reader.OnProfile = () -> {
+                        // The vector allocation follows header parsing while the original file is still open.
+                        if reader.ProfileAccesses == 3 {
+                            reader.OnProfile = nil
+                            File.Move(replacement, path, true)
+                        }
+                    }
+                    let first = if asynchronous {
+                        cache.EmbedWithInfoAsync([]string{"hi", "hi"}).GetAwaiter().GetResult()
+                    } else {
+                        cache.EmbedWithInfo([]string{"hi", "hi"})
+                    }
+                    Assert.Null(reader.OnProfile)
+                    Assert.Same(first[0], first[1])
+                    Assert.False(first[0].Info!!.Truncated!!)
+                    Assert.Equal(2, first[0].Info!!.TokenCount!!)
+                    Assert.Equal([]float32{1, 0}, first[0].Vector)
+                    let next = cache.EmbedWithInfo([]string{"hi"})[0]
+                    Assert.True(next.Info!!.Truncated!!)
+                    Assert.Equal(19, next.Info!!.TokenCount!!)
+                    Assert.Equal([]float32{0, 1}, next.Vector)
+                    Assert.Equal(0, reader.Calls)
+                } finally {
+                    if Directory.Exists(directory) {
+                        Directory.Delete(directory, true)
+                    }
+                }
+            }
+        }
+    }
+
     @Fact
     public func CachedDuplicatesReadDiskOnceInAllHitAndMixedBatches() {
         for asynchronous in[]bool{false, true} {
