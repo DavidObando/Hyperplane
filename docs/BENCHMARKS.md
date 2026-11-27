@@ -13,6 +13,9 @@ synthetic data. Nothing is downloaded and no reader model is loaded, so the numb
   `Stopwatch`; the table reports mean, lower median (p50) and minimum wall time. Family fits use
   `--fit-iterations` and skip warmup (except the cheap C = 1 linear fit, which also warms the shared numerics).
   Throughput is work units per second at the mean time.
+- **Allocation.** Bytes/op uses `GC.GetAllocatedBytesForCurrentThread` around the timed loop and sample
+  sorting (the latter's small allocation is amortized across iterations); concurrent workers' allocations
+  are not included. It measures managed allocation, not retained memory or native memory.
 - **Suites.**
   - `geometric`: `RegisterIndex` from JSON, `NearestReference` through `DecisionService.Decide`, and the
     `SpaceOps` kernels behind `SetMembership` (leave-one-out k-NN cutoff), odd-one-out (`knn5`) and
@@ -22,7 +25,8 @@ synthetic data. Nothing is downloaded and no reader model is loaded, so the numb
   - `family`: `LinearChoiceFamily.Fit` (fixed C = 1 and the default 5-value C grid) and `RegressionFamily.Fit`
     (`ridge`, `kernel_ridge`), each with K-fold CV.
   - `family-decide`: fit a linear choice family once (C = 1, seed 0, `--folds`), commit it to the service,
-    then time `DecisionService.Decide` with either an inline question or a registered `question_ref`. Setup,
+    then time `DecisionService.Decide` with an inline question, a registered `question_ref`, or the typed
+    vector and reference overload. Setup,
     fitting, registration and validation are outside the timed region. The harness verifies fitted provenance,
     family identity and matching probabilities before timing, so it cannot silently measure the generic head.
     Each call uses the same prebuilt JSON DOM with one vector state and one choice question; the timing includes
@@ -45,6 +49,30 @@ Options: `--suite geometric,head,family,family-decide`, `--dims`, `--clusters`, 
 `--fit-iterations`, `--warmup`, `--seed`.
 
 ## Results
+
+### Decision path, d=768
+
+On the same i7-13800H, Ubuntu 26.04.1 x64, .NET 10.0.15 and Gsharp.NET.Sdk 0.5.812, Release,
+seed 7, 80 fit rows and 4 classes, the following individual runs compare the freshly fetched baseline with
+the new implementation. The baseline uses 20 warmups and 200 calls; the new run uses 50 warmups and
+500 calls. The typed overload did not exist in the baseline. This is a microbenchmark, not a controlled
+latency study; the shared host, JIT and GC can affect timings.
+
+```bash
+dotnet run --project bench/Hyperplane.Bench -c Release -- --suite family-decide --dims 768 --fit-rows 80 --iterations 500 --warmup 50
+```
+
+| Path | Baseline mean ms | Baseline bytes/op | New mean ms | New bytes/op |
+|---|---:|---:|---:|---:|
+| Inline JSON | 1.055 | 1,103,839 | 0.396 | 45,885 |
+| Registered JSON | 0.281 | 354,454 | 0.079 | 12,597 |
+| Registered typed vector | — | — | 0.054 | 13,445 |
+
+The warm-cache regression test budgets **<100,000 bytes/inline call** and **<30,000 bytes/typed call**
+at d=768 with four options and a heuristic head. These ceilings allow runtime and fixture variation above the observed allocations
+while remaining far below the old JSON costs. The test measures calling-thread managed allocation; it does
+not budget cold binding, text embedding, wire parsing or other configurations. Content comparison is still
+linear in the question size; the small cache deliberately trades hit rate for bounded retention.
 
 ### Fitted-family decisions
 

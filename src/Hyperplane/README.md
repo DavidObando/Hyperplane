@@ -195,6 +195,18 @@ data from the intended task. A dedicated pointwise family or rank question remai
 Inline prepared scorers have a 1024-entry cache with simple capacity eviction. Registered `question_ref`
 handles are stored separately and survive cache eviction. `PreparedCount` reports cache residency;
 `PrewarmCount` is the cumulative number of constructed scorers, including rebuilds after eviction.
+For repeated decisions over a single untagged vector and a registered question, use
+`service.Decide(state, questionRef, cancellationToken)` with a `float[]`/`[]float32`. It returns the same
+response as a JSON request with that vector and a question named `q`; the state must have the service's
+dimension, finite coordinates and nonzero norm. It is copied and cannot represent tagged features, text,
+multiple states or question overrides; use the JSON API for those.
+
+Each registry generation also retains up to four small resolved question plans. Inline Choice plans are
+matched by content, not object identity, so sequential mutations are detected; questions requiring
+embedding, custom families, large questions and unsupported shapes follow the normal path. Registered
+references can also use this cache. It is bounded by four entries, 32,768 JSON nodes and 131,072 string,
+key and parsed-number characters per retained tree, with a maximum depth of 64. Publishing a new registry
+generation discards these plans. Do not mutate a JSON request or state array concurrently with a decision.
 Embedding, scorer binding and fitting run outside registry locks. Each `Decide` or `StreamIndex` captures one
 registry generation, including families, question handles, calibrations and indexes; in-flight work can finish
 against that generation after a replacement or deletion. A stream retains its generation when enumerated.

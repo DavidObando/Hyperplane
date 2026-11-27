@@ -5,6 +5,7 @@ import System.Collections.Generic
 import System.IO
 import System.Linq
 import System.Text
+import System.Text.Json
 import System.Text.Json.Nodes
 import System.Threading
 
@@ -70,6 +71,16 @@ internal data class ScopedCalibration(
     Calibrated bool, Report JsonObject
 )
 
+internal data class InlinePlan(
+    Input JsonObject,
+    RequestFamily string?,
+    Question JsonObject,
+    Kind string,
+    Threshold float64?,
+    Entry IFamily?,
+    Resolved ResolvedQuestion?
+)
+
 // Registry dictionaries are detached at publication; built-in entries are privately owned.
 internal class DecisionRegistry {
     public let Indexes Dictionary[string, IndexEntry]
@@ -81,6 +92,7 @@ internal class DecisionRegistry {
     public let Scoped Dictionary[string, ScopedCalibration]
     public let Cache Dictionary[string, IChoiceScorer]
     public let CacheGate Object = Object()
+    public let InlinePlans List[InlinePlan] = List[InlinePlan]()
 
     public init(indexes Dictionary[string, IndexEntry], questions Dictionary[string, RegisteredQuestion],
         families Dictionary[string, IFamily], identities Dictionary[IFamily, string], bindings Dictionary[string, string],
@@ -2921,13 +2933,146 @@ public class DecisionService {
 
     // ---- Decide --------------------------------------------------------------------------------------------
 
-    public func DecideBatch(states JsonNode?, questions JsonNode?, epsilon []?float64 = nil, rng Rng? = nil, cancellationToken CancellationToken = default(CancellationToken)) JsonObject {
+    public func DecideBatch(
+        states JsonNode?,
+        questions JsonNode?,
+        epsilon[]?float64 = nil,
+        rng Rng? = nil,
+        cancellationToken CancellationToken = default(CancellationToken)
+    ) JsonObject {
         using let operation = OperationScope.Enter(cancellationToken)
         return Outcomes.DecideBatch(states, questions, epsilon, rng, OperationScope.Token)
     }
 
     // Answers the named questions in `request` about its `state`.
     public func Decide(request JsonNode?, cancellationToken CancellationToken = default(CancellationToken)) JsonObject {
+        return DecideCore(request, nil, cancellationToken)
+    }
+
+    // Answers a registered question named "q" using an untagged numeric state.
+    public func Decide(
+        state[]?float32,
+        questionRef string,
+        cancellationToken CancellationToken = default(CancellationToken)
+    ) JsonObject {
+        using let operation = OperationScope.Enter(cancellationToken)
+        guard let vector = state else {
+            throw ContractError("invalid_vector", "Expected finite $Dimensions-dimensional vectors")
+        }
+        if vector.Length != Dimensions || !VectorMath.IsFinite(vector) {
+            throw ContractError("invalid_vector", "Expected finite $Dimensions-dimensional vectors")
+        }
+        if VectorMath.Norm(vector) <= 1e-12 {
+            throw ContractError("zero_vector", "Zero vectors are not valid embeddings")
+        }
+        let question = JsonObject()
+        question["question_ref"] = questionRef
+        let named = JsonObject()
+        named["q"] = question
+        let request = JsonObject()
+        request["questions"] = named
+        return DecideCore(request, vector.ToArray(), OperationScope.Token)
+    }
+
+    // Bound retained JSON by both node count and string/key length, without serializing caller data.
+    private func Cacheable(root JsonNode?) bool {
+        let pending = List[JsonNode?]{root}
+        let depths = List[int32]{0}
+        var count = 0
+        var characters = 0
+        while pending.Count > 0 {
+            OperationScope.Check()
+            let last = pending.Count - 1
+            let node = pending[last]
+            let depth = depths[last]
+            pending.RemoveAt(last)
+            depths.RemoveAt(last)
+            count += 1
+            if count > 32768 || depth > 64 {
+                return false
+            }
+            if let obj = Js.Obj(node) {
+                for kv in obj {
+                    characters += kv.Key.Length
+                    pending.Add(kv.Value)
+                    depths.Add(depth + 1)
+                    if pending.Count + count > 32768 || characters > 131072 {
+                        return false
+                    }
+                }
+            } else if let array = Js.Arr(node) {
+                if array.Count + pending.Count + count > 32768 {
+                    return false
+                }
+                for item in array {
+                    pending.Add(item)
+                    depths.Add(depth + 1)
+                }
+            } else if Js.Kind(node) == JsonValueKind.String {
+                characters += Js.Str(node)!!.Length
+            } else if Js.Kind(node) == JsonValueKind.Number {
+                if node!!.AsValue().TryGetValue[JsonElement](out let number) {
+                    characters += number.GetRawText().Length
+                }
+            }
+            if characters > 131072 {
+                return false
+            }
+        }
+        return true
+    }
+
+    // JsonNode's numeric equality can equate signed zero, which has observable canonical semantics.
+    private func SameContent(a JsonNode?, b JsonNode?) bool {
+        if !JsonNode.DeepEquals(a, b) {
+            return false
+        }
+        let left = List[JsonNode?]{a}
+        let right = List[JsonNode?]{b}
+        var visited = 0
+        while left.Count > 0 {
+            visited += 1
+            if visited % 128 == 0 {
+                OperationScope.Check()
+            }
+            let i = left.Count - 1
+            let x = left[i]
+            let y = right[i]
+            left.RemoveAt(i)
+            right.RemoveAt(i)
+            if let obj = Js.Obj(x) {
+                let other = y!!.AsObject()
+                if (obj.Options?.PropertyNameCaseInsensitive ?? false) !=
+                (other.Options?.PropertyNameCaseInsensitive ?? false) {
+                    return false
+                }
+                for kv in obj {
+                    if !other.ContainsKey(kv.Key) {
+                        return false
+                    }
+                    left.Add(kv.Value)
+                    right.Add(other[kv.Key])
+                }
+            } else if let array = Js.Arr(x) {
+                let other = y!!.AsArray()
+                for j in 0 ... array.Count {
+                    left.Add(array[j])
+                    right.Add(other[j])
+                }
+            } else if Js.Kind(x) == JsonValueKind.Number {
+                try {
+                    if BitConverter.DoubleToInt64Bits(Js.Num(x)!!) != BitConverter.DoubleToInt64Bits(Js.Num(y)!!) {
+                        return false
+                    }
+                } catch (Exception) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    private func DecideCore(request JsonNode?, typedState[]?float32, cancellationToken CancellationToken) JsonObject {
         using let operation = OperationScope.Enter(cancellationToken)
         let snapshot = Registry()
         guard let body = Js.Obj(request) else {
@@ -2979,7 +3124,7 @@ public class DecisionService {
                 index = SnapshotIndex(snapshot, Js.Str(so["index_ref"]))
             }
         }
-        var texts []?string = nil
+        var texts[]?string = nil
         if let s = Js.Str(state) {
             texts = []string{s}
         } else if let so = stateObject {
@@ -2991,7 +3136,9 @@ public class DecisionService {
                 }
             }
         }
-        let values = if let ix = index {
+        let values = if let vector = typedState {
+            StateValue([][]float32{vector}, false)
+        } else if let ix = index {
             let stateValue = StateValue(ix.Vectors, true)
             stateValue.SetTag(ix.Tag)
             stateValue.InputKind = ix.InputKind
@@ -3011,35 +3158,129 @@ public class DecisionService {
         } else {
             nil
         }
-        let normalized = JsonObject()
+        let normalized = Dictionary[string, JsonNode?]()
+        let cachedPlans = Dictionary[string, InlinePlan]()
+        let candidates = Dictionary[string, JsonObject]()
         let questionReaders = Dictionary[string, ReaderIdentity]()
         for kv in named {
             normalized[kv.Key] = if let q = Js.Obj(kv.Value) {
-                let kind = Js.Str(Js.Get(q, "type"))
-                if kind == "PopulationShift" || kind == "SetMembership" {
-                    CheckSpaceRows(values.Rows.Length)
-                }
-                let reads = List[bool]()
-                let result = ReadQuestion(q, revision, reads)
-                var reader = if reads.Count > 0 { ActualReaderIdentity() } else { nil }
-                if let handle = Js.Str(Js.Get(q, "question_ref")) {
-                    if snapshot.Questions.TryGetValue(handle, out let registered) {
-                        reader = registered.ReaderIdentity
+                var hit InlinePlan? = nil
+                var eligible = false
+                if Dimensions <= 2048 {
+                    if let reference = Js.Str(Js.Get(q, "question_ref")) {
+                        if snapshot.Questions.TryGetValue(reference, out let registered) {
+                            if let options = Js.Arr(registered.Definition["options"]) && options.Count <= 16 {
+                                eligible = true
+                            }
+                        }
+                    } else if (Js.Str(Js.Get(q, "type")) ?? "Choice") == "Choice" {
+                        if let options = Js.Arr(q["options"]) && options.Count <= 16 {
+                            eligible = true
+                            for option in options {
+                                if let item = Js.Obj(option) {
+                                    if item.ContainsKey("label") && Js.Str(item["label"]) == nil {
+                                        eligible = false
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if eligible {
+                        lock snapshot.CacheGate {
+                            for item in snapshot.InlinePlans {
+                                OperationScope.Check()
+                                if item.RequestFamily == family && SameContent(item.Input, q) {
+                                    hit = item
+                                    break
+                                }
+                            }
+                        }
                     }
                 }
-                if let identity = reader { questionReaders[kv.Key] = identity }
-                result
+                if let found = hit {
+                    cachedPlans[kv.Key] = found
+                    if let reference = Js.Str(Js.Get(q, "question_ref")) {
+                        if snapshot.Questions.TryGetValue(reference, out let registered) {
+                            if let identity = registered.ReaderIdentity {
+                                questionReaders[kv.Key] = identity
+                            }
+                        }
+                    }
+                    found.Question as JsonNode
+                } else {
+                    let kind = Js.Str(Js.Get(q, "type"))
+                    if kind == "PopulationShift" || kind == "SetMembership" {
+                        CheckSpaceRows(values.Rows.Length)
+                    }
+                    let reads = List[bool]()
+                    let result = ReadQuestion(q, revision, reads)
+                    var reader = if reads.Count > 0 {
+                        ActualReaderIdentity()
+                    } else {
+                        nil
+                    }
+                    if let handle = Js.Str(Js.Get(q, "question_ref")) {
+                        if snapshot.Questions.TryGetValue(handle, out let registered) {
+                            reader = registered.ReaderIdentity
+                        }
+                    }
+                    if let identity = reader {
+                        questionReaders[kv.Key] = identity
+                    }
+                    if reads.Count == 0 && eligible && Cacheable(q) && Cacheable(result) {
+                        candidates[kv.Key] = q.DeepClone().AsObject()
+                    }
+                    result
+                }
             } else {
                 Js.Clone(kv.Value)
             }
         }
         for kv in normalized {
             OperationScope.Check()
-            let answer = AnswerQuestion(kv.Value, family, values, index, texts, revision, snapshot, events)
+            var plan InlinePlan? = nil
+            if cachedPlans.TryGetValue(kv.Key, out let cached) {
+                plan = cached
+            }
+            if candidates.TryGetValue(kv.Key, out let input) {
+                let (q, kind, threshold, entry, resolved) = PlanQuestion(kv.Value, family, snapshot)
+                plan = InlinePlan(input, family, q, kind, threshold, entry, resolved)
+            }
+            let answer = AnswerQuestion(kv.Value, family, values, index, texts, revision, snapshot, events, plan)
+            if plan != nil && candidates.ContainsKey(kv.Key) &&
+                (plan.Entry == nil || FamilySnapshot.IsBuiltin(plan.Entry)) &&
+                Cacheable(plan.Question) {
+                OperationScope.Check()
+                lock snapshot.CacheGate {
+                    OperationScope.Check()
+                    var duplicate = false
+                    for item in snapshot.InlinePlans {
+                        if item.RequestFamily == family && SameContent(item.Input, plan.Input) {
+                            duplicate = true
+                            break
+                        }
+                    }
+                    if !duplicate {
+                        if snapshot.InlinePlans.Count >= 4 {
+                            snapshot.InlinePlans.RemoveAt(0)
+                        }
+                        snapshot.InlinePlans.Add(plan)
+                    }
+                }
+            }
             ApplyTextInformation(answer, values)
-            var reader = if values.EmbeddingRows != nil { ActualReaderIdentity() } else { index?.ReaderIdentity }
-            if questionReaders.TryGetValue(kv.Key, out let questionReader) { reader = questionReader }
-            if let identity = reader { answer["reader_identity"] = identity.ToJson() }
+            var reader = if values.EmbeddingRows != nil {
+                ActualReaderIdentity()
+            } else {
+                index?.ReaderIdentity
+            }
+            if questionReaders.TryGetValue(kv.Key, out let questionReader) {
+                reader = questionReader
+            }
+            if let identity = reader {
+                answer["reader_identity"] = identity.ToJson()
+            }
             answers[kv.Key] = answer
         }
         let onDemand = Js.Str(state) != nil ||
@@ -3165,10 +3406,15 @@ public class DecisionService {
         texts[]?string,
         revision string,
         snapshot DecisionRegistry,
-        events List[DecisionDiagnostic]?
+        events List[DecisionDiagnostic]?,
+        cached InlinePlan? = nil
     ) JsonObject {
         OperationScope.Check()
-        let (question, kind, threshold, entry, resolved) = PlanQuestion(node, requestFamily, snapshot)
+        let (question, kind, threshold, entry, resolved) = if let plan = cached {
+            (plan.Question, plan.Kind, plan.Threshold, plan.Entry, plan.Resolved)
+        } else {
+            PlanQuestion(node, requestFamily, snapshot)
+        }
         if let family = entry {
             CheckFamilyFeatures(family, values.Tag)
         }

@@ -12,7 +12,17 @@ import System.Threading
 import System.Threading.Tasks
 
 // One timed benchmark: wall-clock statistics over the timed iterations plus an optional work count for rates.
-public data class BenchRow(Suite string, Name string, Size string, MeanMs float64, P50Ms float64, MinMs float64, Work float64, Unit string)
+public data class BenchRow(
+    Suite string,
+    Name string,
+    Size string,
+    MeanMs float64,
+    P50Ms float64,
+    MinMs float64,
+    Work float64,
+    Unit string,
+    Bytes float64
+)
 
 // Headless benchmarks over synthetic clustered unit vectors. Nothing is downloaded; the generic head has random
 // weights, so the numbers measure cost, not accuracy.
@@ -20,18 +30,40 @@ public shared class Benchmarks {
     private func Elapsed(start int64) float64 -> float64(Stopwatch.GetTimestamp() - start) * 1000.0 / float64(Stopwatch.Frequency)
 
     // Runs `action` warmup times untimed, then `iterations` times timed. `work` is units per iteration (rows, ...).
-    private func Measure(rows List[BenchRow], suite string, name string, size string, warmup int32, iterations int32, work float64, unit string, action Action) {
+    private func Measure(
+        rows List[BenchRow],
+        suite string,
+        name string,
+        size string,
+        warmup int32,
+        iterations int32,
+        work float64,
+        unit string,
+        action Action
+    ) {
         for _ in 0 ... warmup {
             action()
         }
         let samples = [iterations]float64
+        let allocated = GC.GetAllocatedBytesForCurrentThread()
         for i in 0 ... iterations {
             let start = Stopwatch.GetTimestamp()
             action()
             samples[i] = Elapsed(start)
         }
         let sorted = samples.OrderBy(x -> x).ToArray()
-        let row = BenchRow(suite, name, size, samples.Average(), sorted[(sorted.Length - 1) / 2], sorted[0], work, unit)
+        let bytes = float64(GC.GetAllocatedBytesForCurrentThread() - allocated) / float64(iterations)
+        let row = BenchRow(
+            suite,
+            name,
+            size,
+            samples.Average(),
+            sorted[(sorted.Length - 1) / 2],
+            sorted[0],
+            work,
+            unit,
+            bytes
+        )
         rows.Add(row)
         Console.Error.WriteLine("  ${suite}/${name} [$size]: ${row.MeanMs:F3} ms")
     }
@@ -264,7 +296,8 @@ public shared class Benchmarks {
         let named = JsonObject()
         named["q"] = Js.Clone(question)
         let request = JsonObject()
-        request["state"] = Js.FromVector(Clustered(rng, centers, 1, 1.0)[0])
+        let state = Clustered(rng, centers, 1, 1.0)[0]
+        request["state"] = Js.FromVector(state)
         request["questions"] = named
         let answer = service.Decide(request)["answers"]!!["q"]!!
         if family.Identity == nil || Js.Str(answer["scorer_type"]) != "family" || Js.Str(
@@ -310,6 +343,23 @@ public shared class Benchmarks {
             "decisions",
             () -> {
                 service.Decide(request)
+            }
+        )
+        let typedAnswer = service.Decide(state, reference)["answers"]!!["q"]!!
+        if Js.Write(typedAnswer) != Js.Write(preparedAnswer) {
+            throw InvalidOperationException("Typed benchmark did not match the registered JSON decision")
+        }
+        Measure(
+            rows,
+            "family-decide",
+            "typed Choice (Decide)",
+            size,
+            o.Warmup,
+            o.Iterations,
+            1.0,
+            "decisions",
+            () -> {
+                service.Decide(state, reference)
             }
         )
     }
@@ -408,13 +458,21 @@ public shared class Benchmarks {
         output.WriteLine("## Hyperplane benchmarks")
         output.WriteLine()
         output.WriteLine("- CPU: ${Cpu()} (${Environment.ProcessorCount} logical cores)")
-        output.WriteLine("- Runtime: .NET ${Environment.Version} on ${RuntimeInformation.OSDescription} (${RuntimeInformation.ProcessArchitecture})")
-        output.WriteLine("- Data: synthetic clustered unit vectors, d=${o.Dimensions}, seed ${o.Seed}; warmup ${o.Warmup}, iterations ${o.Iterations} (fits ${o.FitIterations})")
+        output.WriteLine(
+            "- Runtime: .NET ${Environment.Version} on ${RuntimeInformation.OSDescription} (${RuntimeInformation.ProcessArchitecture})"
+        )
+        output.WriteLine(
+            "- Data: synthetic clustered unit vectors, d=${o.Dimensions}, seed ${o.Seed}; warmup ${o.Warmup}, iterations ${o.Iterations} (fits ${o.FitIterations})"
+        )
         output.WriteLine()
-        output.WriteLine("| Suite | Benchmark | Size | Mean ms | p50 ms | Min ms | Throughput |")
-        output.WriteLine("|---|---|---|---:|---:|---:|---:|")
+        output.WriteLine(
+            "| Suite | Benchmark | Size | Mean ms | p50 ms | Min ms | Throughput | Bytes/op (calling thread) |"
+        )
+        output.WriteLine("|---|---|---|---:|---:|---:|---:|---:|")
         for r in rows {
-            output.WriteLine("| ${r.Suite} | ${r.Name} | ${r.Size} | ${r.MeanMs:F3} | ${r.P50Ms:F3} | ${r.MinMs:F3} | ${Rate(r)} |")
+            output.WriteLine(
+                "| ${r.Suite} | ${r.Name} | ${r.Size} | ${r.MeanMs:F3} | ${r.P50Ms:F3} | ${r.MinMs:F3} | ${Rate(r)} | ${r.Bytes:F0} |"
+            )
         }
         output.WriteLine()
         output.WriteLine("Total wall time: ${total.Elapsed.TotalSeconds:F1} s")
