@@ -159,7 +159,8 @@ finally
 
 // 4. Decisions API (`/api/alpha/decisions` shape) through DecisionService.
 var bundle = new HeadBundle(null, head, HeadBundle.ChoiceTemperatureDefault, head.Temperature, head.NoneIntercept, false);
-var service = new DecisionService(bundle, embedder);
+var diagnostics = new List<DecisionDiagnostic>();
+var service = new DecisionService(bundle, embedder, diagnostics: diagnostics.Add);
 var featureTag = new VectorTag(service.Profile.Id, service.Revision, "features", Dims, new[] { "host" });
 var featureState = new JsonObject
 {
@@ -201,6 +202,10 @@ var native = service.Decide(new JsonObject
     ["questions"] = new JsonObject { ["q"] = Js.Clone(choice) },
 });
 Line("decide.choice", Canon(native["answers"]));
+var diagnostic = diagnostics.Last(e => e.Kind == "calibration");
+Check("diagnostics scorer identity", diagnostic.Status == "inactive" &&
+    diagnostic.ScorerIdentity == Js.Str(native["answers"]!["q"]!["scorer_identity"]));
+Line("diagnostics.head", diagnostics.First(e => e.Kind == "head").ScorerIdentity!);
 
 var rows = new float[40][];
 var ids = new string[rows.Length];

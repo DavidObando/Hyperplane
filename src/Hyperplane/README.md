@@ -76,6 +76,49 @@ It is a scoring requirement, not a calibration guarantee; identities and calibra
 unchanged. Replacing or deleting a family rebinds registered questions even if they require its scorer;
 subsequent strict requests fail if the new binding is generic. It does not apply to regression or geometry questions.
 
+### Diagnostics
+
+Pass an optional `Action<DecisionDiagnostic>` as `diagnostics` to `DecisionService` (no logging dependency):
+
+```csharp
+var service = new DecisionService(diagnostics: e =>
+    Console.WriteLine($"{e.Kind} {e.Status} {e.FamilyKey} {e.ScorerIdentity}"));
+```
+
+Events have `Kind`, `Status`, nullable `FamilyKey`, `FamilyIdentity`, and `ScorerIdentity`. `FamilyKey`
+is SHA-256 of the UTF-8 family name (including the empty name); it is an identifier, not anonymization
+against dictionary attacks. Built-in family and built-in or generic scorer identities match the digests
+reported in answers. Event identifiers only retain 64-character hexadecimal values, normalized to lowercase;
+other custom family or scorer identities become null, without changing answer metadata. Hexadecimal shape
+does not prove an identity is a genuine digest. The head event's `ScorerIdentity` instead
+identifies the generic configuration, not a particular served scorer. Digests are lowercase and deterministic.
+Events never include names, paths, input text, labels, vectors, exception messages or calibration data.
+
+| Kind | Status and timing |
+| --- | --- |
+| `head` | `heuristic`, `verified`, or `unverified`; after the constructor publishes its snapshot. The hook observes the supplied/resolved bundle, not earlier `HeadBundle` loading failures. |
+| `family_load` | `loaded`, `quarantined`, `invalid` (quarantine failed), `incompatible`, or `unavailable`; after startup publication. Failed manifests use the manifest basename as key if it is a SHA-256, otherwise its SHA-256. |
+| `calibration_load` | `absent`, `loaded`, `quarantined`, or `invalid` (quarantine failed); after startup publication. `loaded` does not mean applicable to a particular answer. |
+| `family_change` | `committed` or `deleted`, after successful publication. |
+| `calibration_change` | `installed` or `deleted`, after successful publication; an installed scoped artifact may still be inapplicable or uncalibrated. |
+| `calibration` | `active` if the served answer's `calibrated` flag is true, otherwise `inactive`; once per option-scored question with at least one row. |
+| `scorer_fallback` | `k2` for a registered choice family with K=2 fallback, `family_missing` for an unregistered nonempty name, otherwise `generic` when a registered family actually served a generic scorer; accompanies `calibration`. The default unnamed generic scorer is not a fallback event. |
+
+Decision events are delivered only after a successful complete `Decide` response, not during preparation,
+registration, rejected strict requests or failed decisions. A stream emits events once per enumeration, after
+its first batch is computed and before it is yielded; empty, unenumerated, or failed-before-first-batch
+streams emit none. Later cancellation/failure does not retract events. Scorer and calibration fields refer
+to the captured snapshot and first row (all rows in that stream share its input tag). Regression, geometry,
+and outcome decisions do not produce these events. Legacy stderr warnings remain unchanged.
+
+Callbacks are synchronous, may run concurrently, and must be fast and thread-safe. They run outside service
+locks and writer leases, after publication or successful scoring; concurrent publications can make the current
+registry newer than an event. There is no global ordering. Callbacks may reenter the service; diagnostics
+generated inside the callback's execution context are suppressed to prevent recursion (including context
+flow to child tasks). Callback `Exception`s are swallowed; callbacks must not rely on delivery or throw to
+control decisions. A null hook emits nothing and avoids per-row diagnostic work; no queue, background thread,
+or retries are created. Recompile existing binaries when upgrading to the new constructor signature.
+
 `PopulationShift` and `SetMembership` are capped at 512 state rows even for `index_ref` states
 (`413 / space_rows`); population shift allows 512 rows in each population. Bandwidth must be positive
 and finite. `NearestReference` scores references once and sorts evidence (not quadratic), retaining the

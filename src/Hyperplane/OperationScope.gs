@@ -33,6 +33,7 @@ internal class OperationScope : IDisposable {
 
 internal class OperationLock : IDisposable {
     private let gate Object
+    private var disposed bool = false
 
     public init(gate Object) {
         this.gate = gate
@@ -41,5 +42,10 @@ internal class OperationLock : IDisposable {
         }
     }
 
-    public func Dispose() { Monitor.Exit(gate) }
+    public func Dispose() {
+        if !disposed {
+            Monitor.Exit(gate)
+            disposed = true
+        }
+    }
 }

@@ -10,6 +10,29 @@ import System.Threading
 import Xunit
 
 public class ScopedCalibrationTests {
+    @Fact
+    public func DiagnosticsReportActualCalibrationApplicability() {
+        let events = List[DecisionDiagnostic]()
+        let service = DecisionService(
+            HeadBundle.Heuristic(2),
+            DeterministicEmbedder(2),
+            diagnostics: e -> events.Add(e)
+        )
+        service.CommitFamily(Family(service))
+        Answer(service, Question(), Js.Parse("[1,0]"))
+        Assert.Equal("inactive", events.FindLast(e -> e.Kind == "calibration")!!.Status)
+        service.RegisterScopedCalibration("binary", Body("platt"))
+        Assert.Equal("installed", events.FindLast(e -> e.Kind == "calibration_change")!!.Status)
+        let answer = Answer(service, Question(), Js.Parse("[1,0]"))
+        let active = events.FindLast(e -> e.Kind == "calibration")!!
+        Assert.Equal("active", active.Status)
+        Assert.Equal(Js.Str(answer["scorer_identity"]), active.ScorerIdentity)
+        let changed = Question()
+        changed["instructions_vec"] = Js.Parse("[0,1]")
+        Answer(service, changed, Js.Parse("[1,0]"))
+        Assert.Equal("inactive", events.FindLast(e -> e.Kind == "calibration")!!.Status)
+    }
+
     private func Question() JsonObject -> Js.Parse(
         "{\"family\":\"binary\",\"type\":\"Choice\",\"instructions_vec\":[1,0],\"options\":[{\"label\":\"a\",\"vector\":[1,0]},{\"label\":\"b\",\"vector\":[0,1]}]}"
     )!!.AsObject()
