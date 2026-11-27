@@ -21,7 +21,9 @@ public class IncompleteOutcomeStore(tag VectorTag, wrongLength bool) : IOutcomeS
     ] {
         let results = Dictionary[string, [][]Evidence]()
         if wrongLength {
-            results[options[0]] = [0][]Evidence
+            for option in options {
+                results[option] = [0][]Evidence
+            }
         }
         return results
     }
