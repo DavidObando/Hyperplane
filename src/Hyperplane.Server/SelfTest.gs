@@ -106,10 +106,12 @@ public shared class SelfTest {
             let scopedQuestion = JsonObject()
             scopedQuestion["family"] = "triage"
             scopedQuestion["instructions_vec"] = Js.FromVector(rows[0])
+            scopedQuestion["instructions"] = "Choose a triage option"
             let scopedOptions = JsonArray()
             for i in 0 ... 2 {
                 let option = JsonObject()
                 option["label"] = "$i"
+                option["text"] = "Triage option $i"
                 option["vector"] = Js.FromVector(rows[i])
                 Js.Add(scopedOptions, option)
             }
@@ -118,7 +120,7 @@ public shared class SelfTest {
             let scopedTargets = JsonArray()
             for i in 0 ... 200 {
                 Js.Add(scopedStates, Js.FromVector(rows[i % rows.Length]))
-                scopedTargets.Add(i % 2)
+                Js.Add(scopedTargets, JsonValue.Create(i % 2))
             }
             scoped["question"] = Js.Clone(scopedQuestion)
             scoped["states"] = scopedStates

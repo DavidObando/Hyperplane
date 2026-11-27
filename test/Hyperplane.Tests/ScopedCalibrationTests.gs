@@ -24,19 +24,19 @@ public class ScopedCalibrationTests {
             let angle = float64(i) * 0.173
             let x = Math.Cos(angle)
             let y = Math.Sin(angle)
-            states.Add(Js.FromVector([]float32{float32(x), float32(y)}))
+            Js.Add(states, Js.FromVector([]float32{float32(x), float32(y)}))
             let label = if y > x {
                 1
             } else {
                 0
             }
-            targets.Add(
+            Js.Add(targets, JsonValue.Create(
                 if i % 4 == 0 {
                     1 - label
                 } else {
                     label
                 }
-            )
+            ))
         }
         body["states"] = states
         body["targets"] = targets
@@ -45,8 +45,8 @@ public class ScopedCalibrationTests {
         let truth = JsonArray()
         for i in 0 ... 24 {
             let angle = Math.PI * 0.013 + float64(i) * 0.271
-            held.Add(Js.FromVector([]float32{float32(Math.Cos(angle)), float32(Math.Sin(angle))}))
-            truth.Add(i % 2)
+            Js.Add(held, Js.FromVector([]float32{float32(Math.Cos(angle)), float32(Math.Sin(angle))}))
+            Js.Add(truth, JsonValue.Create(i % 2))
         }
         body["report_states"] = held
         body["report_targets"] = truth
@@ -187,8 +187,8 @@ public class ScopedCalibrationTests {
         Assert.Equal("temperature", Js.Str(Answer(service, Question(), Js.Parse("[1,0]"))["calibration_method"]))
         let overlap = Body("none")
         let repeated = JsonArray()
-        repeated.Add(Js.Clone(overlap["states"]!![0]))
-        repeated.Add(Js.Clone(overlap["states"]!![1]))
+        Js.Add(repeated, Js.Clone(overlap["states"]!![0]))
+        Js.Add(repeated, Js.Clone(overlap["states"]!![1]))
         overlap["report_states"] = repeated
         overlap["report_targets"] = Js.Parse("[0,1]")
         Assert.Equal(
@@ -241,13 +241,13 @@ public class ScopedCalibrationTests {
         body.Remove("report_targets")
         let texts = JsonArray()
         for i in 0 ... 240 {
-            texts.Add(
+            Js.Add(texts, JsonValue.Create(
                 if i == 0 {
                     "block"
                 } else {
                     "item $i"
                 }
-            )
+            ))
         }
         let states = JsonObject()
         states["texts"] = texts
@@ -275,13 +275,13 @@ public class ScopedCalibrationTests {
         body.Remove("report_targets")
         let texts = JsonArray()
         for i in 0 ... 240 {
-            texts.Add(
+            Js.Add(texts, JsonValue.Create(
                 if i == 0 {
                     "block"
                 } else {
                     "item $i"
                 }
-            )
+            ))
         }
         let states = JsonObject()
         states["texts"] = texts
@@ -386,7 +386,7 @@ public class ScopedCalibrationTests {
         body.Remove("report_targets")
         let texts = JsonArray()
         for i in 0 ... 240 {
-            texts.Add("item $i")
+            Js.Add(texts, JsonValue.Create("item $i"))
         }
 
         let states = JsonObject()
@@ -571,7 +571,7 @@ public class ScopedCalibrationTests {
                 "b"
             }
             option["vector"] = Js.FromVector(vectors[i])
-            options.Add(option)
+            Js.Add(options, option)
         }
         let question = JsonObject()
         question["family"] = "real"
@@ -580,8 +580,8 @@ public class ScopedCalibrationTests {
         let states = JsonArray()
         let targets = JsonArray()
         for i in 0 ... 200 {
-            states.Add(Js.FromVector(vectors[i % 8]))
-            targets.Add((i / 8) % 2)
+            Js.Add(states, Js.FromVector(vectors[i % 8]))
+            Js.Add(targets, JsonValue.Create((i / 8) % 2))
         }
         let body = JsonObject()
         body["question"] = Js.Clone(question)

@@ -2857,7 +2857,7 @@ public class DecisionService {
             }
             let explicitText = if let item = o { Js.Str(item["text"]) } else { nil }
             let optionText = explicitText ?? InputText(source)
-            optionTexts.Add(if let text = optionText { JsonValue.Create(text) as JsonNode } else { nil })
+            Js.Add(optionTexts, if let text = optionText { JsonValue.Create(text) as JsonNode } else { nil })
             hasText = hasText || optionText != nil
             let value = JsonObject()
             value["label"] = if let item = o {
