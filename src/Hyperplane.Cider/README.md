@@ -17,6 +17,28 @@ let service = DecisionService(embedder: reader) // heuristic head sized to the r
 Console.WriteLine(reader.Profile.Id)            // experimental:cider/qwen3-embedding-0.6b-q8_0/last
 ```
 
+For a specific backend and device, construct the native backend explicitly instead. For example, with a compatible
+EmbeddingGemma 2 GGUF:
+
+```gsharp
+import Cider
+import Cider.Native
+import Hyperplane.Cider
+
+let device = LlamaDeviceOptions.Gpu("Vulkan1", gpuLayers: -1, requireGpu: true)
+device.Backend = "vulkan"
+let options = EmbeddingOptions()
+options.TruncateToContext = true
+let backend = LlamaEmbedder("/models/embeddinggemma-2-BF16.gguf", nCtx: 2048U, nBatch: 2048U, device: device)
+using let reader = CiderEmbedder(backend, assertVenn1: true, options: options, ownsBackend: true)
+let vectors = reader.Embed([]string{"A short example."})
+```
+
+Replace `Vulkan1` with a device reported by `LlamaRuntime.Devices()` on your system. `requireGpu: true` fails
+rather than silently falling back to CPU; see Cider.Native for CPU, CUDA and explicit-configuration options.
+The [runnable example](https://github.com/DavidObando/Hyperplane/tree/main/bench/ReaderParity/DeviceExample)
+accepts the GGUF path as its argument.
+
 Any other backend works too: `CiderEmbedder(backend)` wraps an existing `IEmbeddingBackend` (for example a shared
 `LlamaCppBackend`) without taking ownership unless `ownsBackend: true`. Ownership transfers on constructor
 entry: validation/probe failures dispose an owned backend exactly once, but never dispose a borrowed backend.
@@ -62,6 +84,9 @@ embeddings (quantization, kernels, tokenizer and pooling differences) are **not 
 sentence-transformers reader that defines venn-1, so decisions can drift near thresholds. The backend must produce
 768-dimensional vectors with a nonempty model digest. A supplied prefix must equal `Venn1PromptPrefix` and
 a supplied prompt name must equal `Classification`; arbitrary prompt overrides cannot claim the pinned profile.
+An actual BF16 GGUF-versus-PyTorch measurement, its fixed inputs and reproduction commands are documented
+[here](https://github.com/DavidObando/Hyperplane/blob/main/bench/ReaderParity/README.md). That small CPU
+measurement is not evidence that other quantizations, devices, texts or decisions have the same drift.
 
 ## Native runtime
 
