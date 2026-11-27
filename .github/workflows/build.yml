@@ -25,6 +25,9 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      # CI uses fake Cider backends and does not run libllama.
+      CiderUseBundledLlamaRuntime: 'false'
 
     steps:
       - name: Configure Git for SHA-256 repository checkout
