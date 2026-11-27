@@ -84,6 +84,16 @@ var canonical = Js.Parse("{\"b\": [1, 2.5, 1e-7, 1e21], \"a\": {\"z\": null, \"y
 Line("canonical", Canon(canonical));
 Line("canonical.sha256", CanonicalJson.Sha256(canonical));
 Line("canonical.spaced", CanonicalJson.Serialize(Js.Parse("{\"k\": [1, {\"j\": 2}]}"), true));
+var exactNumbers = Js.Parse("{\"seed\":9007199254740993,\"zero\":-0.0}")!;
+var exactRoundTrip = Js.Parse(Canon(exactNumbers))!;
+Check("canonical numbers retain int64 and signed zero",
+    Js.Int64(exactRoundTrip["seed"]) == 9007199254740993L &&
+    double.IsNegative(Js.Num(exactRoundTrip["zero"])!.Value));
+var exactWritten = Js.Parse(Js.Write(exactNumbers))!;
+Check("JSON writer retains exact parsed numbers",
+    Js.Int64(exactWritten["seed"]) == 9007199254740993L &&
+    double.IsNegative(Js.Num(exactWritten["zero"])!.Value) &&
+    Js.Int64(Js.Parse("9007199254740993.0")) == 9007199254740993L);
 
 // 2. Deterministic embedder.
 var embedder = new DeterministicEmbedder(Dims);

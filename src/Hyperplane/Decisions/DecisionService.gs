@@ -713,15 +713,10 @@ public class DecisionService {
         }
         var seed = 0L
         if body.ContainsKey("seed") {
-            guard let value = Js.Num(body["seed"]) else {
+            guard let value = Js.Int64(body["seed"]) else {
                 throw ContractError("family_seed", "seed must be a finite int64 integer")
             }
-            if !Double.IsFinite(value) || value != Math.Floor(value) ||
-                value < -9223372036854775808.0 ||
-                value >= 9223372036854775808.0 {
-                throw ContractError("family_seed", "seed must be a finite int64 integer")
-            }
-            seed = int64(value)
+            seed = value
         }
         let objective = Js.Str(Js.Get(body, "objective")) ?? "choice"
         if objective == "regress" {

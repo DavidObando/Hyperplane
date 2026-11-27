@@ -90,6 +90,17 @@ internal shared class FamilyIdentity {
         manifest["split_hashes"] = Js.Clone(family.Report["split_hashes"])
     }
 
+    public func RequireVerifiedProvenance(family IFamily, verifiedIdentity string?) {
+        if Js.IsNull(family.Report["training_sha256"]) && Js.IsNull(family.Report["split_hashes"]) {
+            return
+        }
+        if verifiedIdentity == nil || verifiedIdentity != family.Identity || !HasProvenance(family.Report) {
+            throw InvalidOperationException(
+                "Family training provenance no longer matches its parameters; refit or remove training_sha256 and split_hashes before saving"
+            )
+        }
+    }
+
     public func UnverifiedReport(report JsonObject) JsonObject {
         let result = report.DeepClone().AsObject()
         result.Remove("training_sha256")

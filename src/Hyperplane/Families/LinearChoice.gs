@@ -116,6 +116,7 @@ public class LinearChoiceFamily : IChoiceFamily {
 
     // Writes `<basePath>.linear.f64` (W row-major then b, little-endian float64) and returns the manifest fields.
     public func Save(basePath string) JsonObject {
+        FamilyIdentity.RequireVerifiedProvenance(this, verifiedIdentity)
         let manifest = Manifest(basePath)
         FamilyIdentity.AddProvenance(manifest, this)
         return manifest

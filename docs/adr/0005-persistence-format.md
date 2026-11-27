@@ -22,6 +22,9 @@ and never leave half-written state after a crash.
   without these fields load without claiming training provenance. Calibration records bind to the family and
   generic-head configuration; legacy numeric records apply only when no family is registered for the name.
   The identity format and in-memory event lineage are described in [DESIGN](../DESIGN.md#family-identity-and-lineage).
+- Family manifests use canonical JSON so signed zero and full int64 seeds survive persistence. Earlier manifests
+  already rounded by an older writer cannot recover the lost values and still fail identity verification.
+  Callers persisting the manifest returned by direct `Save` must likewise use `CanonicalJson.Serialize`.
 - Commits write the weights, then the manifest to a `.pending` file, atomically rename it, and finally delete the
   previous generation.
   Generation cleanup is best effort per file: an undeletable file does not prevent attempts on the others.

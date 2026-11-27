@@ -1451,6 +1451,7 @@ public class ResidualChoiceFamily : IChoiceFamily {
 
     // Writes `<basePath>.safetensors` and returns the manifest fields.
     public func Save(basePath string) JsonObject {
+        FamilyIdentity.RequireVerifiedProvenance(this, verifiedIdentity)
         let manifest = Manifest(basePath)
         FamilyIdentity.AddProvenance(manifest, this)
         return manifest

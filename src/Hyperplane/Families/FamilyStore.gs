@@ -61,7 +61,7 @@ public class FamilyStore {
                 manifest["split_hashes"] = Js.Clone(family.Report["split_hashes"])
             }
             manifest["generation"] = baseName
-            File.WriteAllText(pending, Js.Write(manifest, false, true))
+            File.WriteAllText(pending, CanonicalJson.Serialize(manifest))
             publication(() -> {
                 OperationScope.Check()
                 File.Move(pending, metadata, true)

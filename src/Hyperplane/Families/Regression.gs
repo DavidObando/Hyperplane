@@ -258,6 +258,7 @@ public class RegressionFamily : IRegressionFamily {
 
     // Writes `<basePath>.regression.f64` (the head arrays as little-endian float64) and returns the manifest fields.
     public func Save(basePath string) JsonObject {
+        FamilyIdentity.RequireVerifiedProvenance(this, verifiedIdentity)
         let manifest = Manifest(basePath)
         FamilyIdentity.AddProvenance(manifest, this)
         return manifest

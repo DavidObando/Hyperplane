@@ -182,6 +182,9 @@ residual scorers returned by `Question` are opaque views rather than exposing re
 Do not mutate inputs concurrently with snapshotting or publication. Snapshot copies and identity hashes are
 paid at construction/registration rather than on every decision; `Family` also makes a copy. Custom families
 remain caller-owned, are not snapshotted, and their identity and scorer mutability remain their responsibility.
+Direct built-in `Save` and `FamilyStore.Commit` reject training or split claims if the current identity differs
+from the fitted/loaded identity, or if those claims were caller-supplied. Refit, or remove both
+`training_sha256` and `split_hashes` before saving without verified training provenance.
 Numerical training can differ across runtime/platform implementations, so the format is portable but does not
 promise bit-identical trained weights across different numerical environments.
 
