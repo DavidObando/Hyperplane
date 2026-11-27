@@ -134,4 +134,13 @@ public shared class VectorMath {
         }
         return true
     }
+
+    internal func CheckFeatureRows(rows [][]float32, width int32) bool {
+        if rows.Length == 0 { return false }
+        for row in rows {
+            OperationScope.Check()
+            if row.Length != width || !IsFinite(row) { return false }
+        }
+        return true
+    }
 }

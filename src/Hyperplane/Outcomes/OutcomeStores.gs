@@ -78,10 +78,10 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
     private let tag VectorTag
 
     public init(tag VectorTag) {
-        this.tag = tag
+        this.tag = tag.Copy()
     }
 
-    public prop Tag VectorTag -> tag
+    public prop Tag VectorTag -> tag.Copy()
     public prop ReadAfterWrite string -> "immediate in-process"
     public prop Distance string -> "squared_l2"
 
@@ -235,8 +235,9 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
             if id.Length == 0 || option.Length == 0 || option == "none" {
                 throw ContractError("outcome_case", "Cases need an ID and an option other than none")
             }
-            if vector.Length != tag.Dimensions || !VectorMath.IsFinite(vector) || VectorMath.Norm(vector) <= 1e-12 {
-                throw ContractError("outcome_case", "Case vectors must be finite, nonzero and match the store tag")
+            if vector.Length != tag.Dimensions || !VectorMath.IsFinite(vector) ||
+                (tag.Representation != "features" && VectorMath.Norm(vector) <= 1e-12) {
+                throw ContractError("outcome_case", "Case vectors must be finite, match the store tag and be nonzero unless tagged features")
             }
             if !Double.IsFinite(outcome) {
                 throw ContractError("outcome_case", "Outcomes must be finite")
@@ -324,10 +325,10 @@ public class FileOutcomeStore : IWritableOutcomeStore {
                 guard let t = tag else {
                     throw ContractError("outcome_store", "A new store needs its vector tag")
                 }
-                storeTag = t
+                storeTag = t.Copy()
                 let o = JsonObject()
                 o["format_version"] = 1
-                o["tag"] = t.ToJson()
+                o["tag"] = storeTag.ToJson()
                 File.WriteAllText(meta, Js.Write(o, true, true) + "\n")
             }
             let store = FileOutcomeStore(directory, storeTag)

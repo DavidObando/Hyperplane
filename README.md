@@ -115,6 +115,9 @@ Read [`docs/DESIGN.md`](docs/DESIGN.md) for the math and [`docs/adr`](docs/adr) 
   rather than blocking startup. File outcome stores durably append before publishing in memory and recover
   the shorter consistent prefix after a torn write.
 - Text inputs contain 1..32768 UTF-16 code units; reader outputs must be finite, nonzero and dimensionally valid.
+- Host-built feature vectors are supported through explicit `features` tags. Choice/regression states are
+  unit-projected (zero stays zero); callers manage per-feature scaling. Outcome stores use raw squared-L2
+  coordinates instead. See [feature input and limitations](src/Hyperplane/README.md#host-built-feature-vectors).
 - Long-running decision, embedding, streaming and family-fit APIs accept cancellation tokens. Numerical loops
   cooperate with cancellation; canceled training does not publish a family. See
   [cancellation semantics](src/Hyperplane/README.md#cancellation).

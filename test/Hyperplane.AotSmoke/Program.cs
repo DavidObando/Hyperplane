@@ -134,6 +134,22 @@ Check("heuristic head has no MLP", heuristic.IsHeuristic && !heuristic.Head.HasN
 // 4. Decisions API (`/api/alpha/decisions` shape) through DecisionService.
 var bundle = new HeadBundle(null, head, HeadBundle.ChoiceTemperatureDefault, head.Temperature, head.NoneIntercept, false);
 var service = new DecisionService(bundle, embedder);
+var featureTag = new VectorTag(service.Profile.Id, service.Revision, "features", Dims, new[] { "host" });
+var featureState = new JsonObject
+{
+    ["vector"] = Js.FromVector(new float[Dims]),
+    ["tag"] = featureTag.ToJson(),
+};
+var featureValue = service.Vector(featureState);
+Check("tagged zero feature", featureValue.Tag!.Equals(featureTag) && VectorMath.Norm(featureValue.Rows[0]) == 0);
+var featureIndex = service.RegisterIndex(
+    new JsonObject { ["vectors"] = Js.FromMatrix(new[] { new float[Dims] }), ["tag"] = featureTag.ToJson() },
+    Js.Parse("[\"zero\"]"));
+service.Index(featureIndex).Tag!.Fields[0] = "changed";
+var featureStore = new InMemoryOutcomeStore(featureTag);
+featureTag.Fields[0] = "changed";
+Check("feature tags detached", service.Index(featureIndex).Tag!.Fields[0] == "host"
+    && featureStore.Tag.Fields[0] == "host");
 var request = Js.Parse(
     "{\"model\": \"" + service.Profile.Id + "\", \"state\": \"The invoice is overdue\", \"questions\": {"
     + "\"kind\": {\"type\": \"choice\", \"instructions\": \"Topic?\", \"criteria\": {\"billing\": \"Money\", \"support\": \"Help\", \"other\": null}},"

@@ -414,8 +414,13 @@ public shared class OutcomeHeads {
     // Fits a bilinear head by (weighted) cross-entropy on `labels` with AdamW, early stopping on slice 1.
     public func Fit(records OutcomeRecords, labels []int32, optionVectors [][]float32, weights []?float64 = nil, seed int64 = 0, rank int32 = 16,
         maxEpochs int32 = 20, patience int32 = 3, batch int32 = 4096, lr float64 = 1e-3, weightDecay float64 = 0.01, warmStart BilinearHead? = nil, cancellationToken CancellationToken = default(CancellationToken)) (BilinearHead, JsonObject) {
+        return FitWithFeatures(records, labels, optionVectors, weights, seed, rank, maxEpochs, patience, batch, lr, weightDecay, warmStart, cancellationToken, false)
+    }
+
+    internal func FitWithFeatures(records OutcomeRecords, labels []int32, optionVectors [][]float32, weights []?float64, seed int64, rank int32,
+        maxEpochs int32, patience int32, batch int32, lr float64, weightDecay float64, warmStart BilinearHead?, cancellationToken CancellationToken, allowZeroStates bool) (BilinearHead, JsonObject) {
         using let operation = OperationScope.Enter(cancellationToken)
-        ValidateTraining(records, labels, optionVectors, weights, rank, batch, patience, lr, weightDecay)
+        ValidateTraining(records, labels, optionVectors, weights, rank, batch, patience, lr, weightDecay, allowZeroStates)
         if let initial = warmStart {
             if initial.StateDimensions != records.X[0].Length || initial.OptionDimensions != optionVectors[0].Length {
                 throw ContractError("outcome_request", "Warm-start dimensions must match training states and options")
@@ -529,14 +534,19 @@ public shared class OutcomeHeads {
     }
 
     private func ValidateTraining(records OutcomeRecords, labels []int32, optionVectors [][]float32, weights []?float64,
-        rank int32, batch int32, patience int32, lr float64, weightDecay float64) {
+        rank int32, batch int32, patience int32, lr float64, weightDecay float64, allowZeroStates bool) {
         if records.X.Length == 0 || labels.Length != records.X.Length || records.Action.Length != labels.Length ||
             records.Outcome.Length != labels.Length || records.Slice.Length != labels.Length || optionVectors.Length == 0 ||
             rank < 1 || rank > 256 || batch < 1 || patience < 1 || !Double.IsFinite(lr) || lr <= 0 ||
             !Double.IsFinite(weightDecay) || weightDecay < 0 {
             throw ContractError("outcome_request", "Invalid outcome training dimensions or optimizer settings")
         }
-        if !VectorMath.CheckRows(records.X, records.X[0].Length) ||
+        let validStates = if allowZeroStates {
+            VectorMath.CheckFeatureRows(records.X, records.X[0].Length)
+        } else {
+            VectorMath.CheckRows(records.X, records.X[0].Length)
+        }
+        if !validStates ||
             !VectorMath.CheckRows(optionVectors, optionVectors[0].Length) {
             throw ContractError("outcome_request", "Outcome training requires consistent finite vectors")
         }
