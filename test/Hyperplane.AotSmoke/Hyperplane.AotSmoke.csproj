@@ -3,7 +3,7 @@
   <!--
     NativeAOT parity sample for Hyperplane. CI runs it twice — `dotnet run` (JIT) and
     `dotnet publish -r <rid> -p:PublishAot=true` (native) — and requires byte-identical stdout.
-    Every Hyperplane type is rooted so the trim/AOT analyzers inspect the whole library;
+    Every Hyperplane and Hyperplane.Cider type is rooted so the trim/AOT analyzers inspect both libraries;
     any IL2xxx/IL3xxx warning fails the publish.
   -->
   <PropertyGroup>
@@ -23,24 +23,19 @@
     <IlcTreatWarningsAsErrors>true</IlcTreatWarningsAsErrors>
   </PropertyGroup>
 
-  <!-- CI passes -p:HyperplanePackageVersion=<v> to test the packed Hyperplane.NET package instead of the source tree. -->
+  <!-- CI passes -p:HyperplanePackageVersion=<v> to test the packed libraries instead of the source tree. -->
   <ItemGroup Condition="'$(HyperplanePackageVersion)' == ''">
     <ProjectReference Include="..\..\src\Hyperplane\Hyperplane.gsproj" />
     <ProjectReference Include="..\..\src\Hyperplane.Cider\Hyperplane.Cider.gsproj" />
   </ItemGroup>
 
-  <PropertyGroup Condition="'$(HyperplanePackageVersion)' == ''">
-    <DefineConstants>$(DefineConstants);CIDER_SOURCE</DefineConstants>
-  </PropertyGroup>
-
   <ItemGroup Condition="'$(HyperplanePackageVersion)' != ''">
     <PackageReference Include="Hyperplane.NET" Version="$(HyperplanePackageVersion)" />
+    <PackageReference Include="Hyperplane.Cider" Version="$(HyperplanePackageVersion)" />
   </ItemGroup>
 
   <ItemGroup>
     <TrimmerRootAssembly Include="Hyperplane" RootMode="All" />
-  </ItemGroup>
-  <ItemGroup Condition="'$(HyperplanePackageVersion)' == ''">
     <TrimmerRootAssembly Include="Hyperplane.Cider" RootMode="All" />
   </ItemGroup>
 
