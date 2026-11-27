@@ -222,7 +222,7 @@ public class FamilyServiceTests {
             Assert.Equal("generic", Js.Str(row["scorer_type"]))
             Assert.Equal(first.Identity, Js.Str(row["family_identity"]))
         }
-        Assert.Equal(replacement!!.Identity, instance.Family("switch")!!.Identity)
+        Assert.Equal(replacement.Identity, instance.Family("switch")!!.Identity)
     }
 
     @Fact
@@ -1347,8 +1347,8 @@ public class FamilyServiceTests {
         Assert.Equal("generic", Js.Str(inline["scorer_type"]))
         for line in service.StreamIndex(index, question) {
             for row in Js.Arr(Js.Parse(line)!!["rows"])!! {
-                Assert.Equal("generic", Js.Str(row!!["scorer_type"]))
-                Assert.Equal(scorerId, Js.Str(row!!["scorer_identity"]))
+                Assert.Equal("generic", Js.Str(row["scorer_type"]))
+                Assert.Equal(scorerId, Js.Str(row["scorer_identity"]))
             }
         }
         reference["require_family_scorer"] = true

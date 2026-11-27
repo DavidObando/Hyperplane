@@ -394,7 +394,7 @@ public class DecisionService {
             let choice = entry as IChoiceFamily
             let reason = if entry == nil {
                 "family_missing"
-            } else if choice != nil && choice!!.K2Fallback && r.Labels.Length == 2 {
+            } else if choice != nil && choice.K2Fallback && r.Labels.Length == 2 {
                 "k2"
             } else {
                 "generic"
@@ -682,15 +682,15 @@ public class DecisionService {
             bytes.AddRange(Encoding.UTF8.GetBytes("hyperplane-text-index-v1"))
         }
         let handle = Hashing.Sha256Hex(bytes.ToArray())
-        lock gate {
-            OperationScope.Check()
-            let entry = IndexEntry(handle, rows, names, outcomeList)
-            entry.SetTag(values.Tag)
-            entry.InputKind = values.InputKind
-            indexes[handle] = entry
-            PublishRegistry()
-            return handle
-        }
+        Monitor.Enter(gate)
+        defer Monitor.Exit(gate)
+        OperationScope.Check()
+        let entry = IndexEntry(handle, rows, names, outcomeList)
+        entry.SetTag(values.Tag)
+        entry.InputKind = values.InputKind
+        indexes[handle] = entry
+        PublishRegistry()
+        return handle
     }
 
     public func Index(handle string?) IndexEntry {
@@ -720,19 +720,21 @@ public class DecisionService {
 
     public func DeleteIndex(handle string, cancellationToken CancellationToken = default(CancellationToken)) bool {
         using let operation = OperationScope.Enter(cancellationToken)
-        lock gate {
-            OperationScope.Check()
-            let removed = indexes.Remove(handle)
-            if removed { PublishRegistry() }
-            return removed
+        Monitor.Enter(gate)
+        defer Monitor.Exit(gate)
+        OperationScope.Check()
+        let removed = indexes.Remove(handle)
+        if removed {
+            PublishRegistry()
         }
+        return removed
     }
 
     public prop IndexCount int32 {
         get {
-            lock gate {
-                return indexes.Count
-            }
+            Monitor.Enter(gate)
+            defer Monitor.Exit(gate)
+            return indexes.Count
         }
     }
 
@@ -747,23 +749,23 @@ public class DecisionService {
         }
         let rows = Js.Arr(logits)
         let labels = Js.Arr(targets)
-        if rows == nil || labels == nil || rows!!.Count < 200 || rows!!.Count > 10000 || labels!!.Count != rows!!.Count {
+        if rows == nil || labels == nil || rows.Count < 200 || rows.Count > 10000 || labels.Count != rows.Count {
             throw ContractError("calibration_size", "Register 200..10000 labeled logits")
         }
-        let n = rows!!.Count
+        let n = rows.Count
         let values = [n][]float64
         let y = [n]int32
         for i in 0 ... n {
-            let row = Js.Vector64(rows!![i])
-            let t = Js.Num(labels!![i])
-            if row == nil || t == nil || !VectorMath.IsFinite64(row!!) || row!!.Length == 0 || (i > 0 && row!!.Length != values[0].Length) {
+            let row = Js.Vector64(rows[i])
+            let t = Js.Num(labels[i])
+            if row == nil || t == nil || !VectorMath.IsFinite64(row) || row.Length == 0 || (i > 0 && row.Length != values[0].Length) {
                 throw ContractError("calibration_labels", "Invalid calibration labels or logits")
             }
-            let label = t!!
-            if label != Math.Floor(label) || label < 0 || label >= float64(row!!.Length) {
+            let label = t
+            if label != Math.Floor(label) || label < 0 || label >= float64(row.Length) {
                 throw ContractError("calibration_labels", "Invalid calibration labels or logits")
             }
-            values[i] = row!!
+            values[i] = row
             y[i] = int32(label)
         }
         let temperature = TemperatureCalibration.Fit(values, y)
@@ -815,7 +817,7 @@ public class DecisionService {
         var targetAccuracy float64? = nil
         if body.ContainsKey("target_accuracy") {
             targetAccuracy = Js.Num(body["target_accuracy"])
-            if targetAccuracy == nil || !Double.IsFinite(targetAccuracy!!) || targetAccuracy!! < 0 || targetAccuracy!! > 1 {
+            if targetAccuracy == nil || !Double.IsFinite(targetAccuracy) || targetAccuracy < 0 || targetAccuracy > 1 {
                 throw ContractError("calibration_target", "target_accuracy must be finite and in [0,1]")
             }
         }
@@ -979,10 +981,10 @@ public class DecisionService {
         for i in 0 ... count {
             OperationScope.Check()
             let value = Js.Int(values[i])
-            if value == nil || value!! < 0 || value!! >= width {
+            if value == nil || value < 0 || value >= width {
                 throw ContractError("calibration_labels", "Target indices must name an option or none")
             }
-            targets[i] = value!!
+            targets[i] = value
         }
         return targets
     }
@@ -1206,7 +1208,7 @@ public class DecisionService {
             (method != "platt" && method != "temperature" && method != "none") ||
             !Double.IsFinite(temperature) || temperature <= 0 ||
             !Double.IsFinite(slope) || !Double.IsFinite(intercept) ||
-            (!Js.IsNull(o["threshold"]) && (threshold == nil || !Double.IsFinite(threshold!!) || threshold!! < 0 || threshold!! > 1)) {
+            (!Js.IsNull(o["threshold"]) && (threshold == nil || !Double.IsFinite(threshold) || threshold < 0 || threshold > 1)) {
             throw InvalidDataException("Invalid scoped calibration parameters")
         }
         let minimumRows = Js.Int(report["calibration_minimum_report_rows"]) ?? -1
@@ -1231,8 +1233,8 @@ public class DecisionService {
         }
         if calibrated {
             let ci = Js.Vector64(report["report_ece_ci95"])
-            if reportRows < minimumRows || ci == nil || ci!!.Length != 2 || !VectorMath.IsFinite64(ci!!) ||
-                ci!![0] < 0 || ci!![1] < ci!![0] || ci!![1] > errorBar {
+            if reportRows < minimumRows || ci == nil || ci.Length != 2 || !VectorMath.IsFinite64(ci) ||
+                ci[0] < 0 || ci[1] < ci[0] || ci[1] > errorBar {
                 throw InvalidDataException("Invalid calibrated flag")
             }
         }
@@ -1502,10 +1504,10 @@ public class DecisionService {
         var fitOptions FitOptions? = nil
         if body.ContainsKey("max_degree_of_parallelism") {
             let degree = Js.Int(body["max_degree_of_parallelism"])
-            if degree == nil || degree!! == 0 || degree!! < -1 || Js.Bool(body["max_degree_of_parallelism"]) != nil {
+            if degree == nil || degree == 0 || degree < -1 || Js.Bool(body["max_degree_of_parallelism"]) != nil {
                 throw ContractError("family_cv", "max_degree_of_parallelism must be -1 or a positive integer")
             }
-            fitOptions = FitOptions(degree!!)
+            fitOptions = FitOptions(degree)
         }
         if name.Length < 1 || name.Length > 128 {
             throw ContractError("family_name", "Family name must contain 1..128 characters")
@@ -1655,10 +1657,10 @@ public class DecisionService {
                 let byClass = Dictionary[int32, float64]()
                 for kv in weightMap {
                     let w = Js.Num(kv.Value)
-                    if !lookup.ContainsKey(kv.Key) || w == nil || !(w!! > 0) || !Double.IsFinite(w!!) {
+                    if !lookup.ContainsKey(kv.Key) || w == nil || !(w > 0) || !Double.IsFinite(w) {
                         throw ContractError("family_class_weight", "class_weight must be \"balanced\" or {label: positive weight}")
                     }
-                    byClass[lookup[kv.Key]] = w!!
+                    byClass[lookup[kv.Key]] = w
                 }
                 weights = FamilyMath.RowWeights(target, false, byClass)
                 weightReport = Js.Clone(weightMap)
@@ -1998,13 +2000,13 @@ public class DecisionService {
             if let items = Js.Arr(Js.Get(o, keys[k])) {
                 for item in items {
                     let v = Js.Num(item)
-                    if v == nil || v!! != Math.Floor(v!!) {
+                    if v == nil || v != Math.Floor(v) {
                         throw ContractError("family_split", "Split must map train/selection/report to row indices")
                     }
-                    if v!! < 0 || v!! >= float64(count) {
+                    if v < 0 || v >= float64(count) {
                         throw ContractError("family_split", "Split indices are out of range")
                     }
-                    list.Add(int32(v!!))
+                    list.Add(int32(v))
                 }
             } else if o.ContainsKey(keys[k]) {
                 throw ContractError("family_split", "Split must map train/selection/report to row indices")
@@ -2073,7 +2075,7 @@ public class DecisionService {
                 let name = Js.Str(Js.Get(q.Definition, "family")) ?? ""
                 let registered = families.GetValueOrDefault(name)
                 if (scorer is PreparedQuestion && Object.ReferenceEquals((scorer as PreparedQuestion)!!.Head, inferenceHead)) ||
-                    (scorer is ResidualQuestion && registered != nil && FamilySnapshot.IsBuiltin(registered!!)) {
+                    (scorer is ResidualQuestion && registered != nil && FamilySnapshot.IsBuiltin(registered)) {
                     scorer = RegistryScorerView(scorer)
                 }
                 return RegisteredQuestion(
@@ -2139,10 +2141,10 @@ public class DecisionService {
         let splits = Js.Arr(report["split_counts"])
         let interval = Js.Vector64(report["report_ece_ci95"])
         if minimumRows < 1 || !Double.IsFinite(errorBar) || errorBar < 0 || errorBar > 1 ||
-            Js.Bool(report["calibrated"]) != true || splits == nil || splits!!.Count != 3 ||
-            (Js.Int(splits!![2]) ?? -1) < minimumRows || interval == nil || interval!!.Length != 2 ||
-            !VectorMath.IsFinite64(interval!!) || interval!![0] < 0 || interval!![1] < interval!![0] ||
-            interval!![1] > errorBar {
+            Js.Bool(report["calibrated"]) != true || splits == nil || splits.Count != 3 ||
+            (Js.Int(splits[2]) ?? -1) < minimumRows || interval == nil || interval.Length != 2 ||
+            !VectorMath.IsFinite64(interval) || interval[0] < 0 || interval[1] < interval[0] ||
+            interval[1] > errorBar {
             return false
         }
         var definition = question
@@ -2151,13 +2153,13 @@ public class DecisionService {
             definition = entries[handle].Definition
         }
         let options = Js.Arr(definition["options"])
-        if options == nil || options!!.Count != cf.Labels.Length { return false }
+        if options == nil || options.Count != cf.Labels.Length { return false }
         for i in 0 ... r.Labels.Length {
             if r.Labels[i] != cf.Labels[i] { return false }
-            let option = Js.Obj(options!![i])
+            let option = Js.Obj(options[i])
             if option == nil { return false }
-            let vector = Js.Vector(option!!["vector"])
-            if vector == nil || !vector!!.SequenceEqual(cf.OptionVectors[i]) { return false }
+            let vector = Js.Vector(option["vector"])
+            if vector == nil || !vector.SequenceEqual(cf.OptionVectors[i]) { return false }
         }
         if let residual = cf as ResidualChoiceFamily {
             if !r.Question.SequenceEqual(residual.Question) { return false }
@@ -2766,7 +2768,7 @@ public class DecisionService {
             answers[kv.Key] = AnswerQuestion(kv.Value, family, values, index, texts, revision, snapshot, events)
         }
         let onDemand = Js.Str(state) != nil ||
-            (stateObject != nil && (stateObject!!.ContainsKey("text") || stateObject!!.ContainsKey("texts")))
+            (stateObject != nil && (stateObject.ContainsKey("text") || stateObject.ContainsKey("texts")))
         let tag = if let featureTag = values.Tag {
             featureTag
         } else if onDemand {
@@ -2984,10 +2986,10 @@ public class DecisionService {
             }
             if question.ContainsKey("scores") {
                 let given = Js.Vector64(question["scores"])
-                if given == nil || given!!.Length != k || !VectorMath.IsFinite64(given!!) {
+                if given == nil || given.Length != k || !VectorMath.IsFinite64(given) {
                     throw ContractError("rubric", "Finite scores must match ordered rubric")
                 }
-                scores = given!!
+                scores = given
             }
             var mass = 0.0
             var total = 0.0
@@ -3064,7 +3066,7 @@ public class DecisionService {
         }
         let label = nearest.Label
         let result = JsonObject()
-        result["answer"] = if threshold == nil || probability >= threshold!! {
+        result["answer"] = if threshold == nil || probability >= threshold {
             label
         } else {
             "none"
@@ -3403,7 +3405,7 @@ public class DecisionService {
             return nil
         }
         let t = Js.Num(question["threshold"])
-        if t == nil || !Double.IsFinite(t!!) || !(t!! >= 0 && t!! <= 1) || Js.Bool(question["threshold"]) != nil {
+        if t == nil || !Double.IsFinite(t) || !(t >= 0 && t <= 1) || Js.Bool(question["threshold"]) != nil {
             throw ContractError("threshold", "Threshold must be in [0,1]")
         }
         return t
@@ -3414,10 +3416,10 @@ public class DecisionService {
             return fallback
         }
         let raw = Js.Num(question[key])
-        if raw == nil || raw!! != Math.Floor(raw!!) || raw!! < float64(low) || raw!! > float64(high) || Js.Bool(question[key]) != nil {
+        if raw == nil || raw != Math.Floor(raw) || raw < float64(low) || raw > float64(high) || Js.Bool(question[key]) != nil {
             throw ContractError("stream_limit", "Invalid row cap or batch size")
         }
-        return int32(raw!!)
+        return int32(raw)
     }
 
     // A shallow merge: `extra` keys override `base` keys.

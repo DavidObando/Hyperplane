@@ -139,10 +139,10 @@ public class HeadBundle {
                 throw InvalidDataException("Invalid head config")
             }
             let reader = Js.Obj(Js.Get(config, "reader"))
-            if reader == nil || Js.Str(Js.Get(reader!!, "id")) != Venn1.ReaderId || Js.Str(
-                Js.Get(reader!!, "revision")
+            if reader == nil || Js.Str(Js.Get(reader, "id")) != Venn1.ReaderId || Js.Str(
+                Js.Get(reader, "revision")
             ) != Venn1.ReaderRevision
-            || Js.Int(Js.Get(reader!!, "dimensions")) != Venn1.Dimensions {
+            || Js.Int(Js.Get(reader, "dimensions")) != Venn1.Dimensions {
                 throw InvalidDataException("Venn heads require the pinned 768-dimensional reader")
             }
             guard let baseline = Js.Obj(Js.Get(config, "baseline")), let temperature = Js.Num(

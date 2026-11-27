@@ -7,7 +7,43 @@ import System.IO
 import System.Text.Json.Nodes
 import Xunit
 
+public class IncompleteOutcomeStore(tag VectorTag, wrongLength bool) : IOutcomeStore {
+    public prop Tag VectorTag -> tag
+    public prop ReadAfterWrite string -> "immediate"
+    public prop Distance string -> "squared_l2"
+    public func Export() Dictionary[string, OptionCases] {
+        throw NotSupportedException()
+    }
+
+    public func Search(queries[][]float32, options[]string, k int32, filters JsonObject?, exactMatch bool) Dictionary[
+        string,
+        [][]Evidence
+    ] {
+        let results = Dictionary[string, [][]Evidence]()
+        if wrongLength {
+            for option in options {
+                results[option] = [0][]Evidence
+            }
+        }
+        return results
+    }
+}
+
 public class OutcomeTests {
+    @Fact
+    public func RejectsIncompleteOutcomeAdapterRows() {
+        let tag = Tag(2)
+        for wrongLength in[]bool{false, true} {
+            let service = OutcomeService()
+            let handle = service.RegisterStore(IncompleteOutcomeStore(tag, wrongLength))
+            let error = Assert.Throws[ContractError](
+                () -> service.DecideBatch(State(tag, []float32{1, 0}), Question(handle, 2))
+            )
+            Assert.Equal("outcome_request", error.Code)
+            Assert.Equal("Outcome adapter returned incomplete rows", error.Message)
+        }
+    }
+
     @Fact
     public func FeaturesAllowZeroAndKeepRawDistancesThroughFileReload() {
         let fields = []string{"flag", "count"}

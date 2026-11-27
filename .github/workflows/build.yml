@@ -25,6 +25,9 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      # CI uses fake Cider backends and does not run libllama.
+      CiderUseBundledLlamaRuntime: 'false'
 
     steps:
       - name: Configure Git for SHA-256 repository checkout
@@ -77,19 +80,19 @@ jobs:
       - name: Pack NuGet packages
         run: |
           rm -rf out/bin/Release/nupkgs
-          dotnet pack Hyperplane.slnx --configuration Release --no-build -o out/bin/Release/nupkgs
+          dotnet pack Hyperplane.slnx --configuration Release --no-build -p:BuildProjectReferences=false -o out/bin/Release/nupkgs
 
       - name: Verify the packed NuGet packages
         run: python3 build/release-publish.py verify --nuget-only --nupkgs out/bin/Release/nupkgs
 
       - name: Upload NuGet packages
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: nuget-packages
           path: out/bin/Release/nupkgs/*
 
       - name: Upload NativeAOT smoke sample sources
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: aot-smoke-src
           path: |
@@ -108,7 +111,7 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v7
         with:
           name: nuget-packages
           path: ./nupkgs
@@ -145,12 +148,12 @@ jobs:
             sudo apt-get install -y clang zlib1g-dev
           fi
 
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v7
         with:
           name: nuget-packages
           path: ./nupkgs
 
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v7
         with:
           name: aot-smoke-src
           path: ./aot-smoke
@@ -218,7 +221,7 @@ jobs:
       - uses: actions/checkout@v5
 
       - name: Download NuGet packages
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v7
         with:
           name: nuget-packages
           path: ./nupkgs
@@ -236,7 +239,7 @@ jobs:
 
     steps:
       - name: Download NuGet packages
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v7
         with:
           name: nuget-packages
           path: ./nupkgs
@@ -269,7 +272,7 @@ jobs:
       - uses: actions/checkout@v5
 
       - name: Download NuGet packages
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v7
         with:
           name: nuget-packages
           path: ./nupkgs

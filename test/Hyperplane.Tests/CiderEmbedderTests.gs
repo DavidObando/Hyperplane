@@ -282,9 +282,9 @@ public class CiderEmbedderTests {
             // Same decisions over the same vectors, but the scorer identity binds the reader profile.
             Fixture.JsonClose(Js.Parse(Js.Write(expected)), actual, []string{"p_value", "vector_tag", "model", "scorer_identity"})
             for entry in expected["answers"]!!.AsObject() {
-                if Js.Str(entry.Value!!["scorer_type"]) == "generic" {
+                if Js.Str(entry.Value["scorer_type"]) == "generic" {
                     Assert.NotEqual(
-                        Js.Str(entry.Value!!["scorer_identity"]),
+                        Js.Str(entry.Value["scorer_identity"]),
                         Js.Str(actual!!["answers"]!![entry.Key]!!["scorer_identity"])
                     )
                 }

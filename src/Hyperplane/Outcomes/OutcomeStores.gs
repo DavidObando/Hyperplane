@@ -105,10 +105,10 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
             var p = partitions.GetValueOrDefault(option)
             if p == nil {
                 p = Partition()
-                partitions[option] = p!!
+                partitions[option] = p
                 order.Add(option)
             }
-            let part = p!!
+            let part = p
             let fingerprint = Fingerprint(copy)
             if !part.Exact.ContainsKey(fingerprint) {
                 part.Exact[fingerprint] = List[int32]()

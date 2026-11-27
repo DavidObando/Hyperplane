@@ -102,7 +102,7 @@ public shared class DecisionsApi {
             throw ContractError("question_type", "Use choice, score, noul or a Venn extension")
         }
         let family = Js.Str(Js.Get(question, "family"))
-        let hasFamily = family != nil && family!!.Length > 0
+        let hasFamily = family != nil && family.Length > 0
         let criteriaNode = Js.Get(question, "criteria")
         if kind == "score" && hasFamily && (criteriaNode == nil || Js.IsNull(criteriaNode)) {
             let result = JsonObject()
@@ -125,17 +125,17 @@ public shared class DecisionsApi {
                 made["true"] = "Yes. $instructions"
                 criteria = made
             }
-            if criteria == nil || criteria!!.Count != 2 || !criteria!!.ContainsKey("false") || !criteria!!.ContainsKey("true") {
+            if criteria == nil || criteria.Count != 2 || !criteria.ContainsKey("false") || !criteria.ContainsKey("true") {
                 throw ContractError("criteria", "Noul criteria need true and false")
             }
         } else if kind == "score" {
             let levels = Js.Arr(criteriaNode)
-            if levels == nil || levels!!.Count < 1 || levels!!.Count > 256 {
+            if levels == nil || levels.Count < 1 || levels.Count > 256 {
                 throw ContractError("criteria", "Score criteria need 1..256 ordered levels")
             }
             let made = JsonObject()
-            for i in 0 ... levels!!.Count {
-                made["$i"] = Js.Clone(levels!![i])
+            for i in 0 ... levels.Count {
+                made["$i"] = Js.Clone(levels[i])
             }
             criteria = made
         }
@@ -201,7 +201,7 @@ public shared class DecisionsApi {
             throw ContractError("decision_model", "Use ${aliases[0]}", 400)
         }
         let model = Js.Str(Js.Get(body, "model"))
-        if model == nil || !aliases.Contains(model!!) {
+        if model == nil || !aliases.Contains(model) {
             throw ContractError("decision_model", "Use ${aliases[0]}", 400)
         }
         guard let questions = Js.Obj(Js.Get(body, "questions")) else {
@@ -222,7 +222,7 @@ public shared class DecisionsApi {
         }
         let state = Js.Get(body, "state")
         let stateObject = Js.Obj(state)
-        if TypedMedia(state) || (stateObject != nil && (stateObject!!.ContainsKey("image") || stateObject!!.ContainsKey("audio"))) {
+        if TypedMedia(state) || (stateObject != nil && (stateObject.ContainsKey("image") || stateObject.ContainsKey("audio"))) {
             throw ContractError("media_parts_unsupported", "This service embeds text only; send vectors for media", 400)
         }
         var nativeState JsonNode? = nil
@@ -261,7 +261,7 @@ public shared class DecisionsApi {
                 if let options = Js.Arr(Js.Get(translated, "options")) {
                     let embedded = JsonArray()
                     for option in options {
-                        let o = option!!.AsObject()
+                        let o = option.AsObject()
                         let vector = service.Vector(o["text"])
                         let item = JsonObject()
                         item["label"] = Js.Clone(o["label"])
@@ -282,7 +282,7 @@ public shared class DecisionsApi {
         let answers = JsonObject()
         let raws = response["answers"]!!.AsObject()
         for kv in raws {
-            let raw = kv.Value!!.AsObject()
+            let raw = kv.Value.AsObject()
             let mapping = mappings[kv.Key]
             let originalType = Js.Str(Js.Get(questions[kv.Key]!!.AsObject(), "type"))
             guard let m = mapping else {

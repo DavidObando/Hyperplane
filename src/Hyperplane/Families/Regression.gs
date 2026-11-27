@@ -428,7 +428,7 @@ public class RegressionFamily : IRegressionFamily {
                 }
                 head = RegressionHead(form, false, coef, intercept[0], nil, nil, nil, nil, nil, nil, nil, inputs, offsets, calibrated)
             }
-            let h = head!!
+            let h = head
             if Js.Str(manifest["checksum"]) != h.Checksum() || Js.Str(manifest["head_scalars_sha256"]) != Hashing.Sha256Hex(h.ScalarsJson()) {
                 throw InvalidDataException("Regression family checksum mismatch")
             }
