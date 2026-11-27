@@ -145,6 +145,14 @@ The SDK and G# compiler versions are pinned in `global.json`. Parity fixtures un
 `scripts/gen_fixtures.py`; set `HYPERPLANE_VENN1_DIR` to a downloaded `venn-1` head to run the real-head tests.
 When unset or empty they are reported as skipped; a configured but invalid head fails the tests.
 
+Package repository metadata and assembly informational versions identify the full Git HEAD commit.
+On a dirty checkout this is only the base commit, not a claim that the built files match it; release
+CI requires a clean checkout at the tag. A source archive or a build without Git has no verifiable
+commit, so no commit is recorded and NBGV uses its no-Git version fallback. SourceLink Git queries
+remain disabled for the SHA-256 repository; the commit metadata does not imply SourceLink support.
+NBGV's existing non-release package version suffix may still use the SHA-1 mirror's short ID; it is
+not the source commit. The full commit in the nuspec and informational version is the provenance ID.
+
 ## Attribution
 
 Hyperplane is an independent port of the concepts, algorithms and wire formats of

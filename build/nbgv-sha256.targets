@@ -4,8 +4,16 @@
       <_HyperplaneRepoRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..'))</_HyperplaneRepoRoot>
       <_HyperplaneSha1Mirror>$(_HyperplaneRepoRoot)/out/.nbgv-sha1-repo</_HyperplaneSha1Mirror>
     </PropertyGroup>
-    <Exec Command="python3 &quot;$(_HyperplaneRepoRoot)/build/nbgv-sha1-mirror.py&quot;" ConsoleToMSBuild="true" StandardOutputImportance="low" />
-    <PropertyGroup>
+    <Exec Command="python3 &quot;$(_HyperplaneRepoRoot)/build/source-commit.py&quot;" ConsoleToMSBuild="true" StandardOutputImportance="low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_HyperplaneSourceCommit" />
+    </Exec>
+    <!-- A source archive may itself sit inside an unrelated Git checkout. -->
+    <PropertyGroup Condition="'$(_HyperplaneSourceCommit)' == ''">
+      <NBGV_GitEngine>Disabled</NBGV_GitEngine>
+    </PropertyGroup>
+    <Exec Condition="'$(_HyperplaneSourceCommit)' != '' and $(_HyperplaneSourceCommit.Length) == 64"
+          Command="python3 &quot;$(_HyperplaneRepoRoot)/build/nbgv-sha1-mirror.py&quot;" ConsoleToMSBuild="true" StandardOutputImportance="low" />
+    <PropertyGroup Condition="'$(_HyperplaneSourceCommit)' != '' and $(_HyperplaneSourceCommit.Length) == 64">
       <GitRepoRoot>$(_HyperplaneSha1Mirror)</GitRepoRoot>
       <GitVersionBaseDirectory>$(_HyperplaneSha1Mirror)</GitVersionBaseDirectory>
       <ProjectPathRelativeToGitRepoRoot>.</ProjectPathRelativeToGitRepoRoot>
@@ -16,22 +24,20 @@
     <PropertyGroup>
       <_HyperplaneRepoRoot Condition="'$(_HyperplaneRepoRoot)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..'))</_HyperplaneRepoRoot>
     </PropertyGroup>
-    <Exec Command="git -C &quot;$(_HyperplaneRepoRoot)&quot; rev-parse HEAD"
+    <Exec Command="python3 &quot;$(_HyperplaneRepoRoot)/build/source-commit.py&quot;"
           ConsoleToMSBuild="true"
-          StandardOutputImportance="low"
-          IgnoreExitCode="true">
+          StandardOutputImportance="low">
       <Output TaskParameter="ConsoleOutput" PropertyName="_HyperplaneRealGitCommitId" />
-      <Output TaskParameter="ExitCode" PropertyName="_HyperplaneRealGitExitCode" />
     </Exec>
-    <PropertyGroup Condition="'$(_HyperplaneRealGitExitCode)' == '0' and '$(_HyperplaneRealGitCommitId)' != ''">
-      <_HyperplaneRealGitCommitId>$(_HyperplaneRealGitCommitId.Trim())</_HyperplaneRealGitCommitId>
-      <_HyperplaneRealGitCommitIdShort Condition="$(_HyperplaneRealGitCommitId.Length) &gt;= 10">$(_HyperplaneRealGitCommitId.Substring(0, 10))</_HyperplaneRealGitCommitIdShort>
-      <_HyperplaneRealGitCommitIdShort Condition="'$(_HyperplaneRealGitCommitIdShort)' == ''">$(_HyperplaneRealGitCommitId)</_HyperplaneRealGitCommitIdShort>
+    <PropertyGroup Condition="'$(_HyperplaneRealGitCommitId)' != ''">
+      <!-- Replace only NBGV's commit metadata identifier, keeping other metadata. -->
+      <_HyperplaneOldCommitIdShort>$(GitCommitIdShort)</_HyperplaneOldCommitIdShort>
+      <AssemblyInformationalVersion Condition="'$(_HyperplaneOldCommitIdShort)' != ''">$([System.Text.RegularExpressions.Regex]::Replace('$(AssemblyInformationalVersion)', '(?&lt;=\+|\.)$([System.Text.RegularExpressions.Regex]::Escape('$(_HyperplaneOldCommitIdShort)'))(?=\.|$)', '$(_HyperplaneRealGitCommitId)'))</AssemblyInformationalVersion>
+      <AssemblyInformationalVersion Condition="!$(AssemblyInformationalVersion.Contains('$(_HyperplaneRealGitCommitId)')) and $(AssemblyInformationalVersion.Contains('+'))">$(AssemblyInformationalVersion).$(_HyperplaneRealGitCommitId)</AssemblyInformationalVersion>
+      <AssemblyInformationalVersion Condition="!$(AssemblyInformationalVersion.Contains('$(_HyperplaneRealGitCommitId)'))">$(AssemblyInformationalVersion)+$(_HyperplaneRealGitCommitId)</AssemblyInformationalVersion>
       <GitCommitId>$(_HyperplaneRealGitCommitId)</GitCommitId>
-      <GitCommitIdShort>$(_HyperplaneRealGitCommitIdShort)</GitCommitIdShort>
       <SourceRevisionId>$(_HyperplaneRealGitCommitId)</SourceRevisionId>
       <RepositoryCommit>$(_HyperplaneRealGitCommitId)</RepositoryCommit>
-      <AssemblyInformationalVersion Condition="'$(AssemblyInformationalVersion)' != ''">$([System.Text.RegularExpressions.Regex]::Replace('$(AssemblyInformationalVersion)', '\+[0-9a-fA-F]+$', '+$(_HyperplaneRealGitCommitIdShort)'))</AssemblyInformationalVersion>
     </PropertyGroup>
   </Target>
 </Project>
