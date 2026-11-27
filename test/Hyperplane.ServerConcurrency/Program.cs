@@ -1,4 +1,5 @@
 using System.Net.Sockets;
+using System.Reflection;
 using System.Text;
 using System.Text.Json.Nodes;
 using Hyperplane;
@@ -24,6 +25,20 @@ if (args is ["--family-identity", var manifestPath])
 if (args is ["--cancellation-probe", var probe])
 {
     Environment.ExitCode = CancellationProbe.Run(probe);
+    return;
+}
+
+if (args is ["--listener-stop-probe"])
+{
+    ThreadPool.GetMaxThreads(out _, out var io);
+    if (!ThreadPool.SetMinThreads(1, 1) || !ThreadPool.SetMaxThreads(1, io))
+        throw new InvalidOperationException("Could not constrain worker pool");
+    var tests = Assembly.LoadFrom(Path.Combine(AppContext.BaseDirectory, "Hyperplane.Tests.dll"));
+    var type = tests.GetType("Hyperplane.Tests.ServerTests", throwOnError: true)!;
+    var method = type.GetMethod("StoppingTheListenerCancelsAnInFlightEmbedding")!;
+    Task.Run(() => method.Invoke(Activator.CreateInstance(type), null) as Task ?? Task.CompletedTask)
+        .GetAwaiter().GetResult();
+    Console.WriteLine("one-worker listener stop passed");
     return;
 }
 

@@ -235,8 +235,14 @@ public class ServerDeadlineTests {
 
     @Fact
     public async func HttpTransportMakesProgressWithOnePoolWorker() {
+        await RunOneWorkerProbe(nil, "one-worker HTTP transport passed")
+        await RunOneWorkerProbe("--listener-stop-probe", "one-worker listener stop passed")
+    }
+
+    private async func RunOneWorkerProbe(argument string?, expected string) {
         let start = ProcessStartInfo("dotnet")
         start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "Hyperplane.ServerConcurrency.dll"))
+        if let arg = argument { start.ArgumentList.Add(arg) }
         start.UseShellExecute = false
         start.RedirectStandardOutput = true
         start.RedirectStandardError = true
@@ -256,7 +262,7 @@ public class ServerDeadlineTests {
             let stdout = await output
             let stderr = await errors
             Assert.True(process.ExitCode == 0, stdout + stderr)
-            Assert.Contains("one-worker HTTP transport passed", stdout)
+            Assert.Contains(expected, stdout)
         } finally {
             if !process.HasExited {
                 process.Kill(true)
