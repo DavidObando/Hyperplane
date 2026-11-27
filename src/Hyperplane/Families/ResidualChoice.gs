@@ -911,8 +911,9 @@ public class ResidualChoiceFamily : IChoiceFamily {
         // out-of-fold logits) and reports calibration and the k=2 gain over the universal head. `vectors` are
         // single-vector states (unit-normalized here); `labels` index `labelNames`/`optionVectors`; `question` is the
         // family instructions vector. CV runs execute in parallel (each run is independently seeded).
-        public func Fit(name string, tag VectorTag, head CosineAbstentionHead, question []float32, vectors [][]float32, labels []int32, labelNames []string, optionVectors [][]float32, seed int64 = 0, split FamilySplit? = nil, groups []?string = nil, folds int32 = 5, maxEpochs int32 = 24, balanced bool = false, classWeights Dictionary[int32, float64]? = nil, patience int32 = 4, cancellationToken CancellationToken = default(CancellationToken)) ResidualChoiceFamily {
+        public func Fit(name string, tag VectorTag, head CosineAbstentionHead, question []float32, vectors [][]float32, labels []int32, labelNames []string, optionVectors [][]float32, seed int64 = 0, split FamilySplit? = nil, groups []?string = nil, folds int32 = 5, maxEpochs int32 = 24, balanced bool = false, classWeights Dictionary[int32, float64]? = nil, patience int32 = 4, cancellationToken CancellationToken = default(CancellationToken), minimumReportRows int32 = 500, calibrationErrorBar float64 = 0.05) ResidualChoiceFamily {
             using let operation = OperationScope.Enter(cancellationToken)
+            FamilyMath.CheckCalibrationCriteria(minimumReportRows, calibrationErrorBar)
             let watch = Stopwatch.StartNew()
             FamilyMath.CheckLabels(labelNames, "family_options")
             if labelNames.Length != optionVectors.Length || labelNames.Length < 2 {
@@ -1079,6 +1080,9 @@ public class ResidualChoiceFamily : IChoiceFamily {
             let cvP = FamilyMath.Probabilities(oofLogits.ToArray(), t)
             let (cvEce, cvInterval) = FamilyMath.EceInterval(cvP, oofT, seed, 500, Pick(groups, oofRows.ToArray()))
             let info = JsonObject()
+            info["calibration_input_kind"] = "vector"
+            info["calibration_minimum_report_rows"] = minimumReportRows
+            info["calibration_error_bar"] = calibrationErrorBar
             info["examples"] = n
             info["split_counts"] = Ints([]int32{train.Length, selection.Length, reportRows.Length})
             info["temperature"] = t
@@ -1123,11 +1127,11 @@ public class ResidualChoiceFamily : IChoiceFamily {
                 let rep = FamilyMath.SampleEpisodes(labels, reportRows, classes, reportRows.Length, rng)
                 let p = FamilyMath.Probabilities(ctx.Predict(model, rep), t)
                 let (ece, interval) = FamilyMath.EceInterval(p, rep.Target, seed, 500, Pick(groups, rep.Rows))
-                let required = Math.Max(0, 500 - reportRows.Length)
+                let required = Math.Max(0, minimumReportRows - reportRows.Length)
                 info["report_accuracy"] = Accuracy(p, rep.Target)
                 info["report_ece"] = ece
                 info["report_ece_ci95"] = Js.FromVector64(interval)
-                info["calibrated"] = required == 0 && interval[1] <= 0.05
+                info["calibrated"] = required == 0 && interval[1] <= calibrationErrorBar
                 info["additional_report_items_needed"] = required
                 let k2 = FamilyMath.SampleEpisodes(labels, reportRows, classes, reportRows.Length, rng, 2)
                 learned = Correct(ctx.Predict(model, k2), k2.Target)
@@ -1137,7 +1141,7 @@ public class ResidualChoiceFamily : IChoiceFamily {
                 info["report_ece"] = nil
                 info["report_ece_ci95"] = nil
                 info["calibrated"] = false
-                info["additional_report_items_needed"] = 500
+                info["additional_report_items_needed"] = minimumReportRows
                 let l = List[bool]()
                 let b = List[bool]()
                 for f in 0 ... k {

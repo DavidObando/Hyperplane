@@ -13,6 +13,53 @@ import Xunit
 // Family registration through DecisionService: JSON bodies, decide with `family`, persistence and deletion.
 public class FamilyServiceTests {
     @Fact
+    public func CalibrationCriteriaAreConfigurableAndReported() {
+        let service = Service()
+        let body = ChoiceBody("linear")
+        let train = JsonArray()
+        let heldOut = JsonArray()
+        for i in 0 ... 60 {
+            if i < 45 { train.Add(i) } else { heldOut.Add(i) }
+        }
+        let split = JsonObject()
+        split["train"] = train
+        split["report"] = heldOut
+        body["split"] = split
+        body["calibration_minimum_report_rows"] = 1
+        body["calibration_error_bar"] = 1.0
+        let report = service.RegisterFamily("criteria", body)
+        Assert.Equal(1, Js.Int(report["calibration_minimum_report_rows"])!!)
+        Assert.Equal(1.0, Js.Num(report["calibration_error_bar"])!!)
+        Assert.True(Js.Bool(report["calibrated"])!!)
+        let state = []float32{1, 0, 0, 0, 0, 0, 0, 0}
+        Assert.True(Js.Bool(Decide(service, "criteria", state)["calibrated"])!!)
+        let subset = Js.Parse("{\"type\":\"Choice\",\"family\":\"criteria\",\"instructions_vec\":[0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8]}")!!.AsObject()
+        let opts = Options()
+        opts.RemoveAt(2)
+        subset["options"] = opts
+        let request = JsonObject()
+        request["state"] = Js.FromVector(state)
+        let named = JsonObject()
+        named["q"] = subset
+        request["questions"] = named
+        Assert.False(Js.Bool(service.Decide(request)["answers"]!!["q"]!!["calibrated"])!!)
+        subset["options"] = Options()
+        request["state"] = JsonValue.Create("A technical problem")
+        Assert.False(Js.Bool(service.Decide(request)["answers"]!!["q"]!!["calibrated"])!!)
+        body["form"] = "residual"
+        body["cv"] = Js.Parse("{\"folds\":2,\"max_epochs\":3}")
+        let residual = service.RegisterFamily("criteria-residual", body)
+        Assert.Equal(1, Js.Int(residual["calibration_minimum_report_rows"])!!)
+        Assert.Equal(1.0, Js.Num(residual["calibration_error_bar"])!!)
+        Assert.True(Js.Bool(residual["calibrated"])!!)
+        body["calibration_minimum_report_rows"] = 0
+        Assert.Equal("calibration_criteria", Assert.Throws[ContractError](() -> service.RegisterFamily("bad", body)).Code)
+        body["calibration_minimum_report_rows"] = 1
+        body["calibration_error_bar"] = 1.1
+        Assert.Equal("calibration_criteria", Assert.Throws[ContractError](() -> service.RegisterFamily("bad", body)).Code)
+    }
+
+    @Fact
     public async func ChildProcessDrainsBothPipesAndKillsTimedOutChildren() {
         using let flooded = StartChild("--pipe-probe", "flood")
         let (output, errors) = await ReadChild(flooded, TimeSpan.FromSeconds(10))

@@ -42,13 +42,14 @@ Inputs: a state `s`, a question vector `q` and option vectors `o₁…o_K`, all 
    - `Score` also reports `expected_score`, conditioned on not-none.
 
 `HeadBundle.Heuristic` uses the same formulas with venn-1's published baseline temperature and a constant
-none logit (a zero MLP). Its answers are always `calibrated: false`.
+none logit (a zero MLP). Its answers are uncalibrated unless a matching scoped calibration passes the report criteria.
 
 The published head is loaded from `universal.safetensors` + `config.json`, verified against `manifest.json`
 SHA-256 values, and pinned to the reader revision ([ADR-0002](adr/0002-venn1-head-parity-download-and-integrity.md)).
 
 `TemperatureCalibration.Fit` fits `τ` by L-BFGS on `log τ` (clamped to [−5, 5]) to minimize the cross-entropy
-of held-out logits. Calibrations are stored per `family/kind` and persisted under `home`.
+of held-out logits. Calibrations use a version 2 envelope (`{"version":2,"records":{...},"scoped":{...}}`)
+under `home`; unversioned and version 1 files migrate on the next write.
 Replacement uses a same-directory pending file and atomic rename. Invalid startup calibrations are ignored
 and preserved as a unique `*.invalid` file (or left in place if quarantine is not permitted).
 
@@ -131,7 +132,40 @@ minimums (5 examples per label, 10 overall), a fitting report, and persistence w
    bilinear scorer below 1000 examples, else a hidden-64 MLP, plus a hidden-64 abstention residual. Training
    samples episodes with variable K and about 30% none targets; AdamW with weight decay chosen from
    {0.001, 0.01, 0.1}, batch 128, up to 24 epochs with patience 4, by 5-fold CV. It is marked `calibrated` only
-   with at least 500 report examples and a bootstrap ECE upper bound ≤ 0.05.
+   with at least 500 report examples and a bootstrap ECE upper bound ≤ 0.05 by default.
+   Family registration accepts `calibration_minimum_report_rows` (1..1000000) and
+   `calibration_error_bar` (finite, 0..1); both are reported. Regression uses the same
+   settings for the minimum report rows and the permitted distance of the coverage interval
+   from its nominal level. Changing these criteria changes the meaning of `calibrated`.
+
+### Scoped calibration
+
+`DecisionService.RegisterScopedCalibration(family, body)` and `PUT /calibrations/{family}` accept a
+native Choice `question` (or `{"question_ref":"..."}`), 200..10000 `states`, and `targets` indexing
+the ordered options followed by `none`. `states` is a plural vector/text input or a tagged
+`{"vectors":[...],"tag":...}`. `method` is `temperature` (default), `platt`, or `none` (threshold
+only). Scoring is performed by the service, not by accepting unverified logits. Platt requires exactly
+two options and fits sigmoid(slope × (logit[1] − logit[0]) + intercept); target 1 names the second
+option. None targets are excluded from fitting, and the original none probability is preserved while
+the remaining mass is split between the two labels. Both classes and overlapping, varying finite
+scores are required; separated data has no finite unregularized optimum.
+
+Optional `target_accuracy` searches the fitting rows for the highest coverage at or above the requested
+empirical answered accuracy. Argmax ties favor the first column and equal-confidence rows are included
+together; serving abstains only when confidence is strictly below the threshold. Natural `none` answers
+never count as answered, and coverage divides by all rows. The report returns threshold, coverage,
+answered accuracy and count. If no nonempty representable selection meets the target, `attainable` and
+`installed` are false, threshold is null, and no existing artifact is changed. These are sample estimates,
+not guarantees of future accuracy. Explicit question thresholds override the learned threshold.
+
+An optional separate `report_states` / `report_targets` evaluates the fitted distribution by bootstrap
+ECE. Report rows must use the same tag and be distinct from fit rows after normalization; callers must
+also ensure independent sampling and prevent other data leakage. The default calibrated bar is 500 report
+rows and ECE upper 95% bound ≤ 0.05; `calibration_minimum_report_rows` and `calibration_error_bar`
+override it and are always reported. Without a report slice, the fitted artifact is never marked calibrated.
+Choice and IndexApply, including streamed and prepared questions, use the same artifact. Score, Noul,
+geometry, regression, custom/field scorers and Decisions API score/noul translations do not use it.
+`PlattCalibration.Fit` and `ThresholdCalibration.Search` remain available as standalone numerical helpers.
 
 `DecisionService.RegisterFamily` validates a JSON body, fits, persists (when `home` is set) and atomically swaps
 the family in, rebinding prepared questions that name it.
@@ -216,13 +250,26 @@ event containing the digest (not the digest misrepresented as an event ID). Even
 successful publication. `EventHistory` is in-memory: startup reconstructs lineage for currently persisted
 verified families, not a durable history of superseded generations.
 
-New calibration records bind to the registered family identity and generic-head configuration, including the
-full embedding profile. This configuration is now v2: records bound to the earlier head-only configuration
-must be recalibrated; legacy unbound numeric records retain their documented compatibility policy. Replacing a
-family or generic head invalidates incompatible records; custom families use an ephemeral per-registration
-binding. Legacy numeric calibration records remain usable for generic names only, never for a registered family.
-Calibration fitting detects a family replacement during fitting. This is temperature binding, not Platt or
-threshold calibration.
+Scoped records bind the private family/model and actual generic-or-family scorer, full embedding profile,
+baseline temperature, exact ordered labels and option vectors, instruction vector, original option and
+instruction text when supplied, input kind (text versus vector) and input tag. Prewarmed streaming question
+references permit only threshold, row cap and batch size overrides; changed question semantics require
+registration of a new question. Indexes retain their input kind.
+When an option includes both `vector` and descriptive `text`, the vector is scored and the text is retained
+for semantic binding; the text is not re-embedded. Normalized questions retain instruction text as well.
+Untagged vectors are an explicit caller assertion
+that they use the service profile; their external provenance cannot be verified. Incompatible
+records are ignored, including on K=2 fallback or family/head replacement, and fitting refuses publication if
+the scorer changes during fitting. Family calibration flags are reused only for the full registered options
+and, for residual families, the fitted instruction, with matching training input kind and report evidence.
+Older family reports without input-kind provenance do not claim calibration. Scoped artifacts replace one another per family; deletion
+removes the Choice artifact. Each in-flight request captures its scorer and artifact snapshot.
+
+The old logits-only registration and numeric `SetCalibration` lack question/input provenance. They remain
+readable and are migrated, but are **not applied by default**. Hosts needing legacy parity may explicitly
+construct `DecisionService(..., allowUnboundCalibration: true)`; affected answers carry
+`calibration_warning: "unbound legacy temperature"` and still do not claim calibration. The server defaults
+to safe behavior and reports legacy registrations as inactive. Refit with scoped states to migrate safely.
 
 Confirmed invalid family manifests or failed weight validation quarantine only that family instead of
 blocking startup. Transient I/O/permission failures skip the family without renaming its manifest, so the

@@ -2,9 +2,56 @@ package Hyperplane.Tests
 
 import Hyperplane
 import System
+import System.Threading
 import Xunit
 
 public class NumericsTests {
+    @Fact
+    public func PlattFitsBinaryProbabilitiesAndRejectsDegenerateData() {
+        let scores = []float64{-2, -2, -2, -2, 2, 2, 2, 2}
+        let targets = []int32{0, 0, 0, 1, 0, 1, 1, 1}
+        let model = PlattCalibration.Fit(scores, targets)
+        Assert.Equal(0.25, model.Probability(-2), 5)
+        Assert.Equal(0.75, model.Probability(2), 5)
+        Assert.Throws[ArgumentException](() -> PlattCalibration.Fit([]float64{1, 1}, []int32{0, 1}))
+        Assert.Throws[ArgumentException](() -> PlattCalibration.Fit([]float64{1, 2}, []int32{1, 1}))
+        Assert.Throws[ArgumentException](() -> PlattCalibration.Fit([]float64{1, 2}, []int32{0, 1}))
+        Assert.Throws[ArgumentException](() -> PlattCalibration.Fit([]float64{1, Double.NaN}, []int32{0, 1}))
+        let cancelled = CancellationToken(true)
+        Assert.ThrowsAny[OperationCanceledException](() -> PlattCalibration.Fit(scores, targets, cancelled))
+    }
+
+    @Fact
+    public func SelectiveThresholdIncludesTiesAndExcludesNone() {
+        let p = [][]float64{
+            []float64{0.8, 0.1, 0.1},
+            []float64{0.8, 0.1, 0.1},
+            []float64{0.1, 0.7, 0.2},
+            []float64{0.1, 0.1, 0.8}
+        }
+        let y = []int32{0, 1, 1, 2}
+        let result = ThresholdCalibration.Search(p, y, 0.6)
+        Assert.Equal(0.7, result.Threshold!!)
+        Assert.Equal(0.75, result.Coverage, 12)
+        Assert.Equal(2.0 / 3.0, result.Accuracy!!, 12)
+        let unattainable = ThresholdCalibration.Search(p, y, 0.9)
+        Assert.Null(unattainable.Threshold)
+        Assert.Equal(0.0, unattainable.Coverage)
+        Assert.Throws[ArgumentException](() -> ThresholdCalibration.Search(p, y, Double.NaN))
+        Assert.Throws[ArgumentException](() -> ThresholdCalibration.Search([][]float64{[]float64{0.4, 0.4}}, []int32{0}, 0.5))
+        Assert.ThrowsAny[OperationCanceledException](() -> ThresholdCalibration.Search(p, y, 0.5, CancellationToken(true)))
+        let tie = ThresholdCalibration.Search(
+            [][]float64{[]float64{0.5, 0, 0.5}, []float64{0, 0, 1}},
+            []int32{0, 2}, 1.0
+        )
+        Assert.Equal(0.5, tie.Threshold!!)
+        Assert.Equal(0.5, tie.Coverage, 12)
+        let cannotRejectCertain = ThresholdCalibration.Search(
+            [][]float64{[]float64{1, 0, 0}}, []int32{1}, 1.0
+        )
+        Assert.Null(cannotRejectCertain.Threshold)
+    }
+
     @Fact
     public func LbfgsRejectsNonfiniteInitialValuesAndBacktracksInvalidTrials() {
         for bad in []float64{Double.NaN, Double.PositiveInfinity} {

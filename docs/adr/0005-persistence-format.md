@@ -20,7 +20,8 @@ and never leave half-written state after a crash.
   verify it and raise `InvalidDataException` on mismatch.
 - Built-in family manifests also bind the portable identity, training digest and split hashes. Legacy manifests
   without these fields load without claiming training provenance. Calibration records bind to the family and
-  generic-head configuration; legacy numeric records apply only when no family is registered for the name.
+  generic-head configuration. Version 2 scoped records also bind question, option and input/scorer semantics.
+  Legacy numeric records are inactive by default, with an explicit warned compatibility opt-in.
   The identity format and in-memory event lineage are described in [DESIGN](../DESIGN.md#family-identity-and-lineage).
 - Family manifests use canonical JSON so signed zero and full int64 seeds survive persistence. Earlier manifests
   already rounded by an older writer cannot recover the lost values and still fail identity verification.

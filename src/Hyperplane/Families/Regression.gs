@@ -1283,8 +1283,9 @@ public class RegressionFamily : IRegressionFamily {
         // Fits and reports a regression family (Venn `register` for a plain ridge, `register_extended` for kernel
         // ridge or extra inputs, plus the registration checks of `_register_regression`). Rows are normalised to
         // unit length. `extra` holds one row of `inputNames` features per example (see InputFeatures).
-        public func Fit(name string, tag VectorTag, values [][]float64, y []float64, form string = "ridge", seed int64 = 0, split FamilySplit? = nil, folds int32 = 5, repeats int32 = 3, alphas []?float64 = nil, extra []?[]float64 = nil, inputNames []?string = nil, gammas []?float64 = nil, scales []?float64 = nil, cancellationToken CancellationToken = default(CancellationToken)) RegressionFamily {
+        public func Fit(name string, tag VectorTag, values [][]float64, y []float64, form string = "ridge", seed int64 = 0, split FamilySplit? = nil, folds int32 = 5, repeats int32 = 3, alphas []?float64 = nil, extra []?[]float64 = nil, inputNames []?string = nil, gammas []?float64 = nil, scales []?float64 = nil, cancellationToken CancellationToken = default(CancellationToken), minimumReportRows int32 = 500, calibrationErrorBar float64 = 0.05) RegressionFamily {
             using let operation = OperationScope.Enter(cancellationToken)
+            FamilyMath.CheckCalibrationCriteria(minimumReportRows, calibrationErrorBar)
             let started = Stopwatch.StartNew()
             if name.Length < 1 || name.Length > 128 {
                 throw ContractError("family_name", "Family name must contain 1..128 characters")
@@ -1513,7 +1514,7 @@ public class RegressionFamily : IRegressionFamily {
             let (offsets, coverage, coverageCi) = Interval(residuals, seed)
             var calibrated = false
             if let ci = coverageCi {
-                calibrated = reportRows.Length >= MinCalibrationItems && ci[0] >= Level - 0.05 && ci[1] <= Level + 0.05
+                calibrated = reportRows.Length >= minimumReportRows && ci[0] >= Level - calibrationErrorBar && ci[1] <= Level + calibrationErrorBar
             }
             let interval = JsonObject()
             interval["level"] = Level
@@ -1530,6 +1531,8 @@ public class RegressionFamily : IRegressionFamily {
             }
             interval["coverage_method"] = CoverageMethod
             report["interval"] = interval
+            report["calibration_minimum_report_rows"] = minimumReportRows
+            report["calibration_error_bar"] = calibrationErrorBar
             report["calibrated"] = calibrated
             let head = RegressionHead(form, extended, coef, intercept, kernelX, dual, mu, gamma, extraMean, extraSd, scale, inputs, offsets, calibrated)
             report["checksum"] = head.Checksum()

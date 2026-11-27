@@ -175,8 +175,12 @@ public shared class DecisionsApi {
         }
         let result = JsonObject()
         result["type"] = "Choice"
+        if kind != "choice" { result["calibration_purpose"] = kind }
         result["instructions"] = instructions
         result["options"] = options
+        if kind == "choice" && question.ContainsKey("threshold") {
+            result["threshold"] = Js.Clone(question["threshold"])
+        }
         if hasFamily {
             result["family"] = family
         }
@@ -256,6 +260,7 @@ public shared class DecisionsApi {
                         let item = JsonObject()
                         item["label"] = Js.Clone(o["label"])
                         item["vector"] = Js.FromVector(vector.Rows[0])
+                        item["text"] = Js.Clone(o["text"])
                         Js.Add(embedded, item)
                     }
                     translated["options"] = embedded
@@ -267,7 +272,7 @@ public shared class DecisionsApi {
         let nativeRequest = JsonObject()
         nativeRequest["state"] = nativeState
         nativeRequest["questions"] = nativeQuestions
-        let response = service.Decide(nativeRequest)
+        let response = service.Decide(nativeRequest, OperationScope.Token)
         let answers = JsonObject()
         let raws = response["answers"]!!.AsObject()
         for kv in raws {
@@ -294,12 +299,16 @@ public shared class DecisionsApi {
                 for key in[]string{"family_identity", "family_provenance", "scorer_type", "scorer_identity"} {
                     metadata[key] = Js.Clone(raw[key])
                 }
+                for key in[]string{"calibration_method", "calibration_threshold", "calibration_warning"} {
+                    if raw.ContainsKey(key) { metadata[key] = Js.Clone(raw[key]) }
+                }
                 result["hyperplane"] = metadata
                 result["venn"] = Js.Clone(metadata)
                 answers[kv.Key] = result
                 continue
             }
-            answers[kv.Key] = TranslateAnswer(raw, m)
+            let original = questions[kv.Key]!!.AsObject()
+            answers[kv.Key] = TranslateAnswer(raw, m, original.ContainsKey("threshold"))
         }
         let id = "hyperplane-" + Guid.NewGuid().ToString("N")
         let usage = JsonObject()
@@ -324,7 +333,7 @@ public shared class DecisionsApi {
         return result
     }
 
-    private func TranslateAnswer(raw JsonObject, m DecisionMapping) JsonObject {
+    private func TranslateAnswer(raw JsonObject, m DecisionMapping, explicitThreshold bool) JsonObject {
         let rawProbabilities = raw["probabilities"]!!.AsObject()
         let none = Js.Num(rawProbabilities["none"]) ?? 0.0
         let labels = List[string](m.Labels)
@@ -362,6 +371,12 @@ public shared class DecisionsApi {
         for key in[]string{"family_identity", "family_provenance", "scorer_type", "scorer_identity"} {
             metadata[key] = Js.Clone(raw[key])
         }
+        for key in[]string{"calibration_method", "calibration_threshold", "calibration_warning"} {
+            if raw.ContainsKey(key) { metadata[key] = Js.Clone(raw[key]) }
+        }
+        if raw.ContainsKey("calibration_method") && m.Nulls.Length == 0 && none > 0 {
+            metadata["calibrated"] = false
+        }
         let result = JsonObject()
         result["type"] = m.Kind
         switch m.Kind {
@@ -376,7 +391,11 @@ public shared class DecisionsApi {
                 metadata["experimental"] = !m.RegisteredFamily
             }
             default {
-                result["choice"] = labels[best]
+                if Js.Str(raw["answer"]) == "none" && (explicitThreshold || raw.ContainsKey("calibration_method")) {
+                    result["choice"] = if m.Nulls.Length > 0 { JsonValue.Create(m.Nulls[0]) as JsonNode } else { nil }
+                } else {
+                    result["choice"] = labels[best]
+                }
                 result["confidence"] = probabilities[best]
                 result["probabilities"] = distribution
             }

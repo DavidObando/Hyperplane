@@ -18,7 +18,7 @@ public class CandidateRankingTests {
             4,
             "Classification"
         )
-        let service = DecisionService(HeadBundle.Heuristic(4), nil, nil, profile)
+        let service = DecisionService(HeadBundle.Heuristic(4), nil, nil, profile, allowUnboundCalibration: true)
         let vectors = Js.Parse("[[0,1,0,0],[1,0,0,0],[1,1,0,0],[2,0,0,0]]")
         let ids = Js.Parse("[\"weak\",\"strong\",\"middle\",\"strong-tie\"]")
         let question = Js.Parse(

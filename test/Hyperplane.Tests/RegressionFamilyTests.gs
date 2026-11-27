@@ -352,6 +352,8 @@ public class RegressionFamilyTests {
         Assert.True(Js.Num(report["report"]!!["spearman"])!! > 0.9)
         Assert.Equal("report-slice residuals", Js.Str(report["interval"]!!["source"]))
         Assert.False(Js.Bool(report["calibrated"])!!)
+        Assert.Equal(500, Js.Int(report["calibration_minimum_report_rows"])!!)
+        Assert.Equal(0.05, Js.Num(report["calibration_error_bar"])!!)
         Assert.Equal(family.Head.Checksum(), Js.Str(report["checksum"]))
         Assert.False(family.TextOnly)
         // Answers normalise rows first: a scaled vector scores like the unit vector.

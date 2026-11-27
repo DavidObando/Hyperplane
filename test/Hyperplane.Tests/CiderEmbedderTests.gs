@@ -243,7 +243,7 @@ public class CiderEmbedderTests {
     private func Service(f JsonObject, embedder IEmbedder) (service DecisionService, handle string) {
         let head = CosineAbstentionHead.FromTensors(SafeTensors.Read(Fixture.Path("tiny_head.safetensors")))
         let bundle = HeadBundle(nil, head, Js.Num(f["generic_temperature"])!!, head.Temperature, head.NoneIntercept, false)
-        let service = DecisionService(bundle, embedder)
+        let service = DecisionService(bundle, embedder, allowUnboundCalibration: true)
         for kv in f["calibrations"]!!.AsObject() {
             let parts = kv.Key.Split('/')
             service.SetCalibration(parts[0], parts[1], Js.Num(kv.Value)!!)

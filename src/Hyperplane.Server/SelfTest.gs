@@ -102,6 +102,38 @@ public shared class SelfTest {
             }
             let calibration = send("PUT", "calibrations/triage", logits.ToString() + "], " + targets.ToString() + "]}")
             check("PUT /calibrations/{family}", calibration.Item1 == 200 && (Js.Num(Js.Parse(calibration.Item2)!!["temperature"]) ?? 0.0) > 0)
+            let scoped = JsonObject()
+            let scopedQuestion = JsonObject()
+            scopedQuestion["family"] = "triage"
+            scopedQuestion["instructions_vec"] = Js.FromVector(rows[0])
+            scopedQuestion["instructions"] = "Choose a triage option"
+            let scopedOptions = JsonArray()
+            for i in 0 ... 2 {
+                let option = JsonObject()
+                option["label"] = "$i"
+                option["text"] = "Triage option $i"
+                option["vector"] = Js.FromVector(rows[i])
+                Js.Add(scopedOptions, option)
+            }
+            scopedQuestion["options"] = scopedOptions
+            let scopedStates = JsonArray()
+            let scopedTargets = JsonArray()
+            for i in 0 ... 200 {
+                Js.Add(scopedStates, Js.FromVector(rows[i % rows.Length]))
+                Js.Add(scopedTargets, JsonValue.Create(i % 2))
+            }
+            scoped["question"] = Js.Clone(scopedQuestion)
+            scoped["states"] = scopedStates
+            scoped["targets"] = scopedTargets
+            scoped["method"] = "none"
+            let scopedFit = send("PUT", "calibrations/triage", Js.Write(scoped))
+            check("PUT scoped calibration", scopedFit.Item1 == 200 && Js.Bool(Js.Parse(scopedFit.Item2)!!["installed"]) == true)
+            check("GET scoped calibration", send("GET", "calibrations/triage", nil).Item1 == 200)
+            scopedQuestion["type"] = "index_apply"
+            let scopedStream = send("POST", "index-apply/$handle", Js.Write(scopedQuestion))
+            let firstLine = scopedStream.Item2.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            check("scoped index stream", scopedStream.Item1 == 200 && firstLine.Length > 0 &&
+                Js.Str(Js.Parse(firstLine[0])!!["rows"]!![0]!!["calibration_method"]) == "none")
             check("DELETE /calibrations/{family}", send("DELETE", "calibrations/triage", nil).Item1 == 200)
 
             let batch = send("POST", "decide-batch", "{\"states\": [], \"questions\": {}}")

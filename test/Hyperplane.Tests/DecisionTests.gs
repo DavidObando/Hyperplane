@@ -189,15 +189,41 @@ public class DecisionTests {
         Assert.Equal(2.5, service.Calibration("replacement")!!)
         Assert.Equal(
             2.5,
-            Js.Num(Js.Parse(File.ReadAllText(path + ".saved"))!!["replacement/Choice"]!!["temperature"])!!
+            Js.Num(Js.Parse(File.ReadAllText(path + ".saved"))!!["records"]!!["replacement/Choice"]!!["temperature"])!!
         )
         Assert.Empty(Directory.GetFiles(registry, "*.pending"))
+    }
+
+    @Fact
+    public func CalibrationVersionMigrationAndUnknownVersion() {
+        let home = Fixture.TempDir()
+        try {
+            let registry = Path.Combine(home, "registry")
+            Directory.CreateDirectory(registry)
+            let path = Path.Combine(registry, "calibrations.json")
+            File.WriteAllText(path, "{\"old/Choice\":2.0}")
+            let service = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2), home)
+            Assert.Equal(2.0, service.Calibration("old")!!)
+            service.SetCalibration("new", "Choice", 3.0)
+            let saved = Js.Parse(File.ReadAllText(path))!!
+            Assert.Equal(2, Js.Int(saved["version"])!!)
+            Assert.Equal(2.0, Js.Num(saved["records"]!!["old/Choice"])!!)
+            Assert.Equal(3.0, DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2), home).Calibration("new")!!)
+            let future = "{\"version\":3,\"records\":{}}"
+            File.WriteAllText(path, future)
+            Assert.Null(DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2), home).Calibration("new"))
+            let invalid = Directory.GetFiles(registry, "*.invalid")
+            Assert.Single(invalid)
+            Assert.Equal(future, File.ReadAllText(invalid[0]))
+        } finally {
+            Directory.Delete(home, true)
+        }
     }
 
     private func Service(f JsonObject, home string? = nil) DecisionService {
         let head = CosineAbstentionHead.FromTensors(SafeTensors.Read(Fixture.Path("tiny_head.safetensors")))
         let bundle = HeadBundle(nil, head, Js.Num(f["generic_temperature"])!!, head.Temperature, head.NoneIntercept, false)
-        let service = DecisionService(bundle, TableEmbedder(f["table"]!!.AsObject(), Js.Int(f["dimensions"])!!), home)
+        let service = DecisionService(bundle, TableEmbedder(f["table"]!!.AsObject(), Js.Int(f["dimensions"])!!), home, allowUnboundCalibration: true)
         for kv in f["calibrations"]!!.AsObject() {
             let parts = kv.Key.Split('/')
             SetCalibration(service, parts[0], parts[1], Js.Num(kv.Value)!!)
@@ -238,7 +264,8 @@ public class DecisionTests {
                     "family_identity",
                     "family_provenance",
                     "scorer_type",
-                    "scorer_identity"
+                    "scorer_identity",
+                    "calibration_warning"
                 }
             )
         }
@@ -265,7 +292,8 @@ public class DecisionTests {
                     "family_identity",
                     "family_provenance",
                     "scorer_type",
-                    "scorer_identity"
+                    "scorer_identity",
+                    "calibration_warning"
                 }
             )
             Fixture.JsonClose(response["hyperplane"], response["venn"], [0]string)

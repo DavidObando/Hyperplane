@@ -212,6 +212,32 @@ using (var cancellation = new CancellationTokenSource())
     Check("stream restores caller context", service.Embed(new[] { "unrelated" }).Length == 1);
 }
 
+var calibrationQuestion = new JsonObject
+{
+    ["family"] = "aot-cal",
+    ["instructions_vec"] = Js.FromVector(question),
+    ["options"] = new JsonArray(
+        new JsonObject { ["label"] = "a", ["vector"] = Js.FromVector(options[0]) },
+        new JsonObject { ["label"] = "b", ["vector"] = Js.FromVector(options[1]) }),
+};
+var calibrationTargets = new JsonArray();
+for (var i = 0; i < 200; i++) calibrationTargets.Add((JsonNode?)JsonValue.Create((i / rows.Length) % 2));
+var calibrationReport = service.RegisterScopedCalibration("aot-cal", new JsonObject
+{
+    ["question"] = Js.Clone(calibrationQuestion),
+    ["method"] = "platt",
+    ["states"] = Js.FromMatrix(Enumerable.Range(0, 200).Select(i => rows[i % rows.Length]).ToArray()),
+    ["targets"] = calibrationTargets,
+    ["target_accuracy"] = 0.0,
+});
+Check("scoped Platt installed", Js.Bool(calibrationReport["installed"]) == true);
+Line("scoped.platt.slope", F(Js.Num(calibrationReport["slope"])!.Value));
+var calibratedQuestion = (JsonObject)Js.Clone(calibrationQuestion)!;
+calibratedQuestion["type"] = "IndexApply";
+var calibratedFirst = Js.Parse(service.StreamIndex(handle, calibratedQuestion).First())!["rows"]![0]!;
+Check("scoped calibration reaches stream", Js.Str(calibratedFirst["calibration_method"]) == "platt");
+Line("scoped.probability", F(Js.Num(calibratedFirst["probabilities"]!["a"])!.Value));
+
 // 6. Geometric questions: NearestReference, SetMembership, PopulationShift.
 JsonObject Geometric(JsonNode state, JsonObject q) =>
     (JsonObject)service.Decide(new JsonObject { ["state"] = state, ["questions"] = new JsonObject { ["g"] = q } })["answers"]!["g"]!;
