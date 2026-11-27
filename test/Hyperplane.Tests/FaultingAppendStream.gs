@@ -10,6 +10,18 @@ public class FaultingAppendStream : FileStream {
     public var FailOnWrite bool = true
     public var RollbackFailure IOException? = nil
     public var RollbackCalls int32 = 0
+    public var DisposalFailure IOException? = nil
+    public var DisposalCalls int32 = 0
+
+    protected override func Dispose(disposing bool) {
+        base.Dispose(disposing)
+        if disposing {
+            DisposalCalls += 1
+            if let error = DisposalFailure {
+                throw error
+            }
+        }
+    }
 
     public init(path string, failure IOException, failOnFlush bool) : base(path, FileMode.Append, FileAccess.Write) {
         this.failure = failure

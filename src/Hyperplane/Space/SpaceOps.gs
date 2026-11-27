@@ -220,7 +220,10 @@ public shared class SpaceOps {
         let rng = Rng(seed)
         var exceed = 0
         let shuffled = [n]float64
-        for _ in 0 ... permutations {
+        for permutation in 0 ... permutations {
+            if permutation == 1 {
+                OperationProbe.Reach("population")
+            }
             OperationScope.Check()
             Array.Copy(weights, shuffled, n)
             rng.Shuffle[float64](shuffled)

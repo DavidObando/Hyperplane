@@ -360,6 +360,9 @@ public shared class OutcomeHeads {
                         var pick = -1
                         for i in 0 ... pool.Count {
                             if (i & 255) == 0 {
+                                if i == 256 {
+                                    OperationProbe.Reach("pooled")
+                                }
                                 OperationScope.Check()
                             }
                             if !used[i] && (pick < 0 || pool[i].Key < pool[pick].Key) {
@@ -606,6 +609,9 @@ public shared class OutcomeHeads {
                 1.0
             }
             let u = head.Project(head.Left, ds, x[i])
+            if i == rows[0] {
+                OperationProbe.Reach("outcome")
+            }
             let s = [k]float64
             for o in 0 ... k {
                 s[o] = VectorMath.Dot64(u, v[o]) + head.Bias[0]

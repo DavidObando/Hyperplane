@@ -628,7 +628,7 @@ These were hit while writing Hyperplane. Recheck them when you upgrade the SDK.
 | Symptom | Workaround |
 | --- | --- |
 | Many `GS0157`/`GS0125`/`GS0130` errors ("Cannot find type", "Variable doesn't exist") in code that looks correct | An earlier parse error closed the class early. Fix the first non-cascade error (often `GS0005` or `GS0366`) and rebuild. |
-| `map`, `case` or `shared` used as a variable name | These are keywords. Rename the variable (for example `weightMap`, `item`). Using `map` gives `GS0366` and a cascade. |
+| `map`, `case`, `shared` or `open` used as a variable name | These are keywords. Rename the variable (for example `weightMap`, `item`, `openFailure`). Using `map` gives `GS0366` and a cascade. |
 | `if let x = F()` where `F` returns a non-nullable type (`GS0296`) | Use `let x = F()`, or add a `T?`-returning variant (for example `FindStore` next to `Store`). |
 | `guard x.TryGetValue(k, out let v) else { ... }` | `guard` only accepts `guard let`. Use `if x.TryGetValue(k, out let v) { ... }`; an out variable is only non-null inside a positive `if`. |
 | `Dictionary.GetValueOrDefault` on a class-valued dictionary is typed non-null, so `guard let` rejects it | Use `TryGetValue` in an `if`, or cast with `as` to a nullable type. |

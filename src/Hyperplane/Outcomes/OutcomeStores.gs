@@ -3,6 +3,7 @@ package Hyperplane
 import System
 import System.Collections.Generic
 import System.IO
+import System.Runtime.ExceptionServices
 import System.Security.Cryptography
 import System.Text
 import System.Text.Json
@@ -189,6 +190,9 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
                 let distances = [eligible.Count]float64
                 let positions = [eligible.Count]int32
                 for e in 0 ... eligible.Count {
+                    if e == 1 {
+                        OperationProbe.Reach("builtin-search")
+                    }
                     OperationScope.Check()
                     positions[e] = eligible[e]
                     distances[e] = Math.Max(0.0, VectorMath.SquaredDistance(q, p.Vectors[eligible[e]]))
@@ -438,7 +442,7 @@ public class FileOutcomeStore : IWritableOutcomeStore {
         lock gate {
             if let failure = writeFailure {
                 throw InvalidOperationException(
-                    "Outcome store writes are disabled after an incomplete rollback; repair/reopen the store",
+                    "Outcome store writes are disabled after append cleanup failed; repair/reopen the store",
                     failure
                 )
             }
@@ -456,39 +460,72 @@ public class FileOutcomeStore : IWritableOutcomeStore {
             let bytes = [snapshot.Length * 4]byte
             Buffer.BlockCopy(snapshot, 0, bytes, 0, bytes.Length)
             let record = Encoding.UTF8.GetBytes(Js.Write(o, true) + "\n")
-            using let vectors = openAppend(Path.Combine(directory, "vectors.f32"))
-            using let cases = openAppend(Path.Combine(directory, "cases.jsonl"))
-            let vectorLength = vectors.Length
-            let caseLength = cases.Length
+            var vectorStream FileStream? = nil
+            var caseStream FileStream? = nil
+            let failures = List[Exception]()
+            var unusable = false
             try {
-                vectors.Write(bytes, 0, bytes.Length)
-                vectors.Flush(true)
-                cases.Write(record, 0, record.Length)
-                cases.Flush(true)
-            } catch (e Exception) {
-                let failures = List[Exception]()
-                failures.Add(e)
+                let vectors = openAppend(Path.Combine(directory, "vectors.f32"))
+                vectorStream = vectors
+                let cases = openAppend(Path.Combine(directory, "cases.jsonl"))
+                caseStream = cases
+                let vectorLength = vectors.Length
+                let caseLength = cases.Length
                 try {
-                    vectors.SetLength(vectorLength)
+                    vectors.Write(bytes, 0, bytes.Length)
                     vectors.Flush(true)
-                } catch (rollback Exception) {
-                    failures.Add(rollback)
-                }
-                try {
-                    cases.SetLength(caseLength)
+                    cases.Write(record, 0, record.Length)
                     cases.Flush(true)
-                } catch (rollback Exception) {
-                    failures.Add(rollback)
+                } catch (e Exception) {
+                    failures.Add(e)
+                    try {
+                        vectors.SetLength(vectorLength)
+                        vectors.Flush(true)
+                    } catch (rollback Exception) {
+                        unusable = true
+                        failures.Add(rollback)
+                    }
+                    try {
+                        cases.SetLength(caseLength)
+                        cases.Flush(true)
+                    } catch (rollback Exception) {
+                        unusable = true
+                        failures.Add(rollback)
+                    }
                 }
-                if failures.Count > 1 {
-                    let failed = AggregateException(
-                        "Outcome store append failed and rollback was incomplete; repair/reopen before writing",
+            } catch (e Exception) {
+                failures.Add(e)
+            } finally {
+                if let stream = caseStream {
+                    try {
+                        stream.Dispose()
+                    } catch (e Exception) {
+                        unusable = true
+                        failures.Add(e)
+                    }
+                }
+                if let stream = vectorStream {
+                    try {
+                        stream.Dispose()
+                    } catch (e Exception) {
+                        unusable = true
+                        failures.Add(e)
+                    }
+                }
+            }
+            if failures.Count > 0 {
+                let failure Exception = if failures.Count == 1 {
+                    failures[0]
+                } else {
+                    AggregateException(
+                        "Outcome store append/cleanup failed; see original, rollback and disposal errors",
                         failures
                     )
-                    writeFailure = failed
-                    throw failed
                 }
-                rethrow
+                if unusable {
+                    writeFailure = failure
+                }
+                ExceptionDispatchInfo.Capture(failure).Throw()
             }
             memory.Add(id, option, snapshot, outcome, storedMetadata)
         }

@@ -271,6 +271,9 @@ public class CancellationTests {
             let stdout = await output
             let stderr = await errors
             Assert.True(process.ExitCode == expectedExitCode, stdout + stderr)
+            if expectedExitCode == 0 && probe != "pre-entry" {
+                Assert.Contains("entered numerical phase: " + probe, stdout)
+            }
             Assert.Contains(
                 if expectedExitCode == 0 {
                     "cancellation probe passed"
@@ -290,6 +293,11 @@ public class CancellationTests {
     @Fact
     public async func CancellationWatchdogReapsANonCooperativeWorker() {
         await CancelRunning("noncooperative", 2)
+    }
+
+    @Fact
+    public async func NumericalProbeRejectsCancellationBeforeItsTargetLoop() {
+        await CancelRunning("pre-entry")
     }
 
     @Fact

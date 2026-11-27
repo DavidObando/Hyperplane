@@ -43,9 +43,13 @@ and never leave half-written state after a crash.
   Healthy existing stores perform no file writes on open and can serve reads/searches on read-only storage.
   Legacy empty stores containing only `store.json` also open without creating data files; new stores still
   initialize both data files eagerly. Their first append creates missing files when storage is writable.
-  Failed appends attempt rollback of both files independently. Incomplete rollback disables further writes
-  on that instance and throws an `AggregateException` retaining the original append failure first, followed
-  by rollback failures. Reopen to repair the consistent prefix before writing again; in-memory reads retain
+  Failed appends attempt rollback of both files independently. Incomplete rollback or disposal disables further writes
+  on that instance. A single failure is rethrown unchanged; multiple failures throw an `AggregateException`
+  retaining the original append/open failure first, followed by rollback failures and then disposal failures
+  (cases before vectors). Cleanup attempts both streams even
+  when the first close fails, including when opening the second stream fails. Memory publication follows
+  successful disposal; a durable but unacknowledged complete append can survive a close failure and reopen.
+  Reopen to repair the consistent prefix before writing again; in-memory reads retain
   the last acknowledged prefix.
 - JSON is written with `System.Text.Json.Nodes`; content hashes use canonical JSON.
 - Compiled outcome-head SHA-256 follows Venn/PyTorch float32 state-dict order: bias, left.weight, right.weight.

@@ -88,8 +88,10 @@ epsilon-greedy propensities. Write outcomes back with `IWritableOutcomeStore.Add
 The optional Venn `offpolicy.estimate_logged_policy` IPS/SNIPS/ESS evaluator is not implemented.
 
 `FileOutcomeStore.Add` validates and durably flushes both vector and case appends **before** publishing
-to memory. Failed writes leave memory unchanged. If rollback is incomplete, the instance refuses further
-writes and reports the append and rollback failures together; reopen to repair before writing again.
+to memory after both streams close successfully. Failed writes leave memory unchanged. Incomplete rollback
+or stream-disposal failures disable further writes until reopen. Combined errors retain the original append
+failure first, followed by rollback errors and then disposal errors; both streams are always offered cleanup.
+A close failure after durable flush can leave a complete but unacknowledged case that survives reopening.
 On reopen, recovery retains complete newline-terminated
 JSON cases with complete corresponding vector rows, truncates unmatched trailing data (including partial
 JSON lines and partial vector rows), and repairs inconsistent files before accepting appends. Healthy existing

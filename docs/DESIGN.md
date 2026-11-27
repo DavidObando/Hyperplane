@@ -85,8 +85,11 @@ and `Export()` for compiling. `InMemoryOutcomeStore` is brute-force and exact; `
 metadata plus binary vectors.
 Appends flush both files durably before updating memory. Recovery trims unmatched vector bytes/rows and
 incomplete case lines to the shorter consistent prefix, then repairs disk state before further writes.
-If rollback after a failed append is incomplete, the instance refuses further writes; its aggregate error
-preserves the original append failure and every rollback failure. Reopening repairs the consistent prefix.
+If rollback or stream disposal fails, the instance refuses further writes; combined errors preserve the
+original append failure first, every rollback failure next, and disposal failures last (cases then vectors).
+Both streams are offered cleanup independently, and memory is published only after both close successfully.
+Single failures retain their original exception and stack. Reopening repairs the consistent prefix; a complete
+durable case can survive a failed close even though the failed append was not acknowledged in memory.
 Healthy legacy stores with only `store.json` remain logically empty without creating missing data files.
 Directories are single-writer (one store instance/process), not a multi-process transaction protocol.
 
@@ -192,7 +195,11 @@ Existing fixtures also cover
 decide responses, event history hashes, and each family's forward pass, gradients and fitted weights. Where
 Hyperplane uses its own seeded `Rng` (splits, folds, permutations, initial weights), results are deterministic
 but not bit-identical to numpy's streams.
-Numerical cancellation stress probes run in isolated child processes with bounded worker waits and a parent
+Numerical cancellation stress probes use execution-context-local internal observers and controller/worker
+barriers inside permutation, CV projection, kernel, objective/gradient, training-batch and neighbor loops.
+The controller cancels only after a real numerical phase reports progress; observer waits never use the
+request token or throw cancellation themselves. A negative probe rejects cancellation during preprocessing.
+Probes run in isolated child processes with bounded worker waits and a parent
 watchdog. A deliberately noncooperative probe verifies that timeout exits also reap runaway worker threads.
 
 ## 8. Limitations

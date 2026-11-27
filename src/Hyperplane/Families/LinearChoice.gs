@@ -217,6 +217,9 @@ public class LinearChoiceFamily : IChoiceFamily {
             }
             let z = [classes]float64
             for i in 0 ... x.Length {
+                if i == 1 {
+                    OperationProbe.Reach("linear")
+                }
                 OperationScope.Check()
                 let row = x[i]
                 for k in 0 ... classes {

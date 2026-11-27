@@ -13,6 +13,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Hyperplane.Tests" />
+    <InternalsVisibleTo Include="Hyperplane.ServerConcurrency" />
     <None Include="README.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 

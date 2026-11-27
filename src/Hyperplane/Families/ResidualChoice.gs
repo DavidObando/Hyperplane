@@ -1184,6 +1184,9 @@ public class ResidualChoiceFamily : IChoiceFamily {
                 let ew = EpisodeWeights(weights, training)
                 var offset = 0
                 while offset < count {
+                    if offset == 128 {
+                        OperationProbe.Reach("residual")
+                    }
                     OperationScope.Check()
                     let end = Math.Min(offset + 128, count)
                     for g in grads {

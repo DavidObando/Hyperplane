@@ -776,6 +776,9 @@ public class RegressionFamily : IRegressionFamily {
             }
             let r = [a.Length][]float64
             for i in 0 ... a.Length {
+                if i == 1 {
+                    OperationProbe.Reach("kernel")
+                }
                 OperationScope.Check()
                 let aa = VectorMath.Dot64(a[i], a[i])
                 r[i] = [b.Length]float64
@@ -1012,6 +1015,9 @@ public class RegressionFamily : IRegressionFamily {
                     r[j] = s
                 }
                 for t in 0 ... test.Length {
+                    if t == 1 {
+                        OperationProbe.Reach("ridge")
+                    }
                     OperationScope.Check()
                     projected[t] = [d]float64
                     for i in 0 ... d {
