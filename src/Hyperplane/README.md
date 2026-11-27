@@ -48,6 +48,72 @@ index's 1,000,000-row limit.
 Inline regression responses also stop at 512 rows **before scoring**; use `/index-apply` for larger responses
 (`413 / stream_required`).
 
+### Ranking new candidates as rows
+
+Represent each `(context, candidate)` in the **state vector**, using the same reader or feature construction
+and preprocessing used for the task. Ask the same fixed Choice question of each row with `IndexApply`;
+sort the rows yourself by one chosen option's `probabilities` entry. Candidate IDs are not Choice options.
+For a fitted single-vector Choice family, the question's option labels and vectors must be registered with
+that family (a subset is allowed); the candidate state vectors may be new. A multi-field family cannot
+consume these single-vector rows. An unregistered family name uses the generic head, so inspect
+`scorer_type` when a fitted scorer is required.
+
+This runnable vector-native example uses the **uncalibrated heuristic**, not a trained quality model. The
+hand-authored vectors are only a deterministic illustration, not embeddings or evidence of useful ranking:
+
+```gsharp
+import Hyperplane
+import System
+import System.Collections.Generic
+import System.Linq
+import System.Text.Json.Nodes
+
+let profile = EmbedderProfile("experimental:demo", "demo-reader", "0123456789abcdef0123456789abcdef01234567", 4, "Classification")
+let service = DecisionService(HeadBundle.Heuristic(4), nil, nil, profile)
+let vectors = Js.Parse("[[0,1,0,0],[1,0,0,0],[1,1,0,0],[2,0,0,0]]")
+let ids = Js.Parse("[\"weak\",\"strong\",\"middle\",\"strong-tie\"]")
+let question = Js.Parse("{\"type\":\"IndexApply\",\"instructions_vec\":[0.5,0.5,0.5,0.5],"
+    + "\"options\":[{\"label\":\"accept\",\"vector\":[1,0,0,0]},"
+    + "{\"label\":\"reject\",\"vector\":[0,1,0,0]}],\"batch_size\":2}")!!.AsObject()
+let handle = service.RegisterIndex(vectors, ids)
+let rows = List[JsonNode]()
+for line in service.StreamIndex(handle, question) {
+    for row in Js.Parse(line)!!["rows"]!!.AsArray() {
+        rows.Add(row)
+    }
+}
+let ranked = rows.OrderByDescending(row -> Js.Num(row["probabilities"]!!["accept"])!!)
+    .ThenBy(row -> Js.Str(row["id"])!!, StringComparer.Ordinal).ToArray()
+// IDs: strong, strong-tie, middle, weak. The first two tie after unit normalization.
+```
+
+The test `CandidateRankingTests` executes this example. In an application, replace the toy service and
+vectors with a task-appropriate model and candidate representations; for a fitted family, add `"family"` and
+use its registered options and compatible vector tag. The same question can be used with `Decide` and a
+plural `state` (`{"vectors":[...]}`), or `{"index_ref":"<handle>"}`. Inline plural rows have numeric
+zero-based IDs; index-backed and streamed rows carry the supplied distinct IDs. Inline states accept up
+to 512 rows; inline `IndexApply` rejects a requested `row_cap` above 512, even for an index. `RegisterIndex`
+accepts up to 1,000,000 rows, and `StreamIndex` emits NDJSON `{offset, rows}` batches in input order,
+up to `row_cap` (default: all indexed rows). It does not sort. For large sets, process batches or maintain
+a top-k heap instead of collecting every row as above. Pass a `CancellationToken` to `RegisterIndex`,
+`Decide` or `StreamIndex`; the stream checks it during enumeration. The server equivalent is `/index-apply`.
+
+These are **per-row choice probabilities**, not a probability distribution over candidates: each softmax
+normalizes that row's requested options **and `none`**, using the resolved scorer's temperature. They
+need not sum to one across rows. The example sorts `accept`, not `confidence` (the largest probability
+over all options and `none`), a raw logit, or `Score`'s expected rubric score. `answer` is the maximum
+including `none`; an optional threshold changes it to `none` when that maximum is below the threshold,
+without changing probabilities or confidence. Decide explicitly whether to exclude abstaining rows before
+ranking; the example retains them. Linear families use a fixed, effectively non-winning `none` logit,
+whereas other scorers may select `none`.
+
+The generic head reports `calibrated: false`, including when a generic temperature is registered; a fitted
+scorer reports its family's calibration flag, while a generic fallback reports false. Neither that flag nor
+per-row normalization establishes calibrated ranking probabilities, a posterior over this candidate set,
+or performance on new candidates. Choice probabilities also depend on the requested option set and
+scorer/temperature: keep them consistent across rows, and evaluate ranking and any calibration on held-out
+data from the intended task. A dedicated pointwise family or rank question remains future work.
+
 Inline prepared scorers have a 1024-entry cache with simple capacity eviction. Registered `question_ref`
 handles are stored separately and survive cache eviction. `PreparedCount` reports cache residency;
 `PrewarmCount` is the cumulative number of constructed scorers, including rebuilds after eviction.
