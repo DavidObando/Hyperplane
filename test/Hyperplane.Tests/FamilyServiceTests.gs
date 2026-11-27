@@ -12,6 +12,181 @@ import Xunit
 // Family registration through DecisionService: JSON bodies, decide with `family`, persistence and deletion.
 public class FamilyServiceTests {
     @Fact
+    public func RegistrationTrainingDigestsPreserveOriginalMaterial() {
+        let service = Service()
+        let choice = ChoiceBody("linear")
+        for i in 0 ... choice["examples"]!!.AsArray().Count {
+            choice["examples"]!![i]!!["group_id"] = "group${i / 3}"
+        }
+        choice["class_weight"] = Js.Parse("{\"red\":2,\"green\":3,\"blue\":4}")
+        let choiceDigest = Js.Str(service.RegisterFamily("weighted", choice)["training_sha256"])!!
+        choice["form"] = "residual"
+        choice["cv"] = Js.Parse("{\"folds\":2,\"max_epochs\":3}")
+        let residualDigest = Js.Str(service.RegisterFamily("weighted-residual", choice)["training_sha256"])!!
+
+        let examples = JsonArray()
+        let vectors = JsonArray()
+        let ids = JsonArray()
+        let outcomes = JsonArray()
+        for i in 0 ... 30 {
+            let raw = [8]float32
+            raw[i % 3] = 2.0f
+            let vector = Js.FromVector(raw)
+            let row = JsonObject()
+            row["state"] = Js.Clone(vector)
+            row["price"] = float64(i % 3) * 10.0
+            Js.Add(examples, row)
+            Js.Add(vectors, vector)
+            ids.Add("r$i")
+            outcomes.Add(float64(i % 3) * 10.0)
+        }
+        let regression = JsonObject()
+        regression["objective"] = "regress"
+        regression["target"] = "price"
+        regression["examples"] = examples
+        regression["alphas"] = Js.Parse("[1]")
+        regression["cv"] = Js.Parse("{\"folds\":2,\"repeats\":1}")
+        let exampleDigest = Js.Str(service.RegisterFamily("examples", regression)["training_sha256"])!!
+        regression["form"] = "kernel_ridge"
+        regression["gammas"] = Js.Parse("[1]")
+        let kernelDigest = Js.Str(service.RegisterFamily("examples-kernel", regression)["training_sha256"])!!
+        regression["form"] = "ridge"
+        let changed = [8]float32
+        changed[0] = 4.0f
+        examples[0]!!["state"] = Js.FromVector(changed)
+        Assert.NotEqual(exampleDigest, Js.Str(service.RegisterFamily("scaled", regression)["training_sha256"]))
+        changed[0] = 2.0f
+        examples[0]!!["state"] = Js.FromVector(changed)
+        let index = service.RegisterIndex(vectors, ids, outcomes)
+        regression.Remove("examples")
+        regression["from_store"] = index
+        let indexDigest = Js.Str(service.RegisterFamily("index", regression)["training_sha256"])!!
+
+        let table = JsonObject()
+        for i in 0 ... 3 {
+            let vector = [8]float32
+            vector[i] = 1.0f
+            table[labels[i].Substring(0, 1)] = Js.FromVector(vector)
+        }
+        let textService = DecisionService(HeadBundle.Heuristic(8), TableEmbedder(table, 8))
+        let textExamples = JsonArray()
+        for i in 0 ... 30 {
+            let row = JsonObject()
+            row["state"] = labels[i % 3].Substring(0, 1)
+            row["price"] = i
+            Js.Add(textExamples, row)
+        }
+        regression.Remove("from_store")
+        regression["examples"] = textExamples
+        regression["inputs"] = Js.Parse("[\"log_words\",\"log_chars\"]")
+        let textDigest = Js.Str(textService.RegisterFamily("text", regression)["training_sha256"])!!
+        Assert.Equal("d70c829e2352dbee6e6f3dbbd5bbe26ac6b60d25dd5cc16bbf84422de6c56c9e", choiceDigest)
+        Assert.Equal(choiceDigest, residualDigest)
+        Assert.Equal("89aeaaa359ceb2d8398bdda19df3cbdc56687a45407b2de455f9a682f7d9ae99", exampleDigest)
+        Assert.Equal(exampleDigest, kernelDigest)
+        Assert.Equal("72291e5207cff351e9918efc9ad378373cf4b74cf63a8396843a1ba57adc1b4a", indexDigest)
+        Assert.Equal("80861f56cda3924c8ad31494a312b8789737289f159573f186c00cd901cb04e2", textDigest)
+    }
+
+    @Fact
+    public func FamilyNoulScorerIdentityTracksTheGenericChoiceTemperature() {
+        let cold = Service()
+        let head = cold.Bundle.Head
+        let hot = DecisionService(
+            HeadBundle(nil, head, cold.GenericTemperature * 4.0, head.Temperature, head.NoneIntercept, false),
+            cold.Embedder
+        )
+        let family = LinearChoiceFamily(
+            "noul",
+            cold.TextTag,
+            labels,
+            [][]float32{Option(0), Option(1), Option(2)},
+            [][]float64{
+                []float64{2, 0, 0, 0, 0, 0, 0, 0},
+                []float64{0, 1, 0, 0, 0, 0, 0, 0},
+                []float64{0, 0, 0.5, 0, 0, 0, 0, 0}
+            },
+            []float64{0, 0, 0},
+            1.0,
+            false,
+            JsonObject()
+        )
+        cold.CommitFamily(family)
+        hot.CommitFamily(family)
+        let q = JsonObject()
+        q["type"] = "Noul"
+        q["family"] = "noul"
+        q["options"] = Options()
+        q["instructions_vec"] = Js.FromVector(Option(0))
+        let request = JsonObject()
+        request["state"] = Js.FromVector(Option(0))
+        let questions = JsonObject()
+        questions["q"] = q
+        request["questions"] = questions
+        let first = cold.Decide(request)["answers"]!!["q"]!!
+        let second = hot.Decide(request)["answers"]!!["q"]!!
+        Assert.Equal(family.Identity, Js.Str(first["family_identity"]))
+        Assert.Equal(Js.Str(first["family_identity"]), Js.Str(second["family_identity"]))
+        Assert.NotEqual(Js.Num(first["probabilities"]!!["red"]), Js.Num(second["probabilities"]!!["red"]))
+        Assert.NotEqual(Js.Str(first["scorer_identity"]), Js.Str(second["scorer_identity"]))
+        Assert.Equal(Js.Str(first["scorer_identity"]), Js.Str(cold.Decide(request)["answers"]!!["q"]!!["scorer_identity"]))
+        let coldReference = cold.RegisterQuestion(q)
+        let hotReference = hot.RegisterQuestion(q)
+        questions["q"] = Js.Parse("{\"question_ref\":\"$coldReference\"}")
+        Assert.Equal(Js.Str(first["scorer_identity"]), Js.Str(cold.Decide(request)["answers"]!!["q"]!!["scorer_identity"]))
+        questions["q"] = Js.Parse("{\"question_ref\":\"$hotReference\"}")
+        Assert.Equal(Js.Str(second["scorer_identity"]), Js.Str(hot.Decide(request)["answers"]!!["q"]!!["scorer_identity"]))
+        q["type"] = "Choice"
+        questions["q"] = q
+        let firstChoice = cold.Decide(request)["answers"]!!["q"]!!
+        let secondChoice = hot.Decide(request)["answers"]!!["q"]!!
+        Assert.Equal(family.Identity, Js.Str(firstChoice["scorer_identity"]))
+        Assert.Equal(Js.Str(firstChoice["scorer_identity"]), Js.Str(secondChoice["scorer_identity"]))
+    }
+
+    @Fact
+    public func DecisionsApiNoulUsesFamilyChoiceScoring() {
+        let table = JsonObject()
+        table["no"] = Js.FromVector(Option(0))
+        table["yes"] = Js.FromVector(Option(1))
+        table["question"] = Js.FromVector(Option(2))
+        let reader = TableEmbedder(table, 8)
+        let head = HeadBundle.Heuristic(8).Head
+        let cold = DecisionService(HeadBundle(nil, head, 0.5, head.Temperature, head.NoneIntercept, false), reader)
+        let hot = DecisionService(HeadBundle(nil, head, 2.0, head.Temperature, head.NoneIntercept, false), reader)
+        let family = LinearChoiceFamily(
+            "noul",
+            cold.TextTag,
+            []string{"false", "true"},
+            [][]float32{Option(0), Option(1)},
+            [][]float64{[]float64{2, 0, 0, 0, 0, 0, 0, 0}, []float64{0, 1, 0, 0, 0, 0, 0, 0}},
+            []float64{0, 0},
+            1.0,
+            false,
+            JsonObject()
+        )
+        cold.CommitFamily(family)
+        hot.CommitFamily(family)
+        let request = JsonObject()
+        request["model"] = cold.Profile.Id
+        let state = JsonObject()
+        state["vector"] = Js.FromVector(Option(0))
+        request["state"] = state
+        request["questions"] = Js.Parse(
+            "{\"q\":{\"type\":\"noul\",\"family\":\"noul\",\"instructions\":\"question\",\"criteria\":{\"false\":\"no\",\"true\":\"yes\"}}}"
+        )
+        let first = DecisionsApi.Decide(cold, request)["answers"]!!["q"]!!
+        let second = DecisionsApi.Decide(hot, request)["answers"]!!["q"]!!
+        Assert.Equal(Js.Num(first["noul"]), Js.Num(second["noul"]))
+        for key in[]string{"hyperplane", "venn"} {
+            Assert.Equal(family.Identity, Js.Str(first[key]!!["family_identity"]))
+            Assert.Equal(family.Identity, Js.Str(second[key]!!["family_identity"]))
+            Assert.Equal(family.Identity, Js.Str(first[key]!!["scorer_identity"]))
+            Assert.Equal(Js.Str(first[key]!!["scorer_identity"]), Js.Str(second[key]!!["scorer_identity"]))
+        }
+    }
+
+    @Fact
     public func FamilyStorePreservesSignedZeroWithoutQuarantine() {
         let home = Home()
         try {
@@ -791,6 +966,21 @@ public class FamilyServiceTests {
                 Assert.NotNull(Js.Str(answer["scorer_identity"]))
                 Assert.NotEqual(family.Identity, Js.Str(answer["scorer_identity"]))
             }
+            let head = service.Bundle.Head
+            let hotter = DecisionService(
+                HeadBundle(nil, head, service.GenericTemperature * 4.0, head.Temperature, head.NoneIntercept, false),
+                service.Embedder
+            )
+            hotter.CommitFamily(family)
+            question["type"] = "Noul"
+            questions["first"] = Js.Clone(question)
+            questions["second"] = Js.Clone(question)
+            let coldNoul = service.Decide(request)["answers"]!!["first"]!!
+            let hotNoul = hotter.Decide(request)["answers"]!!["first"]!!
+            Assert.Equal(family.Identity, Js.Str(coldNoul["family_identity"]))
+            Assert.Equal(Js.Str(coldNoul["family_identity"]), Js.Str(hotNoul["family_identity"]))
+            Assert.Equal("generic", Js.Str(coldNoul["scorer_type"]))
+            Assert.NotEqual(Js.Str(coldNoul["scorer_identity"]), Js.Str(hotNoul["scorer_identity"]))
         } finally {
             Directory.Delete(home, true)
         }

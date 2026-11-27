@@ -158,7 +158,7 @@ count in ASCII decimal, `:`, then the UTF-8 JSON bytes. The domain is
 group and original text when supplied; regression rows contain vector, target and optional extra features and
 original text. When choice option vectors or instructions are supplied as text, a framed context object
 also records those texts in the digest. Service registration hashes the actual input vectors before
-normalization. Direct
+normalization and replaces those rows before fitting rather than retaining a second raw matrix. Direct
 `Fit` calls hash the supplied vectors. No raw rows or text are stored. Each split hash is SHA-256 of the UTF-8
 canonical JSON array of ordered row indices for `train`, `selection` or `report`. The identity and digests are
 stored in the manifest and checked on load. The digest is not a signature or proof that training occurred:
@@ -195,7 +195,11 @@ promise bit-identical trained weights across different numerical environments.
 Native family answers and index-stream rows include `family_identity`, `family_provenance`, `scorer_type` and
 `scorer_identity`; Decisions API answers put these in both `hyperplane` and `venn` metadata. For a two-option
 generic fallback, family identity still names the fitted family while scorer identity names the actual generic
-head and effective temperature. `DecisionService.FamilyHistory` exposes content-addressed `training_data`
+head and effective temperature. For a native family-backed `Noul` question, scorer identity hashes the
+`hyperplane-family-noul-scorer-v1` domain, family identity, family temperature and generic choice temperature:
+both temperatures affect its probabilities. Custom families without an identity still report a null scorer
+identity. The Decisions API's `noul` maps to Choice scoring and retains the Choice scorer identity.
+`DecisionService.FamilyHistory` exposes content-addressed `training_data`
 and `fitted_family` events; `FamilyLineageHead(name)` points to the latter, whose parent is a real training
 event containing the digest (not the digest misrepresented as an event ID). Events are appended only after
 successful publication. `EventHistory` is in-memory: startup reconstructs lineage for currently persisted

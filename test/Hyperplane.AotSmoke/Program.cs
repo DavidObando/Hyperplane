@@ -282,6 +282,44 @@ Line("linear.identity", linear.Identity ?? "<unavailable>");
 Line("linear.training.sha256", Js.Str(linear.Report["training_sha256"]) ?? "<unavailable>");
 Check("linear family separates clusters", accuracy == 1.0);
 
+var trainingRows = new JsonArray();
+for (var i = 0; i < x.Length; i++)
+    Js.Add(trainingRows, new JsonObject { ["state"] = Js.FromVector(x[i].Select(v => (float)v).ToArray()), ["label"] = familyLabels[y[i]] });
+var trainingOptions = new JsonArray();
+for (var i = 0; i < familyLabels.Length; i++)
+    Js.Add(trainingOptions, new JsonObject { ["label"] = familyLabels[i], ["vector"] = Js.FromVector(familyOptions[i]) });
+var registered = service.RegisterFamily("colors", new JsonObject
+{
+    ["form"] = "linear",
+    ["examples"] = trainingRows,
+    ["options"] = Js.Clone(trainingOptions),
+    ["instructions_vec"] = Js.FromVector(question),
+    ["cv"] = Js.Parse("{\"folds\":2,\"max_epochs\":3}"),
+});
+Line("registered.training.sha256", Js.Str(registered["training_sha256"]) ?? "<unavailable>");
+var hotter = new DecisionService(
+    new HeadBundle(null, head, bundle.ChoiceTemperature * 4, head.Temperature, head.NoneIntercept, false), embedder);
+hotter.CommitFamily(service.Family("colors")!);
+var noulRequest = new JsonObject
+{
+    ["state"] = Js.FromVector(x[0].Select(v => (float)v).ToArray()),
+    ["questions"] = new JsonObject
+    {
+        ["q"] = new JsonObject
+        {
+            ["type"] = "Noul",
+            ["family"] = "colors",
+            ["instructions_vec"] = Js.FromVector(question),
+            ["options"] = Js.Clone(trainingOptions),
+        },
+    },
+};
+var coldNoul = service.Decide(noulRequest)["answers"]!["q"]!;
+var hotNoul = hotter.Decide(noulRequest)["answers"]!["q"]!;
+Check("family Noul scorer binds choice temperature",
+    Js.Str(coldNoul["family_identity"]) == Js.Str(hotNoul["family_identity"]) &&
+    Js.Str(coldNoul["scorer_identity"]) != Js.Str(hotNoul["scorer_identity"]));
+
 var regression = RegressionFamily.Fit("price", familyTag, x, targets, "ridge", 0, null, 3);
 var prices = regression.Head.Predict(new[] { x[0], x[1], x[2] });
 Line("regression.form", regression.Form);

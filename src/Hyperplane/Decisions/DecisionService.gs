@@ -776,7 +776,6 @@ public class DecisionService {
         }
         FamilyMath.CheckLabels(labels, "family_examples")
         let rows = [examples.Count][]float64
-        let originalRows = [examples.Count][]float64
         let originalTexts = [examples.Count]string
         let target = [examples.Count]int32
         var grouped = false
@@ -806,8 +805,7 @@ public class DecisionService {
             target[i] = lookup[label]
             let original = Single(Vector(example["state"]))
             originalTexts[i] = InputText(example["state"]) ?? ""
-            originalRows[i] = ToDouble(original)
-            rows[i] = Unit64(original)
+            rows[i] = ToDouble(original)
             if let g = groups {
                 guard let id = Js.Str(Js.Get(example, "group_id")) else {
                     throw ContractError("family_examples", "Provide a string group_id for every grouped example")
@@ -865,17 +863,12 @@ public class DecisionService {
                 throw ContractError("family_class_weight", "class_weight must be \"balanced\" or {label: positive weight}")
             }
         }
-        let family IChoiceFamily = if form == "linear" {
-            LinearChoiceFamily.Fit(name, TextTag, rows, target, labels, optionVectors, seed, split, groups, folds, weights, weightReport)
-        } else {
-            FitResidual(name, rows, target, labels, optionVectors, question, seed, split, groups, folds, maxEpochs, weights, weightReport)
-        }
         let effectiveWeights = weights ?? [target.Length]float64
         if weights == nil {
             Array.Fill(effectiveWeights, 1.0)
         }
-        family.Report["training_sha256"] = FamilyIdentity.ChoiceTraining(
-            originalRows,
+        let trainingDigest = FamilyIdentity.ChoiceTraining(
+            rows,
             target,
             effectiveWeights,
             groups,
@@ -887,6 +880,16 @@ public class DecisionService {
             },
             InputText(body["instructions_vec"])
         )
+        for i in 0 ... rows.Length {
+            OperationScope.Check()
+            rows[i] = Unit64Of(rows[i])
+        }
+        let family IChoiceFamily = if form == "linear" {
+            LinearChoiceFamily.Fit(name, TextTag, rows, target, labels, optionVectors, seed, split, groups, folds, weights, weightReport)
+        } else {
+            FitResidual(name, rows, target, labels, optionVectors, question, seed, split, groups, folds, maxEpochs, weights, weightReport)
+        }
+        family.Report["training_sha256"] = trainingDigest
         if let linear = family as LinearChoiceFamily { linear.MarkFitted() }
         if let residual = family as ResidualChoiceFamily { residual.MarkFitted() }
         CommitFamily(family)
@@ -1042,11 +1045,6 @@ public class DecisionService {
                 throw ContractError("family_store", "Unknown index or outcome-store handle", 404)
             }
         }
-        let originalValues = [values.Length][]float64
-        Array.Copy(values, originalValues, values.Length)
-        for i in 0 ... values.Length {
-            values[i] = Unit64Of(values[i])
-        }
         let split = SplitOf(Js.Get(body, "split"), y.Length, false)
         let extra = if let t = texts {
             if inputs.Length > 0 {
@@ -1057,13 +1055,18 @@ public class DecisionService {
         } else {
             nil
         }
+        let trainingDigest = FamilyIdentity.RegressionTraining(values, y, extra, texts)
+        for i in 0 ... values.Length {
+            OperationScope.Check()
+            values[i] = Unit64Of(values[i])
+        }
         let names = if inputs.Length > 0 {
             inputs
         } else {
             nil
         }
         let family = RegressionFamily.Fit(name, TextTag, values, y, form, seed, split, folds, repeats, alphas, extra, names, gammas, scales)
-        family.Report["training_sha256"] = FamilyIdentity.RegressionTraining(originalValues, y, extra, texts)
+        family.Report["training_sha256"] = trainingDigest
         family.MarkFitted()
         family.Report["source"] = source
         CommitFamily(family)
@@ -1141,8 +1144,6 @@ public class DecisionService {
         }
         return r
     }
-
-    private func Unit64(v []float32) []float64 -> Unit64Of(ToDouble(v))
 
     private func Unit64Of(v []float64) []float64 {
         var sum = 0.0
@@ -1299,7 +1300,8 @@ public class DecisionService {
         question[]float32,
         temperature float64,
         calibrated bool,
-        entry IFamily?
+        entry IFamily?,
+        kind string
     ) ResolvedQuestion {
         let identity = IdentityOf(entry)
         let generic = scorer is PreparedQuestion
@@ -1313,6 +1315,13 @@ public class DecisionService {
                 CalculateGenericConfiguration(head)
             }
             content["temperature"] = temperature
+            Hashing.Sha256Hex(CanonicalJson.Serialize(content))
+        } else if kind == "Noul" && identity != nil {
+            let content = JsonObject()
+            content["format"] = "hyperplane-family-noul-scorer-v1"
+            content["family_identity"] = identity
+            content["temperature"] = temperature
+            content["choice_temperature"] = GenericTemperature
             Hashing.Sha256Hex(CanonicalJson.Serialize(content))
         } else {
             identity
@@ -1366,7 +1375,8 @@ public class DecisionService {
                         registered.Question,
                         cf.Temperature,
                         familyCalibrated,
-                        entry
+                        entry,
+                        kind
                     )
                 }
             }
@@ -1376,7 +1386,8 @@ public class DecisionService {
                 registered.Question,
                 TemperatureFor(name, calibrationKind),
                 false,
-                entry
+                entry,
+                kind
             )
         }
         let options = Js.Arr(Js.Get(question, "options")) ?? JsonArray()
@@ -1454,10 +1465,10 @@ public class DecisionService {
         let result = target[key]
         if let cf = choiceFamily {
             if !(result is PreparedQuestion) {
-                return Resolved(result, labels, q, cf.Temperature, familyCalibrated, entry)
+                return Resolved(result, labels, q, cf.Temperature, familyCalibrated, entry, kind)
             }
         }
-        return Resolved(result, labels, q, TemperatureFor(name, calibrationKind), false, entry)
+        return Resolved(result, labels, q, TemperatureFor(name, calibrationKind), false, entry, kind)
     }
 
     // ---- Index apply ---------------------------------------------------------------------------------------

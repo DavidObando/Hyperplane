@@ -139,8 +139,9 @@ and `InvalidDataException` for confirmed corruption; a generic `ContractError` a
 Healthy families still load.
 Built-in registered families expose a deterministic `Identity`, training digest and split hashes; answer
 metadata identifies both the family and the actual scorer, including generic fallback. Legacy families remain
-usable with unknown training provenance; custom families do not acquire one automatically. The in-memory
-`FamilyHistory` exposes verifiable event links for current fitted families and reconstructs them on reload.
+usable with unknown training provenance; custom families do not acquire one automatically. Native family-backed
+`Noul` scorer identity also includes its effective generic choice temperature. The in-memory `FamilyHistory`
+exposes verifiable event links for current fitted families and reconstructs them on reload.
 Calibration records are bound to family and generic-head identity. See
 [family identity and lineage](https://github.com/DavidObando/Hyperplane/blob/main/docs/DESIGN.md#family-identity-and-lineage)
 for the canonical format and its limits.
