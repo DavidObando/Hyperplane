@@ -8,8 +8,8 @@ import System.IO
 import System.Text.Json.Nodes
 import System.Threading.Tasks
 
-// Scores a state against an ordered subset of a linear family's labels: W·state + b per label, then a "none" logit
-// that never wins.
+// Scores a unit-normalized state against an ordered subset of a linear family's labels: W·state + b per label,
+// then a "none" logit that never wins.
 public class LinearChoiceScorer : IChoiceScorer {
     private let w [][]float32
     private let b []float32
@@ -23,12 +23,13 @@ public class LinearChoiceScorer : IChoiceScorer {
         if w.Length > 0 && state.Length != w[0].Length {
             throw ContractError("family_state", "Linear families take single-vector states of the family's dimensions")
         }
+        let unit = VectorMath.Normalize(state)
         let r = [w.Length + 1]float64
         for k in 0 ... w.Length {
             let row = w[k]
             var acc = 0.0f
             for j in 0 ... row.Length {
-                acc += row[j] * state[j]
+                acc += row[j] * unit[j]
             }
             r[k] = float64(acc + b[k])
         }

@@ -110,7 +110,8 @@ minimums (5 examples per label, 10 overall), a fitting report, and persistence w
 ([ADR-0005](adr/0005-persistence-format.md)). Training uses hand-written gradients in float64
 ([ADR-0004](adr/0004-training-without-torch.md)).
 
-1. **Linear Choice** (`form: linear`). Multinomial logistic regression on unit states. Objective
+1. **Linear Choice** (`form: linear`). Multinomial logistic regression on unit states; serving states are
+   normalized at scoring, including index rows. Objective
    `½‖W‖² + C · Σᵢ wᵢ · CEᵢ` with an unpenalized intercept, solved by L-BFGS. `C ∈ {0.01, 0.1, 1, 10, 100}`
    is chosen by 5-fold CV log loss; the temperature is fitted on out-of-fold logits. It never abstains (p_none = 0).
 2. **Regression** (`objective: regress`). Ridge or RBF kernel ridge (Cholesky solves), with the penalty and kernel

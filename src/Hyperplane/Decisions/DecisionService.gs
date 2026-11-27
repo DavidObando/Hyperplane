@@ -1235,7 +1235,7 @@ public class DecisionService {
         return Js.Write(o) + "\n"
     }
 
-    // The generic head scores unit-norm rows; family scorers take rows as given.
+    // The generic head expects unit-norm rows; family scorers handle their own input semantics.
     private func RowLogits(scorer IChoiceScorer, row []float32) []float64 {
         if scorer is PreparedQuestion {
             return scorer.Logits(VectorMath.Normalize(row))

@@ -2,8 +2,10 @@ package Hyperplane.Tests
 
 import Hyperplane
 import System
+import System.Collections.Generic
 import System.IO
 import System.Text.Json.Nodes
+import System.Threading
 import Xunit
 
 // Family registration through DecisionService: JSON bodies, decide with `family`, persistence and deletion.
@@ -291,6 +293,75 @@ public class FamilyServiceTests {
     @Fact
     public func LinearFamilyRegistersDecidesAndPersists() {
         ChoiceRoundTrip("linear")
+    }
+
+    private func AssertSameChoice(expected JsonNode, actual JsonNode) {
+        Assert.Equal(Js.Str(expected["answer"]), Js.Str(actual["answer"]))
+        for label in[]string{"red", "green", "blue", "none"} {
+            Assert.Equal(Js.Num(expected["probabilities"]!![label])!!, Js.Num(actual["probabilities"]!![label])!!, 6)
+        }
+    }
+
+    private func LinearScaleInvariantDecisions(single bool) {
+        let home = Fixture.TempDir()
+        try {
+            let original = Service(home)
+            original.RegisterFamily("colors", ChoiceBody("linear"))
+            let state = []float32{1.0f, 1.0f, 0.0f, 0.5f, 0.5f, 0.0f, 0.0f, 0.0f}
+            let scaled = []float32{3.0f, 3.0f, 0.0f, 1.5f, 1.5f, 0.0f, 0.0f, 0.0f}
+            let first = Decide(original, "colors", state)
+            let service = Service(home)
+            if single {
+                AssertSameChoice(first, Decide(original, "colors", scaled))
+                AssertSameChoice(first, Decide(service, "colors", scaled))
+                return
+            }
+
+            let q = JsonObject()
+            q["type"] = "IndexApply"
+            q["family"] = "colors"
+            q["options"] = Options()
+            q["instructions_vec"] = Js.FromVector([]float32{0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f})
+            q["batch_size"] = 1
+            let questions = JsonObject()
+            questions["q"] = Js.Clone(q)
+            let request = JsonObject()
+            request["questions"] = questions
+            request["state"] = Js.FromMatrix([]([]float32){state, scaled})
+            let inline = service.Decide(request)["answers"]!!["q"]!!["rows"]!!
+            AssertSameChoice(first, inline[0]!!)
+            AssertSameChoice(first, inline[1]!!)
+
+            let handle = service.RegisterIndex(Js.FromMatrix([]([]float32){state, scaled}), Js.Parse("[\"a\",\"b\"]"))
+            request["state"] = Js.Parse("{\"index_ref\":\"$handle\"}")
+            let indexed = service.Decide(request)["answers"]!!["q"]!!["rows"]!!
+            AssertSameChoice(first, indexed[0]!!)
+            AssertSameChoice(first, indexed[1]!!)
+            let lines = List[string](service.StreamIndex(handle, q))
+            Assert.Equal(2, lines.Count)
+            for line in lines {
+                AssertSameChoice(first, Js.Parse(line)!!["rows"]!![0]!!)
+            }
+
+            using let source = CancellationTokenSource()
+            using let rows = service.StreamIndex(handle, q, source.Token).GetEnumerator()
+            Assert.True(rows.MoveNext())
+            source.Cancel()
+            Assert.ThrowsAny[OperationCanceledException](() -> rows.MoveNext())
+            Assert.ThrowsAny[OperationCanceledException](() -> service.Decide(request, source.Token))
+        } finally {
+            Directory.Delete(home, true)
+        }
+    }
+
+    @Fact
+    public func LinearSingleDecisionsNormalizeAfterReload() {
+        LinearScaleInvariantDecisions(true)
+    }
+
+    @Fact
+    public func LinearPluralIndexAndStreamDecisionsNormalizeAfterReload() {
+        LinearScaleInvariantDecisions(false)
     }
 
     @Fact
