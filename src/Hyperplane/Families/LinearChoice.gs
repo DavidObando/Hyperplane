@@ -316,7 +316,25 @@ public class LinearChoiceFamily : IChoiceFamily {
         // Fits a linear choice family (Venn `fit_linear_family` plus the registration checks of `_register_choice`).
         // `vectors` are unit-normalized states; `labels` index `labelNames`/`optionVectors`. `rowWeights` are per-row
         // loss weights over all rows (see FamilyMath.RowWeights); `classWeightReport` is echoed as `class_weight`.
-        public func Fit(name string, tag VectorTag, vectors [][]float64, labels []int32, labelNames []string, optionVectors [][]float32, seed int64 = 0, split FamilySplit? = nil, groups []?string = nil, folds int32 = 5, rowWeights []?float64 = nil, classWeightReport JsonNode? = nil, cs []?float64 = nil, cancellationToken CancellationToken = default(CancellationToken), minimumReportRows int32 = 500, calibrationErrorBar float64 = 0.05, fitOptions FitOptions? = nil) LinearChoiceFamily {
+        public func Fit(
+            name string,
+            tag VectorTag,
+            vectors[][]float64,
+            labels[]int32,
+            labelNames[]string,
+            optionVectors[][]float32,
+            seed int64 = 0,
+            split FamilySplit? = nil,
+            groups[]?string = nil,
+            folds int32 = 5,
+            rowWeights[]?float64 = nil,
+            classWeightReport JsonNode? = nil,
+            cs[]?float64 = nil,
+            cancellationToken CancellationToken = default(CancellationToken),
+            minimumReportRows int32 = 500,
+            calibrationErrorBar float64 = 0.05,
+            fitOptions FitOptions? = nil
+        ) LinearChoiceFamily {
             using let operation = OperationScope.Enter(cancellationToken)
             FamilyMath.CheckCalibrationCriteria(minimumReportRows, calibrationErrorBar)
             let started = Stopwatch.StartNew()
@@ -337,36 +355,49 @@ public class LinearChoiceFamily : IChoiceFamily {
             let dims = tag.Dimensions
             for o in optionVectors {
                 if o.Length != dims || !VectorMath.IsFinite(o) {
-                    throw ContractError("family_examples", "Option vectors must be finite single vectors of the tag's dimensions")
+                    throw ContractError(
+                        "family_examples",
+                        "Option vectors must be finite single vectors of the tag's dimensions"
+                    )
                 }
             }
             if labels.Length != vectors.Length {
                 throw ContractError("family_examples", "Provide one label per example")
             }
             if !FamilyArrays.FiniteRows(vectors, dims) {
-                throw ContractError("family_examples", "Linear families take finite single-vector states of the tag's dimensions")
+                throw ContractError(
+                    "family_examples",
+                    "Linear families take finite single-vector states of the tag's dimensions"
+                )
+            }
+            if let g = groups && g.Length != vectors.Length {
+                throw ContractError("family_examples", "Provide a string group_id for every grouped example")
             }
             let counts = [classes]int32
-            for l in labels {
+            let distinct = HashSet[string]()
+            let stateOwners = Dictionary[string, int32]()
+            for i in 0 ... labels.Length {
+                OperationScope.Check()
+                let l = labels[i]
                 if l < 0 || l >= classes {
                     throw ContractError("family_examples", "Example labels must name a registered option")
                 }
-                counts[l] += 1
+                let key = ChoiceStateKey.From64(vectors[i], false)
+                if distinct.Add(l.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + key) {
+                    counts[l] += 1
+                }
+                if stateOwners.TryGetValue(key, out let owner) {
+                    if groups == nil || groups[i] != groups[owner] {
+                        throw ContractError("family_examples", "Identical states must share a cross-validation group")
+                    }
+                } else {
+                    stateOwners[key] = i
+                }
             }
             for c in counts {
                 if c < 5 {
                     throw ContractError("family_examples", "Each option label needs at least five distinct examples")
                 }
-            }
-            let distinct = HashSet[string]()
-            for v in vectors {
-                OperationScope.Check()
-                if !distinct.Add(Convert.ToBase64String(Hashing.Float64Bytes(v))) {
-                    throw ContractError("family_examples", "Repeated states cannot inflate registration size")
-                }
-            }
-            if let g = groups && g.Length != vectors.Length {
-                throw ContractError("family_examples", "Provide a string group_id for every grouped example")
             }
             if folds < 2 || folds > 20 {
                 throw ContractError("family_cv", "cv must be {\"folds\": 2..20, \"max_epochs\": 1..100}")
@@ -390,6 +421,11 @@ public class LinearChoiceFamily : IChoiceFamily {
             let weights = rowWeights ?? Ones(vectors.Length)
             if weights.Length != vectors.Length {
                 throw ContractError("family_examples", "Provide one weight per example")
+            }
+            for weight in weights {
+                if !Double.IsFinite(weight) || weight <= 0.0 {
+                    throw ContractError("family_examples", "Example weights must be positive finite numbers")
+                }
             }
             let penalties = cs ?? DefaultCs
             let train = parts.Train

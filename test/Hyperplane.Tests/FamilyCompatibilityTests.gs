@@ -149,8 +149,15 @@ public class FamilyCompatibilityTests {
             } else {
                 Js.FromVector([]float32{float32(i) / 100.0f, 1})
             }
-            row["label"] = if i % 2 == 0 { "a" } else { "b" }
-            row["value"] = i % 2
+            if form == "linear" || form == "residual" {
+                row["label"] = if i % 2 == 0 {
+                    "a"
+                } else {
+                    "b"
+                }
+            } else {
+                row["value"] = i % 2
+            }
             Js.Add(examples, row)
         }
         let body = JsonObject()

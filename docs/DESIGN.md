@@ -198,8 +198,9 @@ count in ASCII decimal, `:`, then the UTF-8 JSON bytes. The domain is
 `"hyperplane-family-training-v1"`. Choice rows contain vector, numeric label, effective row weight and optional
 group and original text when supplied; regression rows contain vector, target and optional extra features and
 original text. When choice option vectors or instructions are supplied as text, a framed context object
-also records those texts in the digest. Service registration hashes the actual input vectors before
-normalization and replaces those rows before fitting rather than retaining a second raw matrix. Direct
+also records those texts in the digest. Service registration coalesces identical choice observations in
+first-occurrence order, hashes their original vectors and effective weights, and fits normalized vectors.
+Explicit split indices refer to input rows but split hashes refer to coalesced rows. Direct
 `Fit` calls hash the supplied vectors. No raw rows or text are stored. Each split hash is SHA-256 of the UTF-8
 canonical JSON array of ordered row indices for `train`, `selection` or `report`. The identity and digests are
 stored in the manifest and checked on load. The digest is not a signature or proof that training occurred:

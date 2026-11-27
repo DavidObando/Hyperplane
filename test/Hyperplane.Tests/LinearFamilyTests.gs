@@ -330,6 +330,16 @@ public class LinearFamilyTests {
         Array.Copy(x, repeated, x.Length)
         repeated[3] = repeated[0]
         Assert.Equal("family_examples", Assert.Throws[ContractError](() -> LinearChoiceFamily.Fit("f", tag, repeated, y, Names(), options)).Code)
+        let invalidWeights = [x.Length]float64
+        Array.Fill(invalidWeights, 1.0)
+        invalidWeights[0] = Double.NaN
+        Assert.Equal(
+            "family_examples",
+            Assert.Throws[ContractError](
+                () -> LinearChoiceFamily.Fit("f", tag, x, y, Names(), options, rowWeights: invalidWeights)
+            )
+                .Code
+        )
         Assert.Equal("family_examples", Assert.Throws[ContractError](() -> LinearChoiceFamily.Fit("f", tag, x, y, []string{"a", "none", "c"}, options)).Code)
         Assert.Equal("family_options", Assert.Throws[ContractError](() -> LinearChoiceFamily.Fit("f", tag, x, y, []string{"a"}, options[..1])).Code)
         Assert.Equal("family_cv", Assert.Throws[ContractError](() -> LinearChoiceFamily.Fit("f", tag, x, y, Names(), options, 0, nil, nil, 1)).Code)
