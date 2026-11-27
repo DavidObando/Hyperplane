@@ -13,6 +13,51 @@ import Xunit
 
 public class ServerTests {
     @Fact
+    public func QuestionRegistrationAcceptsReferencesWithoutSemanticOverrides() {
+        let service = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2))
+        using let server = HyperplaneServer(service)
+        let body = "{\"type\":\"index_apply\",\"instructions_vec\":[1,0],\"options\":[[1,0],[0,1]]}"
+        let created = server.Handle(Local("POST", "/questions/first", body))
+        Assert.Equal(200, created.Status)
+        let handle = Js.Str(Js.Parse(created.Body)!!["question_ref"])!!
+        let again = server.Handle(Local("POST", "/questions/second", "{\"question_ref\":\"$handle\"}"))
+        Assert.Equal(200, again.Status)
+        Assert.Equal(handle, Js.Str(Js.Parse(again.Body)!!["question_ref"]))
+        let explicit = server.Handle(Local("POST", "/questions/third", "{\"type\":\"index_apply\",\"question_ref\":\"$handle\"}"))
+        Assert.Equal(200, explicit.Status)
+        Assert.Equal(handle, Js.Str(Js.Parse(explicit.Body)!!["question_ref"]))
+        let invalid = server.Handle(Local("POST", "/questions/bad", "{\"question_ref\":\"$handle\",\"options\":[[1,0]]}"))
+        Assert.Equal(422, invalid.Status)
+        Assert.Equal("prewarm_override", Js.Str(Js.Parse(invalid.Body)!!["error"]!!["code"]))
+        let wrongType = server.Handle(Local("POST", "/questions/bad", "{\"type\":\"choice\",\"question_ref\":\"$handle\"}"))
+        Assert.Equal("question_type", Js.Str(Js.Parse(wrongType.Body)!!["error"]!!["code"]))
+        let choice = Js.Parse("{\"type\":\"Choice\",\"instructions_vec\":[1,0],\"options\":[[1,0],[0,1]]}")!!.AsObject()
+        let choiceHandle = service.RegisterQuestion(choice)
+        let choiceRef = server.Handle(Local("POST", "/questions/choice", "{\"question_ref\":\"$choiceHandle\"}"))
+        Assert.Equal(200, choiceRef.Status)
+        Assert.Equal(choiceHandle, Js.Str(Js.Parse(choiceRef.Body)!!["question_ref"]))
+        Assert.Equal("Choice", Js.Str(service.Question(choiceHandle)!!.Definition["type"]))
+        let port = server.Start()
+        using let client = HttpClient()
+        using let content = StringContent("{\"question_ref\":\"$handle\"}", Encoding.UTF8, "application/json")
+        using let http = client.PostAsync("http://127.0.0.1:$port/questions/http", content).GetAwaiter().GetResult()
+        Assert.Equal(200, int32(http.StatusCode))
+        let httpBody = http.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+        Assert.Equal(handle, Js.Str(Js.Parse(httpBody)!!["question_ref"]))
+    }
+
+    @Fact
+    public func ScorerRequirementFailsBeforeStreamingHeaders() {
+        let service = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2))
+        let handle = service.RegisterIndex(Js.Parse("[[1,0]]"), Js.Parse("[\"a\"]"))
+        using let server = HyperplaneServer(service)
+        let body = "{\"type\":\"index_apply\",\"family\":\"missing\",\"instructions_vec\":[1,0],\"options\":[[1,0],[0,1]],\"require_family_scorer\":true}"
+        let response = server.Handle(ServerRequest("POST", "/index-apply/$handle", body).With("Host", "localhost"))
+        Assert.Equal(422, response.Status)
+        Assert.Equal("scorer_unavailable", Js.Str(Js.Parse(response.Body)!!["error"]!!["code"]))
+    }
+
+    @Fact
     public async func StoppingTheListenerCancelsAnInFlightEmbedding() {
         await TestWorker.Run(() -> CheckStoppingTheListener())
     }

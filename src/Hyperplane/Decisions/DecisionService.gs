@@ -1123,7 +1123,8 @@ public class DecisionService {
                     if family is IRegressionFamily {
                         throw ContractError("family_questions", "Prepared option questions cannot use a regression family; use a new family name")
                     }
-                    let r = Prepare(definition, Js.Str(Js.Get(definition, "type")) ?? "Choice", family, cache, identity)
+                    // Rebind even when a future request's scorer requirement cannot be satisfied.
+                    let r = Prepare(definition, Js.Str(Js.Get(definition, "type")) ?? "Choice", family, cache, identity, false)
                     rebound[kv.Key] = RegisteredQuestion(definition, r.Scorer, r.Labels, r.Question)
                 }
             }
@@ -1735,14 +1736,22 @@ public class DecisionService {
         }
         let normalized = ReadQuestion(question, Revision)
         lock gate {
-            let r = Resolve(normalized, kind)
             var source = normalized
-            while let reference = Js.Str(Js.Get(source, "question_ref")) {
-                source = questions[reference].Definition
+            if let reference = Js.Str(Js.Get(normalized, "question_ref")) {
+                if !questions.ContainsKey(reference) {
+                    throw ContractError("question_handle", "Missing or stale question handle", 404)
+                }
+                CheckReferenceOverrides(normalized, true)
+                let overrides = normalized.DeepClone().AsObject()
+                // Streaming routes supply IndexApply; keep the referenced definition's actual type.
+                overrides.Remove("type")
+                source = Merge(questions[reference].Definition, overrides)
             }
+            let r = Resolve(source, Js.Str(Js.Get(source, "type")) ?? "Choice")
             guard let definition = Js.Clone(source) as JsonObject else {
                 throw ContractError("question_shape", "Each question must be an object")
             }
+            definition.Remove("question_ref")
             definition.Remove("threshold")
             let handle = CanonicalJson.Sha256(definition)
             OperationScope.Check()
@@ -1884,6 +1893,24 @@ public class DecisionService {
         }
     }
 
+    private func RequireFamilyScorer(question JsonObject) bool {
+        if !question.ContainsKey("require_family_scorer") { return false }
+        guard let required = Js.Bool(question["require_family_scorer"]) else {
+            throw ContractError("scorer_requirement", "require_family_scorer must be a boolean")
+        }
+        return required
+    }
+
+    private func CheckReferenceOverrides(question JsonObject, streaming bool) {
+        for key in question.Select(kv -> kv.Key) {
+            if key != "question_ref" && key != "threshold" && key != "row_cap" && key != "batch_size" &&
+                key != "require_family_scorer" &&
+                !(streaming && key == "type" && Js.Str(question["type"]) == "IndexApply") {
+                throw ContractError("prewarm_override", "Re-register changed options or instructions")
+            }
+        }
+    }
+
     private func Resolved(
         scorer IChoiceScorer,
         labels[]string,
@@ -1939,9 +1966,11 @@ public class DecisionService {
         kind string,
         entry IFamily?,
         cache Dictionary[string, IChoiceScorer]?,
-        knownIdentity string? = nil
+        knownIdentity string? = nil,
+        enforceRequirement bool = true
     ) ResolvedQuestion {
         let name = Js.Str(Js.Get(question, "family")) ?? ""
+        let requireFamily = RequireFamilyScorer(question) && enforceRequirement
         let target = cache ?? prepared
         let calibrationKind = if kind == "IndexApply" {
             "Choice"
@@ -1959,6 +1988,9 @@ public class DecisionService {
                 throw ContractError("question_handle", "Missing or stale question handle", 404)
             }
             let registered = questions[handle]
+            if requireFamily && registered.Scorer is PreparedQuestion {
+                throw ContractError("scorer_unavailable", "A family scorer is required but this question uses the generic scorer")
+            }
             if let cf = choiceFamily {
                 if !(registered.Scorer is PreparedQuestion) {
                     return Resolved(
@@ -2049,6 +2081,9 @@ public class DecisionService {
                     scorer = cf.Bind(q, labels, vectors)
                 }
             }
+            if requireFamily && (scorer == nil || scorer is PreparedQuestion) {
+                throw ContractError("scorer_unavailable", "A family scorer is required but this question uses the generic scorer")
+            }
             OperationScope.Check()
             if target.Count >= PreparedCapacity {
                 target.Remove(target.Keys.First())
@@ -2057,6 +2092,9 @@ public class DecisionService {
             Interlocked.Increment(&PrewarmCount)
         }
         let result = target[key]
+        if requireFamily && result is PreparedQuestion {
+            throw ContractError("scorer_unavailable", "A family scorer is required but this question uses the generic scorer")
+        }
         if let cf = choiceFamily {
             if !(result is PreparedQuestion) {
                 return Resolved(result, labels, q, cf.Temperature, familyCalibrated, entry, kind, knownIdentity)
@@ -2077,14 +2115,10 @@ public class DecisionService {
                 if !questions.ContainsKey(reference) {
                     throw ContractError("question_handle", "Missing question handle", 404)
                 }
-                for key in question.Select(kv -> kv.Key) {
-                    if key != "question_ref" && key != "threshold" && key != "row_cap" && key != "batch_size" &&
-                        !(key == "type" && Js.Str(question["type"]) == "IndexApply") {
-                        throw ContractError("prewarm_override", "Re-register changed options or instructions")
-                    }
-                }
+                CheckReferenceOverrides(question, true)
                 q = Merge(questions[reference].Definition, question)
             }
+            let requireFamily = RequireFamilyScorer(q)
             let cap = StreamInt(q, "row_cap", index.Vectors.Length, 0, 1000000)
             let batch = StreamInt(q, "batch_size", 65536, 1, 65536)
             let threshold = Threshold(q)
@@ -2093,6 +2127,7 @@ public class DecisionService {
                 CheckFamilyFeatures(family, index.Tag)
             }
             if let family = families.GetValueOrDefault(Js.Str(Js.Get(q, "family")) ?? "") as IRegressionFamily {
+                if requireFamily { throw ContractError("scorer_requirement", "require_family_scorer applies to option scoring only") }
                 if family.TextOnly {
                     throw ContractError("family_state", "This family answers from text; index rows carry vectors only")
                 }
@@ -2360,11 +2395,7 @@ public class DecisionService {
                 if !questions.ContainsKey(handle) {
                     throw ContractError("question_handle", "Missing or stale question handle", 404)
                 }
-                for key in original.Select(kv -> kv.Key) {
-                    if key != "question_ref" && key != "threshold" && key != "row_cap" && key != "batch_size" {
-                        throw ContractError("prewarm_override", "Re-register changed options or instructions")
-                    }
-                }
+                CheckReferenceOverrides(original, false)
                 question = Merge(questions[handle].Definition, original)
             }
             if !question.ContainsKey("family") {
@@ -2381,6 +2412,11 @@ public class DecisionService {
             var entry IFamily? = nil
             if families.TryGetValue(familyName, out let found) {
                 entry = found
+            }
+            let requireFamily = RequireFamilyScorer(question)
+            if requireFamily && (entry is IRegressionFamily ||
+                (kind != "Choice" && kind != "Score" && kind != "Noul" && kind != "IndexApply")) {
+                throw ContractError("scorer_requirement", "require_family_scorer applies to option scoring only")
             }
             var resolved ResolvedQuestion? = nil
             if kind == "Choice" || kind == "Score" || kind == "Noul" || kind == "IndexApply" {

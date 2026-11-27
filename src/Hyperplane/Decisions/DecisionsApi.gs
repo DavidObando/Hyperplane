@@ -108,6 +108,9 @@ public shared class DecisionsApi {
             let result = JsonObject()
             result["type"] = "Score"
             result["family"] = family
+            if question.ContainsKey("require_family_scorer") {
+                result["require_family_scorer"] = Js.Clone(question["require_family_scorer"])
+            }
             return (result, DecisionMapping("score_family", [0]string, [0]string, true, [0]string, nil))
         }
         if !question.ContainsKey("instructions") {
@@ -183,6 +186,9 @@ public shared class DecisionsApi {
         }
         if hasFamily {
             result["family"] = family
+        }
+        if question.ContainsKey("require_family_scorer") {
+            result["require_family_scorer"] = Js.Clone(question["require_family_scorer"])
         }
         return (result, DecisionMapping(kind, labels.ToArray(), nativeLabels, hasFamily, nulls.ToArray(), Js.Clone(named) as JsonObject))
     }
