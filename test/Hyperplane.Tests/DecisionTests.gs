@@ -35,6 +35,59 @@ public class TableEmbedder : IEmbedder {
 
 public class DecisionTests {
     @Fact
+    public func NonStringReferencesDoNotCacheReaderDependentPlans() {
+        for value in[]string{"null", "0", "false", "{}", "[]"} {
+            for key in[]string{"question_ref", "QUESTION_REF"} {
+                for tail in[]string{
+                    "\"instructions\":\"prompt\",\"options\":[{\"label\":\"a\",\"vector\":[1,0]},{\"label\":\"b\",\"vector\":[0,1]}]",
+                    "\"instructions_vec\":[1,1],\"options\":[\"a\",\"b\"]"
+                } {
+                    let reader = CountingReader()
+                    let service = DecisionService(HeadBundle.Heuristic(2), reader)
+                    let body = "{\"state\":[1,0],\"questions\":{\"q\":{\"$key\":$value,$tail}}}"
+                    let request = JsonNode.Parse(body, JsonNodeOptions{PropertyNameCaseInsensitive: true})
+                    reader.Row = []float32{1, 0}
+                    service.Decide(request)
+                    let calls = reader.SyncCalls
+                    Assert.True(calls > 0)
+                    reader.Row = []float32{0, 1}
+                    let actual = Js.Write(service.Decide(request))
+                    Assert.Equal(calls * 2, reader.SyncCalls)
+                    let coldReader = CountingReader()
+                    coldReader.Row = []float32{0, 1}
+                    let cold = DecisionService(HeadBundle.Heuristic(2), coldReader)
+                    Assert.Equal(Js.Write(cold.Decide(request)), actual)
+                    Assert.Equal(calls, coldReader.SyncCalls)
+                }
+            }
+        }
+    }
+
+    @Fact
+    public func ReferenceOverrideCaseIsValidatedOnColdAndWarmRequests() {
+        let warm = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2))
+        let cold = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2))
+        let definition = Js.Parse(
+            "{\"instructions_vec\":[1,1],\"options\":[{\"label\":\"a\",\"vector\":[1,0]},{\"label\":\"b\",\"vector\":[0,1]}]}"
+        )!!.AsObject()
+        let reference = warm.RegisterQuestion(definition)
+        Assert.Equal(reference, cold.RegisterQuestion(definition))
+        let valid = "{\"state\":[1,0],\"questions\":{\"q\":{\"question_ref\":\"$reference\",\"threshold\":0.5,\"row_cap\":1,\"batch_size\":1,\"require_family_scorer\":false}}}"
+        let normal = JsonNode.Parse(valid, JsonNodeOptions{PropertyNameCaseInsensitive: true})
+        warm.Decide(normal)
+        for key in[]string{"question_ref", "threshold", "row_cap", "batch_size", "require_family_scorer"} {
+            let modified = valid.Replace("\"$key\"", "\"${key.ToUpperInvariant()}\"")
+            let invalid = JsonNode.Parse(modified, JsonNodeOptions{PropertyNameCaseInsensitive: true})
+            Assert.Equal("prewarm_override", Assert.Throws[ContractError](() -> cold.Decide(invalid)).Code)
+            Assert.Equal("prewarm_override", Assert.Throws[ContractError](() -> warm.Decide(invalid)).Code)
+        }
+        Assert.Equal(Js.Write(cold.Decide(normal)), Js.Write(warm.Decide(normal)))
+        using let cancel = CancellationTokenSource()
+        cancel.Cancel()
+        Assert.ThrowsAny[OperationCanceledException](() -> warm.Decide(normal, cancel.Token))
+    }
+
+    @Fact
     public func SignedZeroChangesAreNotReusedAsIdenticalBindings() {
         let service = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2))
         let request = Js.Parse(

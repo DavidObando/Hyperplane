@@ -3046,8 +3046,13 @@ public class DecisionService {
                 (other.Options?.PropertyNameCaseInsensitive ?? false) {
                     return false
                 }
+                let exactKeys = if obj.Options?.PropertyNameCaseInsensitive ?? false {
+                    HashSet[string](other.Select(kv -> kv.Key), StringComparer.Ordinal)
+                } else {
+                    nil
+                }
                 for kv in obj {
-                    if !other.ContainsKey(kv.Key) {
+                    if !other.ContainsKey(kv.Key) || (exactKeys != nil && !exactKeys.Contains(kv.Key)) {
                         return false
                     }
                     left.Add(kv.Value)
@@ -3173,7 +3178,7 @@ public class DecisionService {
                                 eligible = true
                             }
                         }
-                    } else if (Js.Str(Js.Get(q, "type")) ?? "Choice") == "Choice" {
+                    } else if !q.ContainsKey("question_ref") && (Js.Str(Js.Get(q, "type")) ?? "Choice") == "Choice" {
                         if let options = Js.Arr(q["options"]) && options.Count <= 16 {
                             eligible = true
                             for option in options {
@@ -3241,6 +3246,11 @@ public class DecisionService {
             OperationScope.Check()
             var plan InlinePlan? = nil
             if cachedPlans.TryGetValue(kv.Key, out let cached) {
+                if let original = Js.Obj(named[kv.Key]) {
+                    if Js.Str(Js.Get(original, "question_ref")) != nil {
+                        CheckReferenceOverrides(original, false)
+                    }
+                }
                 plan = cached
             }
             if candidates.TryGetValue(kv.Key, out let input) {
