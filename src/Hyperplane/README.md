@@ -205,8 +205,10 @@ Each registry generation also retains up to four small resolved question plans. 
 matched by content, not object identity, so sequential mutations are detected; questions requiring
 embedding, custom families, large questions and unsupported shapes follow the normal path. Registered
 references can also use this cache. It is bounded by four entries, 32,768 JSON nodes and 131,072 string,
-key and parsed-number characters per retained tree, with a maximum depth of 64. Publishing a new registry
-generation discards these plans. Do not mutate a JSON request or state array concurrently with a decision.
+key and parsed-number characters per retained tree, with a maximum depth of 64; request-level family names
+over 131,072 characters are not cached. Comparisons use immutable plan snapshots without holding the
+prepared-scorer gate. Publishing a new registry generation discards these plans. Do not mutate a JSON request
+or state array concurrently with a decision.
 Embedding, scorer binding and fitting run outside registry locks. Each `Decide` or `StreamIndex` captures one
 registry generation, including families, question handles, calibrations and indexes; in-flight work can finish
 against that generation after a replacement or deletion. A stream retains its generation when enumerated.

@@ -32,6 +32,8 @@ synthetic data. Nothing is downloaded and no reader model is loaded, so the numb
     Each call uses the same prebuilt JSON DOM with one vector state and one choice question; the timing includes
     service resolution, scoring and response DOM construction, but excludes text embedding, wire parsing,
     response serialization, networking and training. It is not a generic head or model accuracy benchmark.
+  - `concurrency`: one and four workers each use their own prebuilt JSON request to score the same inline or
+    prepared question on a shared service. Each timed iteration includes worker creation and synchronization.
 
 ## Running
 
@@ -80,6 +82,29 @@ at d=768 with four options and a heuristic head. These ceilings allow runtime an
 while remaining far below the old JSON costs. The test measures calling-thread managed allocation; it does
 not budget cold binding, text embedding, wire parsing or other configurations. Content comparison is still
 linear in the question size; the small cache deliberately trades hit rate for bounded retention.
+
+### Concurrent warm decisions
+
+On the same CPU/runtime, Release builds before (`f83d24e`) and after moving content comparison out of
+the scorer gate used the same updated harness. Two paired runs in before/after/after/before order used
+400 decisions per iteration, d=768, four options, a synthetic generic head of width 1, three warmups and
+eight timed iterations. Each worker owns a request; creation and synchronization are included. Shared-host,
+GC and scheduling noise are substantial; these are not guarantees for other workloads.
+
+```bash
+dotnet run --project bench/Hyperplane.Bench -c Release -- --suite concurrency --dims 768 --hidden 1 --options 4 --rows 400 --warmup 3 --iterations 8 --seed 7
+```
+
+| Path | Workers | Before mean ms (two runs) | After mean ms (two runs) |
+|---|---:|---:|---:|
+| Inline Choice | 1 | 70.508, 90.756 | 88.321, 85.164 |
+| Inline Choice | 4 | 68.439, 66.658 | 22.067, 20.660 |
+| Prepared Choice | 1 | 11.515, 10.530 | 13.102, 10.426 |
+| Prepared Choice | 4 | 5.330, 5.306 | 5.275, 5.456 |
+
+Worker allocations are not included in this suite's calling-thread allocation column. For a single-thread
+fitted-family run with the previous section's parameters, the new implementation allocated 45,885 bytes per
+inline decision and 13,556 per typed decision; both remain within the regression budgets.
 
 ### Fitted-family decisions
 

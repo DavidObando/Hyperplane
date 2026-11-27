@@ -364,7 +364,7 @@ public shared class Benchmarks {
         )
     }
 
-    // Each worker owns its request; all workers score the same prepared question on one service.
+    // Each worker owns its request; all workers score the same question on one service.
     private func ConcurrentDecisions(o BenchOptions, rows List[BenchRow]) {
         let rng = Rng(o.Seed)
         let service = Service(Head(rng, o.Dimensions, o.Hidden))
@@ -382,30 +382,53 @@ public shared class Benchmarks {
         named["q"] = prepared
         request["questions"] = named
         let count = Math.Max(4, o.Rows) / 4 * 4
-        for workers in []int32{1, 4} {
-            let requests = [workers]JsonObject
-            for i in 0 ... workers { requests[i] = request.DeepClone().AsObject() }
-            let size = "$workers threads, $count decisions, d=${o.Dimensions}, h=${o.Hidden}, k=${o.Options}"
-            Measure(rows, "concurrency", "prepared Choice (Decide)", size, o.Warmup, o.Iterations,
-                float64(count), "decisions", () -> {
-                    using let ready = CountdownEvent(workers)
-                    using let start = ManualResetEventSlim(false)
-                    let tasks = [workers]Task
-                    for i in 0 ... workers {
-                        let input = requests[i]
-                        let action Action = () -> {
-                            ready.Signal()
-                            start.Wait()
-                            for _ in 0 ... count / workers {
-                                service.Decide(input)
+        for mode in[]string{"inline", "prepared"} {
+            if mode == "inline" {
+                named["q"] = question.DeepClone()
+            } else {
+                named["q"] = prepared
+            }
+            for workers in[]int32{1, 4} {
+                let requests = [workers]JsonObject
+                for i in 0 ... workers {
+                    requests[i] = request.DeepClone().AsObject()
+                }
+                let size = "$workers threads, $count decisions, d=${o.Dimensions}, h=${o.Hidden}, k=${o.Options}"
+                Measure(
+                    rows,
+                    "concurrency",
+                    "$mode Choice (Decide)",
+                    size,
+                    o.Warmup,
+                    o.Iterations,
+                    float64(count),
+                    "decisions",
+                    () -> {
+                        using let ready = CountdownEvent(workers)
+                        using let start = ManualResetEventSlim(false)
+                        let tasks = [workers]Task
+                        for i in 0 ... workers {
+                            let input = requests[i]
+                            let action Action = () -> {
+                                ready.Signal()
+                                start.Wait()
+                                for _ in 0 ... count / workers {
+                                    service.Decide(input)
+                                }
                             }
+                            tasks[i] = Task.Factory.StartNew(
+                                action,
+                                CancellationToken.None,
+                                TaskCreationOptions.LongRunning,
+                                TaskScheduler.Default
+                            )
                         }
-                        tasks[i] = Task.Factory.StartNew(action, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)
+                        ready.Wait()
+                        start.Set()
+                        Task.WaitAll(tasks)
                     }
-                    ready.Wait()
-                    start.Set()
-                    Task.WaitAll(tasks)
-                })
+                )
+            }
         }
     }
 

@@ -92,7 +92,7 @@ internal class DecisionRegistry {
     public let Scoped Dictionary[string, ScopedCalibration]
     public let Cache Dictionary[string, IChoiceScorer]
     public let CacheGate Object = Object()
-    public let InlinePlans List[InlinePlan] = List[InlinePlan]()
+    public var InlinePlans []InlinePlan = []InlinePlan{}
 
     public init(indexes Dictionary[string, IndexEntry], questions Dictionary[string, RegisteredQuestion],
         families Dictionary[string, IFamily], identities Dictionary[IFamily, string], bindings Dictionary[string, string],
@@ -137,6 +137,7 @@ public class DecisionService {
     public var PrewarmCount int64 = 0
     public const PreparedCapacity = 1024
     public const MaximumTextLength = 32768
+    private const InlineCharacterCapacity = 131072
 
     private let gate Object = Object()
     private let inferenceHead CosineAbstentionHead
@@ -2996,7 +2997,7 @@ public class DecisionService {
                     characters += kv.Key.Length
                     pending.Add(kv.Value)
                     depths.Add(depth + 1)
-                    if pending.Count + count > 32768 || characters > 131072 {
+                    if pending.Count + count > 32768 || characters > InlineCharacterCapacity {
                         return false
                     }
                 }
@@ -3015,15 +3016,48 @@ public class DecisionService {
                     characters += number.GetRawText().Length
                 }
             }
-            if characters > 131072 {
+            if characters > InlineCharacterCapacity {
                 return false
             }
         }
         return true
     }
 
+    private func FindInlinePlan(plans[]InlinePlan, input JsonObject, family string?) InlinePlan? {
+        for item in plans {
+            OperationScope.Check()
+            if item.RequestFamily == family && SameContent(item.Input, input) {
+                return item
+            }
+        }
+        return nil
+    }
+
+    // Publish immutable snapshots; comparisons and retries never hold the prepared-scorer gate.
+    private func PublishInlinePlan(snapshot DecisionRegistry, plan InlinePlan) {
+        while true {
+            OperationScope.Check()
+            let plans = Volatile.Read(in snapshot.InlinePlans)
+            if FindInlinePlan(plans, plan.Input, plan.RequestFamily) != nil {
+                return
+            }
+            let retained = Math.Min(plans.Length, 3)
+            let next = [retained + 1]InlinePlan
+            Array.Copy(plans, plans.Length - retained, next, 0, retained)
+            next[retained] = plan
+            OperationProbe.Reach("inline-plan-publish")
+            OperationScope.Check()
+            let previous = Interlocked.CompareExchange(ref snapshot.InlinePlans, next, plans)
+            if Object.ReferenceEquals(previous, plans) {
+                return
+            }
+        }
+    }
+
     // JsonNode's numeric equality can equate signed zero, which has observable canonical semantics.
     private func SameContent(a JsonNode?, b JsonNode?) bool {
+        OperationProbe.Reach("inline-plan-compare")
+        OperationScope.Check()
         if !JsonNode.DeepEquals(a, b) {
             return false
         }
@@ -3171,7 +3205,7 @@ public class DecisionService {
             normalized[kv.Key] = if let q = Js.Obj(kv.Value) {
                 var hit InlinePlan? = nil
                 var eligible = false
-                if Dimensions <= 2048 {
+                if Dimensions <= 2048 && (family == nil || family.Length <= InlineCharacterCapacity) {
                     if let reference = Js.Str(Js.Get(q, "question_ref")) {
                         if snapshot.Questions.TryGetValue(reference, out let registered) {
                             if let options = Js.Arr(registered.Definition["options"]) && options.Count <= 16 {
@@ -3192,15 +3226,8 @@ public class DecisionService {
                         }
                     }
                     if eligible {
-                        lock snapshot.CacheGate {
-                            for item in snapshot.InlinePlans {
-                                OperationScope.Check()
-                                if item.RequestFamily == family && SameContent(item.Input, q) {
-                                    hit = item
-                                    break
-                                }
-                            }
-                        }
+                        let plans = Volatile.Read(in snapshot.InlinePlans)
+                        hit = FindInlinePlan(plans, q, family)
                     }
                 }
                 if let found = hit {
@@ -3261,23 +3288,7 @@ public class DecisionService {
             if plan != nil && candidates.ContainsKey(kv.Key) &&
                 (plan.Entry == nil || FamilySnapshot.IsBuiltin(plan.Entry)) &&
                 Cacheable(plan.Question) {
-                OperationScope.Check()
-                lock snapshot.CacheGate {
-                    OperationScope.Check()
-                    var duplicate = false
-                    for item in snapshot.InlinePlans {
-                        if item.RequestFamily == family && SameContent(item.Input, plan.Input) {
-                            duplicate = true
-                            break
-                        }
-                    }
-                    if !duplicate {
-                        if snapshot.InlinePlans.Count >= 4 {
-                            snapshot.InlinePlans.RemoveAt(0)
-                        }
-                        snapshot.InlinePlans.Add(plan)
-                    }
-                }
+                PublishInlinePlan(snapshot, plan)
             }
             ApplyTextInformation(answer, values)
             var reader = if values.EmbeddingRows != nil {
