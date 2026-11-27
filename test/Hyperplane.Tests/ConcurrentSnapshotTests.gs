@@ -2,6 +2,7 @@ package Hyperplane.Tests
 
 import Hyperplane
 import System
+import System.Collections.Generic
 import System.IO
 import System.Text.Json.Nodes
 import System.Threading
@@ -16,6 +17,7 @@ public class SnapshotProbe : IChoiceFamily, IChoiceScorer {
     public var Block bool = false
     public var MutateInput bool = false
     public var MutateBinding bool = false
+    public var Fallback bool = false
 
     public init(tag VectorTag, identity string, value float64, entries int32 = 1) {
         this.tag = tag
@@ -34,7 +36,7 @@ public class SnapshotProbe : IChoiceFamily, IChoiceScorer {
     public prop OptionVectors[][]float32 -> [][]float32{[]float32{1, 0}, []float32{0, 1}}
     public prop Temperature float64 -> 1.0
     public prop Calibrated bool -> false
-    public prop K2Fallback bool -> false
+    public prop K2Fallback bool -> Fallback
     public prop Fields bool -> false
 
     public func Save(basePath string) JsonObject {
@@ -67,6 +69,101 @@ public class SnapshotProbe : IChoiceFamily, IChoiceScorer {
 }
 
 public class ConcurrentSnapshotTests {
+    @Fact
+    public func DiagnosticsFilterCustomIdentitiesWithoutChangingAnswers() {
+        let events = List[DecisionDiagnostic]()
+        let service = DecisionService(
+            HeadBundle.Heuristic(2),
+            DeterministicEmbedder(2),
+            diagnostics: e -> events.Add(e)
+        )
+        let sensitive = "/private/customer/secret"
+        let identities = []string{sensitive, "one", String('g', 64), String('a', 63), String('a', 64), String('A', 64)}
+        for identity in identities {
+            events.Clear()
+            let family = SnapshotProbe(service.TextTag, identity, 2.0)
+            service.CommitFamily(family)
+            let request = Js.Parse("{\"state\":[1,0],\"questions\":{}}")!!.AsObject()
+            request["questions"]!!["q"] = Question()
+            let answer = service.Decide(request)["answers"]!!["q"]!!
+            Assert.Equal(identity, Js.Str(answer["family_identity"]))
+            Assert.Equal(identity, Js.Str(answer["scorer_identity"]))
+            let changed = events.FindLast(e -> e.Kind == "family_change")!!
+            Assert.Null(changed.FamilyIdentity)
+            let served = events.FindLast(e -> e.Kind == "calibration")!!
+            let expected = if identity == String('A', 64) || identity == String('a', 64) {
+                String('a', 64)
+            } else {
+                nil
+            }
+            Assert.Equal(expected, served.FamilyIdentity)
+            Assert.Equal(expected, served.ScorerIdentity)
+            for item in events {
+                if let key = item.FamilyKey {
+                    Assert.Matches("^[0-9a-f]{64}$", key)
+                }
+                if let id = item.FamilyIdentity {
+                    Assert.Matches("^[0-9a-f]{64}$", id)
+                }
+                if let id = item.ScorerIdentity {
+                    Assert.Matches("^[0-9a-f]{64}$", id)
+                }
+            }
+        }
+        let fallback = SnapshotProbe(service.TextTag, sensitive, 2.0)
+        fallback.Fallback = true
+        service.CommitFamily(fallback)
+        events.Clear()
+        let index = service.RegisterIndex(Js.Parse("[[1,0],[0,1]]"), Js.Parse("[\"x\",\"y\"]"))
+        let lines = List[string](service.StreamIndex(index, Question()))
+        let row = Js.Parse(lines[0])!!["rows"]!![0]!!
+        Assert.Equal(sensitive, Js.Str(row["family_identity"]))
+        let emitted = events.FindLast(e -> e.Kind == "scorer_fallback")!!
+        Assert.Equal("k2", emitted.Status)
+        Assert.Null(emitted.FamilyIdentity)
+        Assert.Equal(Js.Str(row["scorer_identity"]), emitted.ScorerIdentity)
+        service.CommitFamily(SnapshotProbe(service.TextTag, sensitive, 2.0))
+        let request = Js.Parse("{\"state\":[1,0],\"questions\":{}}")!!.AsObject()
+        let noul = Question()
+        noul["type"] = "Noul"
+        request["questions"]!!["q"] = noul
+        events.Clear()
+        let answer = service.Decide(request)["answers"]!!["q"]!!
+        let calibration = events.FindLast(e -> e.Kind == "calibration")!!
+        Assert.Null(calibration.FamilyIdentity)
+        Assert.Equal(sensitive, Js.Str(answer["family_identity"]))
+        Assert.Equal("family", Js.Str(answer["scorer_type"]))
+        Assert.Equal(Js.Str(answer["scorer_identity"]), calibration.ScorerIdentity)
+        Assert.Matches("^[0-9a-f]{64}$", calibration.ScorerIdentity!!)
+    }
+
+    @Fact
+    public func DiagnosticsFilterCustomFamilyAtStartup() {
+        let home = Path.Combine(Directory.GetCurrentDirectory(), "diagnostics-" + Guid.NewGuid().ToString("N"))
+        let directory = Path.Combine(home, "registry", "families")
+        Directory.CreateDirectory(directory)
+        try {
+            File.WriteAllText(Path.Combine(directory, "custom.json"), "{}")
+            let events = List[DecisionDiagnostic]()
+            let tag = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2)).TextTag
+            let service = DecisionService(
+                HeadBundle.Heuristic(2),
+                DeterministicEmbedder(2),
+                home,
+                familyLoader: (_, _) -> SnapshotProbe(tag, "/private/customer/secret", 2.0),
+                diagnostics: e -> events.Add(e)
+            )
+            Assert.NotNull(service.Family("snapshot"))
+            let loaded = events.FindLast(e -> e.Kind == "family_load")!!
+            Assert.Equal("loaded", loaded.Status)
+            Assert.Null(loaded.FamilyIdentity)
+            Assert.Null(loaded.ScorerIdentity)
+            Assert.Equal(Hashing.Sha256Hex("snapshot"), loaded.FamilyKey)
+        } finally {
+            Directory.Delete(home, true)
+        }
+    }
+
     private func Service() DecisionService {
         return DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2), allowUnboundCalibration: true)
     }

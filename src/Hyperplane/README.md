@@ -87,8 +87,10 @@ var service = new DecisionService(diagnostics: e =>
 
 Events have `Kind`, `Status`, nullable `FamilyKey`, `FamilyIdentity`, and `ScorerIdentity`. `FamilyKey`
 is SHA-256 of the UTF-8 family name (including the empty name); it is an identifier, not anonymization
-against dictionary attacks. Built-in family identities and served scorer identities are the same digests
-reported in answers; custom family identities can be null. The head event's `ScorerIdentity` instead
+against dictionary attacks. Built-in family and built-in or generic scorer identities match the digests
+reported in answers. Event identifiers only retain 64-character hexadecimal values, normalized to lowercase;
+other custom family or scorer identities become null, without changing answer metadata. Hexadecimal shape
+does not prove an identity is a genuine digest. The head event's `ScorerIdentity` instead
 identifies the generic configuration, not a particular served scorer. Digests are lowercase and deterministic.
 Events never include names, paths, input text, labels, vectors, exception messages or calibration data.
 

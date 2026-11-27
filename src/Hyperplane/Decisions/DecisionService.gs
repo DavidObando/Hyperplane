@@ -338,10 +338,30 @@ public class DecisionService {
             }
             notifying.Value = true
             try {
-                callback(item)
+                callback(
+                    DecisionDiagnostic(
+                        item.Kind,
+                        item.Status,
+                        DiagnosticDigest(item.FamilyKey),
+                        DiagnosticDigest(item.FamilyIdentity),
+                        DiagnosticDigest(item.ScorerIdentity)
+                    )
+                )
             } catch (Exception) { } finally {
                 notifying.Value = false
             }
+        }
+    }
+
+    private func DiagnosticDigest(value string?) string? {
+        guard let digest = value else {
+            return nil
+        }
+        let normalized = digest.ToLowerInvariant()
+        return if FamilyIdentity.IsSha256(normalized) {
+            normalized
+        } else {
+            nil
         }
     }
 
