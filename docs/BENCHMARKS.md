@@ -53,20 +53,27 @@ Options: `--suite geometric,head,family,family-decide`, `--dims`, `--clusters`, 
 ### Decision path, d=768
 
 On the same i7-13800H, Ubuntu 26.04.1 x64, .NET 10.0.15 and Gsharp.NET.Sdk 0.5.812, Release,
-seed 7, 80 fit rows and 4 classes, the following individual runs compare the freshly fetched baseline with
-the new implementation. The baseline uses 20 warmups and 200 calls; the new run uses 50 warmups and
-500 calls. The typed overload did not exist in the baseline. This is a microbenchmark, not a controlled
-latency study; the shared host, JIT and GC can affect timings.
+seed 7, 80 fit rows and 4 classes, these paired runs use the same instrumented harness, 100 warmups and
+1,000 calls for both baseline `8a1e33c` and the new implementation. The baseline harness was copied from
+the new version with only the unavailable typed row removed. Runs were ordered baseline, new, new, baseline.
+This is a microbenchmark, not a controlled latency study; the shared host, JIT and GC can affect timings.
 
 ```bash
-dotnet run --project bench/Hyperplane.Bench -c Release -- --suite family-decide --dims 768 --fit-rows 80 --iterations 500 --warmup 50
+dotnet run --project bench/Hyperplane.Bench -c Release -- --suite family-decide --dims 768 --fit-rows 80 --fit-classes 4 --folds 3 --seed 7 --iterations 1000 --warmup 100
 ```
 
-| Path | Baseline mean ms | Baseline bytes/op | New mean ms | New bytes/op |
+| Path | Baseline mean ms (two runs) | Baseline bytes/op | New mean ms (two runs) | New bytes/op |
 |---|---:|---:|---:|---:|
-| Inline JSON | 1.055 | 1,103,839 | 0.396 | 45,885 |
-| Registered JSON | 0.281 | 354,454 | 0.079 | 12,597 |
-| Registered typed vector | — | — | 0.054 | 13,445 |
+| Inline JSON | 0.979, 0.978 | 918,835; 915,900 | 0.476, 0.489 | 45,852; 45,870 |
+| Registered JSON | 0.089, 0.090 | 262,012; 262,012 | 0.075, 0.114 | 12,452; 12,452 |
+| Registered typed vector | — | — | 0.058, 0.058 | 13,300; 13,276 |
+
+These are not directly comparable to the issue's approximately 175 µs inline result: that was a different
+version comparison and its harness and question configuration are not specified in the issue. Here each
+question contains four 768-dimensional option vectors and a 768-dimensional instruction vector, uses a
+fitted linear family and reuses a prebuilt JSON DOM. The remaining inline overhead versus registered calls
+includes comparing the question contents twice (JSON deep equality and signed-zero/lookup checks), plus
+JSON state conversion. The measurements do not isolate those costs as a profiler would.
 
 The warm-cache regression test budgets **<100,000 bytes/inline call** and **<30,000 bytes/typed call**
 at d=768 with four options and a heuristic head. These ceilings allow runtime and fixture variation above the observed allocations
