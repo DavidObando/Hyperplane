@@ -83,8 +83,8 @@ does not attest the supplied vectors. If registration embeds any text, the asser
 known reader identity. Unknown fields, incomplete identities, and dimension mismatches are rejected.
 
 Set `require_reader_match: true` on a question to require a text state (including a text-derived index) to have
-the same reader identity as its selected family. A missing identity or mismatch returns a reader identity
-contract error. The default is `false`, vector states are unaffected, and the flag works with prepared
+the same complete reader identity as its selected family. Missing or incomplete identities and mismatches
+return a reader identity contract error. The default is `false`, vector states are unaffected, and the flag works with prepared
 `question_ref`s and Decisions API choice questions.
 
 ### Diagnostics

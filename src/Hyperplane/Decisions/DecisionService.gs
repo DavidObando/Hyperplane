@@ -2191,6 +2191,25 @@ public class DecisionService {
                 g[i] = id
             }
         }
+        if let asserted = assertedReader {
+            let textInputs = trainingInputKind != "vector" ||
+                anyOptionText ||
+                InputText(body["instructions_vec"]) != nil
+            if textInputs {
+                guard let actual = ActualReaderIdentity() else {
+                    throw ContractError(
+                        "reader_identity_unverifiable",
+                        "Cannot assert reader_identity when training text was embedded by an unidentified reader"
+                    )
+                }
+                if CanonicalJson.Serialize(actual.ToJson()) != CanonicalJson.Serialize(asserted.ToJson()) {
+                    throw ContractError(
+                        "reader_identity_mismatch",
+                        "reader_identity does not match the reader used to embed training text"
+                    )
+                }
+            }
+        }
         let question = Single(Vector(body["instructions_vec"]))
         let split = SplitOf(Js.Get(body, "split"), examples.Count, true)
         var folds = 5
@@ -2364,23 +2383,6 @@ public class DecisionService {
         family.Report["calibration_input_kind"] = trainingInputKind
         family.Report["embedding_profile"] = FamilyIdentity.EmbeddingProfile(Profile)
         if let asserted = assertedReader {
-            let textInputs = trainingInputKind != "vector" ||
-                anyOptionText ||
-                InputText(body["instructions_vec"]) != nil
-            if textInputs {
-                guard let actual = ActualReaderIdentity() else {
-                    throw ContractError(
-                        "reader_identity_unverifiable",
-                        "Cannot assert reader_identity when training text was embedded by an unidentified reader"
-                    )
-                }
-                if CanonicalJson.Serialize(actual.ToJson()) != CanonicalJson.Serialize(asserted.ToJson()) {
-                    throw ContractError(
-                        "reader_identity_mismatch",
-                        "reader_identity does not match the reader used to embed training text"
-                    )
-                }
-            }
             family.Report["reader_identity"] = asserted.ToJson()
             family.Report["reader_identity_source"] = "caller_asserted"
         }
@@ -3195,6 +3197,12 @@ public class DecisionService {
         }
         if Js.IsNull(family.Report["reader_identity"]) {
             throw ContractError("reader_identity_missing", "Family reader identity is unavailable")
+        }
+        if !actual.Complete || FamilyIdentity.HasIncompleteReaderIdentity(family.Report) {
+            throw ContractError(
+                "reader_identity_incomplete",
+                "require_reader_match needs complete family and text-state reader identities"
+            )
         }
         if CanonicalJson.Serialize(family.Report["reader_identity"]) !=
         CanonicalJson.Serialize(actual.ToJson()) {

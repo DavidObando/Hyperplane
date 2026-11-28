@@ -121,6 +121,15 @@ public class FamilyServiceTests {
             "reader_identity_unverifiable",
             Assert.Throws[ContractError](() -> unverifiedService.RegisterFamily("unverified", unverifiedText)).Code
         )
+        let mismatchedText = ChoiceBody("linear")
+        mismatchedText["reader_identity"] = Identity().ToJson()
+        mismatchedText["examples"]!![0]!!["state"] = "embedded by another reader"
+        let otherReader = ReaderIdentity("other-digest", "last", 8, "cpu", "cpu", 2048, 2048, "truncate", "", true)
+        let mismatchService = DecisionService(HeadBundle.Heuristic(8), IdentifiedReader(otherReader))
+        Assert.Equal(
+            "reader_identity_mismatch",
+            Assert.Throws[ContractError](() -> mismatchService.RegisterFamily("mismatch", mismatchedText)).Code
+        )
     }
 
     @Fact
@@ -180,6 +189,43 @@ public class FamilyServiceTests {
         Assert.Equal(
             "reader_identity_mismatch",
             Assert.Throws[ContractError](() -> List[string](mismatchedService.StreamIndex(textIndex, question))).Code
+        )
+        let prepared = JsonObject()
+        prepared["type"] = "Choice"
+        prepared["family"] = "vectors"
+        prepared["instructions_vec"] = Js.FromVector(Option(0))
+        prepared["options"] = Options()
+        prepared["require_reader_match"] = true
+        let preparedHandle = mismatchedService.RegisterQuestion(prepared)
+        let streamReference = JsonObject()
+        streamReference["question_ref"] = preparedHandle
+        streamReference["type"] = "IndexApply"
+        Assert.Equal(
+            "reader_identity_mismatch",
+            Assert.Throws[ContractError](() -> List[string](mismatchedService.StreamIndex(textIndex, streamReference)))
+                .Code
+        )
+        streamReference["require_reader_match"] = "true"
+        Assert.Equal(
+            "reader_match",
+            Assert.Throws[ContractError](() -> List[string](mismatchedService.StreamIndex(textIndex, streamReference)))
+                .Code
+        )
+
+        let incomplete = ReaderIdentity("digest", "last", 8, nil, "cpu", 2048, 2048, "truncate", "", true)
+        let incompleteService = DecisionService(HeadBundle.Heuristic(8), IdentifiedReader(incomplete))
+        let incompleteBody = ChoiceBody("linear")
+        incompleteBody["examples"]!![0]!!["state"] = "embedded by incomplete reader"
+        incompleteService.RegisterFamily("incomplete", incompleteBody)
+        question["family"] = "incomplete"
+        let incompleteRequest = JsonObject()
+        incompleteRequest["state"] = "state text"
+        let incompleteQuestions = JsonObject()
+        incompleteQuestions["q"] = question.DeepClone()
+        incompleteRequest["questions"] = incompleteQuestions
+        Assert.Equal(
+            "reader_identity_incomplete",
+            Assert.Throws[ContractError](() -> incompleteService.Decide(incompleteRequest)).Code
         )
     }
 
