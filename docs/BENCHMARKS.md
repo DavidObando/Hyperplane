@@ -101,7 +101,7 @@ than available workers can add the collection delay without gaining rows.
 
 These are shared-host observations, not hardware parity or universal performance claims. Exact native
 per-row truncation metadata prevents simply replacing the information path with a vector-only batch; no
-such change was made without evidence that it is both safe and materially faster. Run the full matrix or
+library change was made without evidence that it is both safe and materially faster. Run the full matrix or
 the targeted repeats with:
 
 ```bash
@@ -109,6 +109,62 @@ dotnet run --project bench/DecisionThroughput -c Release -- "$HYPERPLANE_TEST_GG
 dotnet run --project bench/DecisionThroughput -c Release -- "$HYPERPLANE_TEST_GGUF" "$HYPERPLANE_TEST_VULKAN_DEVICE" 8 30 96 8 8:5
 dotnet run --project bench/DecisionThroughput -c Release -- "$HYPERPLANE_TEST_GGUF" "$HYPERPLANE_TEST_VULKAN_DEVICE" 8 30 32 8 4:1
 ```
+
+#### Cider native investigation and experimental aggregate accounting
+
+The pinned [Cider 0.1.33 result type](https://github.com/DavidObando/Cider/blob/v0.1.33/src/Cider/Embeddings.gs)
+provides a single `PromptTokens` count for a batch, not per-row effective counts. The
+[native runner](https://github.com/DavidObando/Cider/blob/v0.1.33/src/Cider.Native/LlamaEmbedder.gs)
+uses the same literal tokenizer as `CountTokens`, truncates each token sequence to its effective limit,
+then sums the effective lengths. That limit depends on the actual context, batch, microbatch and attention
+mode. It configures `n_seq_max = 1`, clears memory between inputs, and evaluates each input separately.
+Thus coalescing at the Hyperplane interface does not itself produce a multi-sequence GPU operation.
+
+An **experimental benchmark-only sketch** counts every original token sequence, invokes the native backend
+once with the batch, and compares its aggregate effective count to the sum of original counts. For this
+pinned implementation, equal sums imply no row lost tokens; otherwise the sketch repeats the whole batch
+through the existing per-row information path. The default benchmark and the library do not use this sketch.
+It relies on implementation details rather than a documented per-row contract; it is **not** a production
+reader or API-compatible replacement (including error mapping, disposal, other backend configurations and
+upgraded native versions). A real-GGUF 128-token-context smoke check compared one short, one truncated and
+another short input against the existing single-row path, including metadata, vectors, identity and a
+pre-canceled token. It exercised the fallback. This is not exhaustive cancellation, error or disposal testing.
+The fallback performs the embedding twice whenever any row is truncated.
+
+With the same host, model, method and 8 workers as above, each following row contains all eight alternating
+pairs, 30 decisions/worker/run. The coalesced side uses the sketch, maximum batch 4 / 1 ms except the
+96-word row (batch 8 / 5 ms); the serialized side uses the unchanged Cider information path. Calls were full
+and no timed inputs truncated. Values are decisions/s:
+
+| Words / run | Serialized (8 runs) | Experimental coalesced (8 runs) |
+|---|---|---|
+| 32 / first | 118.4, 117.5, 125.8, 119.4, 118.0, 114.5, 116.2, 133.8 | 146.3, 145.6, 150.7, 153.1, 152.6, 153.9, 119.9, 132.8 |
+| 32 / second | 143.5, 104.8, 95.5, 106.9, 107.6, 105.3, 98.5, 90.7 | 116.9, 103.3, 103.8, 109.5, 100.3, 105.5, 107.8, 77.6 |
+| 32 / third | 144.5, 144.0, 144.1, 143.9, 142.8, 80.5, 86.0, 97.2 | 146.1, 150.0, 148.9, 144.6, 110.4, 95.6, 90.6, 90.5 |
+| 8 | 162.1, 161.1, 163.3, 163.8, 162.9, 121.4, 124.5, 122.1 | 165.9, 168.7, 168.2, 168.4, 159.0, 121.8, 123.3, 123.1 |
+| 96 | 90.0, 70.2, 68.9, 72.2, 72.1, 69.9, 71.0, 63.5 | 81.3, 72.0, 71.8, 72.5, 72.8, 71.4, 60.9, 64.9 |
+
+The first 32-word run suggested a gain, but repeats and other lengths did not establish a stable material
+gain. The sketch is therefore not promoted into the library. Reproduce the experiment and the limited
+mixed-truncation check with:
+
+```bash
+HYPERPLANE_BENCH_BULK_INFO=1 dotnet run --project bench/DecisionThroughput -c Release -- "$HYPERPLANE_TEST_GGUF" "$HYPERPLANE_TEST_VULKAN_DEVICE" 8 30 32 8 4:1
+HYPERPLANE_BENCH_BULK_INFO=1 dotnet run --project bench/DecisionThroughput -c Release -- "$HYPERPLANE_TEST_GGUF" "$HYPERPLANE_TEST_VULKAN_DEVICE" 8 30 8 8 4:1
+HYPERPLANE_BENCH_BULK_INFO=1 dotnet run --project bench/DecisionThroughput -c Release -- "$HYPERPLANE_TEST_GGUF" "$HYPERPLANE_TEST_VULKAN_DEVICE" 8 30 96 8 8:5
+HYPERPLANE_BENCH_BULK_INFO=1 HYPERPLANE_BENCH_BULK_TRUNCATION_CHECK=1 dotnet run --project bench/DecisionThroughput -c Release -- "$HYPERPLANE_TEST_GGUF" "$HYPERPLANE_TEST_VULKAN_DEVICE"
+```
+
+No genuinely multi-sequence embedding reader with suitable model weights was configured locally: the
+available real embedding model is GGUF, the checked Python Torch installation is CPU-only without
+Transformers/embedding weights, and the local Ollama model is a chat model rather than a validated
+embedding reader. No external model or service was introduced. A targeted upstream Cider issue is warranted
+but has not been filed: propose an additive capability returning **per-row effective token counts** and,
+where supported, isolated multi-sequence native embedding evaluation. It should specify context/microbatch
+limits, per-row mixed-truncation and strict errors, cancellation/disposal and provenance, and test batched
+versus single-row vectors and metadata on real models and devices. Performance must be measured, not
+asserted in timing-sensitive unit tests. That upstream work, or an independently validated genuinely
+batch-efficient reader, remains necessary to establish the text-throughput acceptance criterion.
 
 ### Decision path, d=768
 
