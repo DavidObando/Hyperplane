@@ -697,6 +697,9 @@ public class CiderEmbedderTests {
             EmbeddingKeys.ReaderKey(packed.ReaderIdentity!!, "a")
         )
         Assert.Throws[ArgumentException](() -> CiderEmbedder(backend, assertVenn1: true, options: options))
+        Assert.Throws[ArgumentOutOfRangeException](
+            () -> CiderEmbedder.FromGguf("missing.gguf", nCtx: 0U, maxSequencesPerBatch: 8)
+        )
         for cap in[]int32{0, 65} {
             options.MaxSequencesPerBatch = cap
             Assert.Throws[ArgumentOutOfRangeException](() -> CiderEmbedder(backend, options: options))
@@ -776,7 +779,7 @@ public class CiderEmbedderTests {
             }
             let strictOptions = EmbeddingOptions()
             strictOptions.MaxSequencesPerBatch = 8
-            using let strict = CiderEmbedder(packed.Backend, options: strictOptions)
+            using let strict = CiderEmbedder(packed.Backend, nil, false, nil, nil, nil, strictOptions, false, 128)
             Assert.Equal("reader_context", Assert.Throws[ContractError](() -> strict.EmbedWithInfo(texts)).Code)
             Assert.Equal(
                 "reader_context",
@@ -786,6 +789,42 @@ public class CiderEmbedderTests {
             Assert.Equal(expected[0].Info, afterError.Info)
             Assert.InRange(EmbeddingMath.CosineSimilarity(expected[0].Vector, afterError.Vector), 0.995, 1.000001)
         }
+    }
+
+    @GgufFact
+    public func NativePackedBatchSizeMustBeExplicitAndBindsProfiles() {
+        let path = Environment.GetEnvironmentVariable("HYPERPLANE_TEST_GGUF")!!
+        let device = LlamaDeviceOptions.ExplicitCpu()
+        using let large = CiderEmbedder.FromGguf(path, device, nCtx: 128U, maxSequencesPerBatch: 8)
+        using let smallBackend = LlamaEmbedder(path, nCtx: 128U, nBatch: 32U, device: device)
+        let options = EmbeddingOptions()
+        options.TruncateToContext = true
+        options.MaxSequencesPerBatch = 8
+        let error = Assert.Throws[ArgumentException](() -> CiderEmbedder(smallBackend, options: options))
+        Assert.Equal("nativeBatchSize", error.ParamName)
+        using let small = CiderEmbedder(smallBackend, nil, false, nil, nil, nil, options, false, 32)
+        var text = ""
+        let native = (large.Backend as LlamaEmbedder)!!
+        while native.CountTokens(text, true, false) < 128 {
+            text += "word "
+        }
+        Assert.Equal(128, native.CountTokens(text, true, false))
+        let full = large.EmbedWithInfo([]string{text})[0]
+        let other = small.EmbedWithInfo([]string{text})[0]
+        // This BF16 model can raise nBatch to the whole-context minimum. Even equivalent outputs must
+        // remain configuration-bound: other supported models need not raise that budget.
+        Assert.Equal(full.Info, other.Info)
+        Assert.False(full.Info!!.Truncated!!)
+        Assert.InRange(EmbeddingMath.CosineSimilarity(full.Vector, other.Vector), 0.995, 1.000001)
+        Assert.NotEqual(large.Profile, small.Profile)
+        Assert.NotEqual(EmbeddingKeys.Key(large.Profile, text), EmbeddingKeys.Key(small.Profile, text))
+        Assert.NotEqual(
+            EmbeddingKeys.ReaderKey(large.ReaderIdentity!!, text),
+            EmbeddingKeys.ReaderKey(small.ReaderIdentity!!, text)
+        )
+        options.MaxSequencesPerBatch = 1
+        using let single = CiderEmbedder(smallBackend, options: options)
+        Assert.Equal(other.Info, single.EmbedWithInfo([]string{text})[0].Info)
     }
 
     private func Service(f JsonObject, embedder IEmbedder)(service DecisionService, handle string) {

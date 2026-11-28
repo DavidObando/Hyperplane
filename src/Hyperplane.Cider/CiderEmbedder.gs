@@ -148,6 +148,9 @@ public class CiderEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IRea
             opts.TruncateToContext = truncateToContext
             opts.MaxSequencesPerBatch = maxSequencesPerBatch
             ValidatePacking(opts, assertVenn1)
+            if maxSequencesPerBatch > 1 && nCtx == 0U {
+                throw ArgumentOutOfRangeException("nCtx", "Packed native readers require a positive context/batch size")
+            }
             let llama = LlamaEmbedder(
                 modelOrPath,
                 nGpuLayers: nGpuLayers,
@@ -356,6 +359,12 @@ public class CiderEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IRea
             if nativeBatchSize != nil && (!(backend is LlamaEmbedder) || nativeBatchSize <= 0) {
                 throw ArgumentException(
                     "nativeBatchSize must be positive and requires a LlamaEmbedder",
+                    "nativeBatchSize"
+                )
+            }
+            if opts.MaxSequencesPerBatch > 1 && backend is LlamaEmbedder && nativeBatchSize == nil {
+                throw ArgumentException(
+                    "Packed native readers require nativeBatchSize; use FromGguf with a positive nCtx or the explicit constructor",
                     "nativeBatchSize"
                 )
             }

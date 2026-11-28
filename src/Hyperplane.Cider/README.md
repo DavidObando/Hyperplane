@@ -72,7 +72,10 @@ the identity, and does not establish parity with the PyTorch reader.
 
 `FromGguf` knows its batch size. With an explicitly constructed `LlamaEmbedder`, the nine-argument
 `CiderEmbedder` constructor accepts `nativeBatchSize` as a caller assertion matching the native `nBatch`.
-The original constructor leaves batch size unknown; Cider does not expose it. Other Cider backends and
+The original constructor leaves batch size unknown; Cider does not expose it. Packed native readers
+therefore require the explicit `nativeBatchSize` assertion or `FromGguf` with a positive `nCtx`:
+different native batch budgets can change truncation and must not share calibrated profiles.
+Cap-1 construction retains its existing behavior. Other Cider backends and
 native default-device selection can also leave backend/device unknown. Unknown fields are null and
 `complete` is false, never inferred from an asserted profile. A supplied native provenance is probed and
 checked. Identity does not guarantee bit-identical output across driver or native-library versions.
@@ -168,7 +171,9 @@ let service = DecisionService(embedder: batched)
 // Route ALL access to this reader through this wrapper, including other services.
 ```
 
-The constructor also accepts `EmbeddingOptions.MaxSequencesPerBatch`. Values must be 1..64; 8–16
+The constructor also accepts `EmbeddingOptions.MaxSequencesPerBatch`. When wrapping a `LlamaEmbedder`,
+use the nine-argument constructor with its actual `nativeBatchSize`; omitting it is rejected for packing.
+Values must be 1..64; 8–16
 is a starting point, not a performance guarantee. Cider limits groups to the native context/batch/micro-batch
 token budget, preserves order and sequence isolation, and evaluates unsupported models one row at a time.
 Encoder-decoder embedding models remain unsupported, not a fallback. Consult the native backend's
