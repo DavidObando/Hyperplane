@@ -30,6 +30,7 @@ public shared class DecisionsApi {
             case "set_membership": "SetMembership"
             case "population_shift": "PopulationShift"
             case "index_apply": "IndexApply"
+            case "rank": "Rank"
             default: nil
         }
     }

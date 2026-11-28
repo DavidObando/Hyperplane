@@ -65,6 +65,7 @@ public data class StateValue(Rows[][]float32, Plural bool) {
 }
 
 internal data class CalibrationRecord(Temperature float64, Binding string?)
+internal data class PointwiseRankItem(Id string, Probability float64)
 internal data class ScopedCalibration(
     Family string, Scope string, Binding string, StateTag string, Method string,
     Temperature float64, Slope float64, Intercept float64, Threshold float64?,
@@ -1435,6 +1436,9 @@ public class DecisionService {
                     if family is IRegressionFamily {
                         throw ContractError("family_questions", "Prepared option questions cannot use a regression family; use a new family name")
                     }
+                    if family is PointwiseFamily {
+                        throw ContractError("family_questions", "Prepared option questions cannot use a pointwise family; use a new family name")
+                    }
                     // Rebind even when a future request's scorer requirement cannot be satisfied.
                     let r = Prepare(definition, Js.Str(Js.Get(definition, "type")) ?? "Choice", family, cache, identity, false)
                     let updated = RegisteredQuestion(definition, r.Scorer, r.Labels, r.Question)
@@ -1545,11 +1549,67 @@ public class DecisionService {
         return rows
     }
 
+    private func RegisterPointwise(name string, body JsonObject, seed int64, tag VectorTag?, minimumRows int32, errorBar float64) JsonObject {
+        for kv in body {
+            if kv.Key != "objective" && kv.Key != "form" && kv.Key != "examples" && kv.Key != "seed" &&
+                kv.Key != "tag" && kv.Key != "calibration_minimum_report_rows" && kv.Key != "calibration_error_bar" {
+                throw ContractError("family_fields", "Unsupported pointwise field '${kv.Key}'")
+            }
+        }
+        if body.ContainsKey("form") && Js.Str(body["form"]) != "linear" {
+            throw ContractError("family_form", "Pointwise families use form linear")
+        }
+        guard let examples = Js.Arr(body["examples"]) else {
+            throw ContractError("family_examples", "Provide pointwise examples")
+        }
+        if examples.Count < 6 || examples.Count > 10000 || int64(examples.Count) * int64(Dimensions) > 4000000L {
+            throw ContractError("family_examples", "Provide 6..10000 pointwise rows with at most 4000000 total dimensions")
+        }
+        let contexts = [examples.Count][]float32
+        let candidates = [examples.Count][]float32
+        let labels = [examples.Count]int32
+        let groups = [examples.Count]string
+        for i in 0 ... examples.Count {
+            OperationScope.Check()
+            guard let row = Js.Obj(examples[i]), let group = Js.Str(row["group_id"]) else {
+                throw ContractError("family_examples", "Every pointwise example needs context, candidate, outcome and group_id")
+            }
+            for kv in row {
+                if kv.Key != "context" && kv.Key != "candidate" && kv.Key != "outcome" && kv.Key != "group_id" {
+                    throw ContractError("family_examples", "Unknown pointwise example field '${kv.Key}'")
+                }
+            }
+            let context = VectorForFeatures(row["context"], nil, 1, OperationScope.Token, tag)
+            let candidate = VectorForFeatures(row["candidate"], nil, 1, OperationScope.Token, tag)
+            CheckFeatureTags(tag, context.Tag)
+            CheckFeatureTags(tag, candidate.Tag)
+            if context.Plural || candidate.Plural || context.InputKind != "vector" || candidate.InputKind != "vector" {
+                throw ContractError("family_examples", "Pointwise examples require single numeric vectors")
+            }
+            contexts[i] = context.Rows[0]
+            candidates[i] = candidate.Rows[0]
+            let outcome = Js.Int(row["outcome"])
+            if outcome == nil || (outcome != 0 && outcome != 1) || Js.Bool(row["outcome"]) != nil {
+                throw ContractError("family_examples", "Pointwise outcome must be integer 0 or 1")
+            }
+            labels[i] = outcome
+            groups[i] = group
+        }
+        let result = PointwiseFamily.Fit(name, tag ?? TextTag, contexts, candidates, labels, groups, seed, minimumRows, errorBar)
+        result.Report["embedding_profile"] = FamilyIdentity.EmbeddingProfile(Profile)
+        result.MarkFitted()
+        CommitFamily(result)
+        let report = PublicReport(result.Report)
+        report["identity"] = result.Identity
+        return report
+    }
+
     // Trains and commits a family from a `PUT /families/{name}` body; returns the fitting report.
     // Choice bodies: `examples` ([{state, label, group_id?, weight?}]), `options` ([{label, vector}]), `instructions_vec`,
     // optional `form` (residual|linear), `seed`, `split`, `cv`, `class_weight`. Regression bodies:
     // `objective: "regress"`, `examples` + `target` or `from_store` (index or outcome-store handle) + `target`,
     // optional `form` (ridge|kernel_ridge), `seed`, `split`, `cv`, `alphas`, `prompt`, `inputs`.
+    // Pointwise bodies: `objective: "pointwise"`, `examples` ([{context, candidate, outcome, group_id}]).
     public func RegisterFamily(
         name string,
         body JsonObject,
@@ -1594,8 +1654,11 @@ public class DecisionService {
         if objective == "regress" {
             return RegisterRegression(name, body, seed, featureTag, minimumReportRows, calibrationErrorBar)
         }
+        if objective == "pointwise" {
+            return RegisterPointwise(name, body, seed, featureTag, minimumReportRows, calibrationErrorBar)
+        }
         if objective != "choice" {
-            throw ContractError("family_objective", "Use objective choice or regress")
+            throw ContractError("family_objective", "Use objective choice, pointwise or regress")
         }
         if !body.ContainsKey("examples") || !body.ContainsKey("options") || !body.ContainsKey("instructions_vec") {
             throw ContractError("family_fields", "Provide examples, options and instructions_vec")
@@ -2445,6 +2508,9 @@ public class DecisionService {
         if let regression = entry as RegressionFamily {
             return regression.Provenance
         }
+        if let pointwise = entry as PointwiseFamily {
+            return pointwise.Provenance
+        }
         return "custom"
     }
 
@@ -2559,6 +2625,9 @@ public class DecisionService {
         enforceRequirement bool = true,
         snapshot DecisionRegistry? = nil
     ) ResolvedQuestion {
+        if entry is PointwiseFamily {
+            throw ContractError("family_kind", "A pointwise family answers Rank questions")
+        }
         let name = Js.Str(Js.Get(question, "family")) ?? ""
         let requireFamily = RequireFamilyScorer(question) && enforceRequirement
         let target = if let c = cache { c } else if let s = snapshot { s.Cache } else { prepared }
@@ -3404,8 +3473,11 @@ public class DecisionService {
             entry = found
         }
         let requireFamily = RequireFamilyScorer(question)
+        if entry is PointwiseFamily && kind != "Rank" {
+            throw ContractError("family_kind", "A pointwise family answers Rank questions")
+        }
         if requireFamily && (entry is IRegressionFamily ||
-            (kind != "Choice" && kind != "Score" && kind != "Noul" && kind != "IndexApply")) {
+            (kind != "Choice" && kind != "Score" && kind != "Noul" && kind != "IndexApply" && kind != "Rank")) {
             throw ContractError("scorer_requirement", "require_family_scorer applies to option scoring only")
         }
         var resolved ResolvedQuestion? = nil
@@ -3413,10 +3485,79 @@ public class DecisionService {
             if !(entry is IRegressionFamily) {
                 resolved = Resolve(question, kind, snapshot)
             }
-        } else if kind != "NearestReference" && kind != "PopulationShift" && kind != "SetMembership" {
+        } else if kind != "NearestReference" && kind != "PopulationShift" && kind != "SetMembership" && kind != "Rank" {
             throw ContractError("question_type", "Unsupported question type $kind")
         }
         return (question, kind, threshold, entry, resolved)
+    }
+
+    private func RankPointwise(question JsonObject, family PointwiseFamily, values StateValue, index IndexEntry?, snapshot DecisionRegistry) JsonObject {
+        for kv in question {
+            if kv.Key != "type" && kv.Key != "family" && kv.Key != "context" && kv.Key != "ids" &&
+                kv.Key != "require_family_scorer" {
+                throw ContractError("rank_question", "Unsupported Rank field '${kv.Key}'")
+            }
+        }
+        if !values.Plural || values.Rows.Length > 512 || values.InputKind != "vector" {
+            throw ContractError("rank_candidates", "Rank needs 1..512 candidate rows")
+        }
+        let featureTag = if family.Tag.Representation == "features" { family.Tag } else { nil }
+        let context = VectorForFeatures(question["context"], nil, 1, OperationScope.Token, featureTag)
+        CheckFamilyFeatures(family, context.Tag)
+        if context.Plural || context.InputKind != "vector" {
+            throw ContractError("rank_context", "Rank context must be one numeric vector")
+        }
+        let ids = [values.Rows.Length]string
+        if let ix = index {
+            if question.ContainsKey("ids") {
+                throw ContractError("rank_candidates", "Index candidates use their registered identities")
+            }
+            Array.Copy(ix.Ids, ids, ids.Length)
+        } else {
+            guard let supplied = Js.Arr(question["ids"]) else {
+                throw ContractError("rank_candidates", "Inline candidates need one distinct string id per row")
+            }
+            if supplied.Count != ids.Length {
+                throw ContractError("rank_candidates", "Inline candidate ids must match the rows")
+            }
+            for i in 0 ... ids.Length {
+                ids[i] = Js.Str(supplied[i]) ?? throw ContractError("rank_candidates", "Candidate ids must be strings")
+            }
+        }
+        let seen = HashSet[string](StringComparer.Ordinal)
+        let ranked = List[PointwiseRankItem]()
+        for i in 0 ... ids.Length {
+            OperationScope.Check()
+            if ids[i].Length == 0 || ids[i].Length > 256 || !seen.Add(ids[i]) {
+                throw ContractError("rank_candidates", "Candidate ids must be distinct nonempty strings of at most 256 characters")
+            }
+            let probability = if index != nil {
+                family.IndexProbability(context.Rows[0], values.Rows[i])
+            } else {
+                family.Probability(context.Rows[0], values.Rows[i])
+            }
+            ranked.Add(PointwiseRankItem(ids[i], probability))
+        }
+        let ordered = ranked.OrderByDescending(item -> item.Probability).ThenBy(item -> item.Id, StringComparer.Ordinal).ToArray()
+        var total = 0.0
+        for item in ordered { total += item.Probability }
+        let calibrated = family.Calibrated && family.Provenance == "fitted"
+        let resultRows = JsonArray()
+        for item in ordered {
+            OperationScope.Check()
+            let row = JsonObject()
+            row["id"] = item.Id
+            row["probability"] = item.Probability
+            row["calibrated"] = calibrated
+            row["rank_weight"] = if total > 0 { item.Probability / total } else { 1.0 / float64(ordered.Length) }
+            Js.Add(resultRows, row)
+        }
+        let result = JsonObject()
+        result["rows"] = resultRows
+        result["calibrated"] = calibrated
+        result["rank_weight_scope"] = "normalized pointwise scores; not a posterior"
+        ApplyFamilyIdentity(result, SnapshotIdentity(snapshot, family), FamilyProvenance(family))
+        return result
     }
 
     private func AnswerQuestion(
@@ -3438,6 +3579,10 @@ public class DecisionService {
         }
         if let family = entry {
             CheckFamilyFeatures(family, values.Tag)
+        }
+        if kind == "Rank" {
+            let family = entry as PointwiseFamily ?? throw ContractError("family_kind", "Rank requires an existing pointwise family")
+            return RankPointwise(question, family, values, index, snapshot)
         }
         switch kind {
             case "NearestReference" {

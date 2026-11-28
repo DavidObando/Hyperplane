@@ -16,7 +16,7 @@ The library is pure managed code with no native dependencies, and is NativeAOT c
 | Decisions | `DecisionService` (native requests, indexes, prepared questions, calibrations, families), `DecisionsApi` (Decisions API translator), `ContractError` |
 | Space operations | `SpaceOps` (nearest reference, set membership, population shift, counterfactual choice) |
 | Outcomes | `IOutcomeStore`, `InMemoryOutcomeStore`, `FileOutcomeStore`, `OutcomeService`, `OutcomeHeadFamily`, `EventHistory` |
-| Families | `LinearChoiceFamily`, `RegressionFamily`, `ResidualChoiceFamily`, `FamilyStore`, `FamilyFormats` |
+| Families | `LinearChoiceFamily`, `PointwiseFamily`, `RegressionFamily`, `ResidualChoiceFamily`, `FamilyStore`, `FamilyFormats` |
 | Numerics | `VectorMath`, `Prob`, `Linalg`, `Lbfgs`, `AdamW`, `Rng` |
 
 ## Getting a head
@@ -190,7 +190,74 @@ family calibration flags require matching fitted inputs, while an uncalibrated g
 per-row normalization establishes calibrated ranking probabilities, a posterior over this candidate set,
 or performance on new candidates. Choice probabilities also depend on the requested option set and
 scorer/temperature: keep them consistent across rows, and evaluate ranking and any calibration on held-out
-data from the intended task. A dedicated pointwise family or rank question remains future work.
+data from the intended task. For changing candidates conditioned on a context, use the pointwise family below.
+
+### Pointwise ranking of unseen candidates
+
+Register a family with `objective: "pointwise"` and `form: "linear"` (the default). Each numeric
+example is `{"context": [...], "candidate": [...], "outcome": 0|1, "group_id": "..."}`. Outcomes
+describe whether that candidate passes for that context. Group IDs must be nonempty strings; use the
+same ID for related observations. Context and candidate vectors use the same service profile, revision
+and dimensions. A features tag can be supplied on the family and must match the candidate state tag.
+All vectors are unit-normalized, including features, so magnitude is not preserved.
+
+For example, after creating a four-dimensional `DecisionService` named `service`:
+
+```gsharp
+let examples = JsonArray()
+for g in 0 ... 30 {
+    for label in 0 ... 2 {
+        let row = JsonObject()
+        row["context"] = Js.FromVector([]float32{1, float32(g) * 0.01f, 0.3f, 0.4f})
+        row["candidate"] = Js.FromVector([]float32{1, if label == 1 { 1.0f } else { -1.0f }, float32(g) * 0.01f, 0.25f})
+        row["outcome"] = label
+        row["group_id"] = "group-$g"
+        Js.Add(examples, row)
+    }
+}
+let body = JsonObject()
+body["objective"] = "pointwise"
+body["examples"] = examples
+let report = service.RegisterFamily("quality", body)
+
+let request = JsonObject()
+request["state"] = Js.Parse("[[1,-1,0.31,0.25],[1,1,0.32,0.25]]")
+request["questions"] = Js.Parse("{\"ranking\":{\"type\":\"Rank\",\"family\":\"quality\","
+    + "\"context\":[1,0.31,0.3,0.4],\"ids\":[\"candidate-a\",\"candidate-b\"]}}")
+let ranking = service.Decide(request)["answers"]!!["ranking"]!!
+```
+
+This toy example illustrates the API, not evidence of useful or calibrated predictions. `Rank` accepts
+1–512 candidate vectors and requires distinct nonempty string IDs; index-backed candidates use their
+registered IDs instead. It rejects missing/wrong families, text inputs, duplicate IDs and unsupported
+question fields. Results are ordered by descending per-row `probability` (estimated P(outcome=1)),
+breaking ties by ordinal ID. Duplicate vectors are allowed with distinct IDs. There is no `none` option
+or implicit abstention: callers decide whether any candidate is acceptable. `rank_weight` divides the
+pointwise probabilities by their sum (uniform if all underflow to zero); it is a ranking convenience,
+**not a posterior** and does not model mutual exclusivity. Rank is available through `Decide` and the
+server decision route with lowercase `"type":"rank"` and a state object `{"vectors":[...]}` (or
+`{"index_ref":"..."}`). Rank questions cannot be pre-registered or used on the streaming `/index-apply`
+route; index rows are limited to 512 for Rank. This new pointwise model is independent of the Venn head;
+no Venn model parity is claimed.
+
+The model is regularized binary logistic regression over normalized context, candidate, and their
+coordinatewise products. It selects among three regularization strengths by three-fold grouped
+cross-validation on the training partition, or uses fixed C=1 when those folds cannot each contain both
+classes. The deterministic train/calibration/report split groups connected observations sharing a
+normalized context, normalized candidate, or `group_id`, including groups with mixed outcomes; connected
+components never cross partitions or CV folds. If fewer than three independent components remain, or
+training has fewer than two rows of either class, fitting fails. The calibration partition fits a temperature
+only with at least five examples from five independent components of each class and informative scores.
+The untouched report partition evaluates positive probability calibration using 15-bin ECE and a 95%
+bootstrap interval resampling whole connected
+components. `calibrated` is true only when temperature fitting succeeded, report has at least five of
+each outcome from five independent components per class, 20 independent components overall, the configured
+minimum row count (default 500), and its upper ECE interval meets the configured error bar (default 0.05).
+These are empirical criteria, not a guarantee under distribution shift or within subgroups; a lax configured
+error bar is not strong evidence. Labels and grouping must reflect the intended deployment population
+and all sources of dependence. A false flag
+means the returned probabilities have not passed these criteria. Identity, training and split digests,
+and weight checksums are persisted with the family.
 
 Inline prepared scorers have a 1024-entry cache with simple capacity eviction. Registered `question_ref`
 handles are stored separately and survive cache eviction. `PreparedCount` reports cache residency;
