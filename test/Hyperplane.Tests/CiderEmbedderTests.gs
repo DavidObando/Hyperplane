@@ -121,7 +121,8 @@ public class CiderEmbedderTests {
             Environment.SetEnvironmentVariable("CIDER_LLAMA_BACKEND", "vulkan")
             Environment.SetEnvironmentVariable("CIDER_LLAMA_DEVICE", "not-a-device")
             using let cpu = CiderEmbedder.FromGguf(path, device: LlamaDeviceOptions.ExplicitCpu(), nCtx: 128U)
-            Assert.True(cpu.ReaderIdentity!!.Complete)
+            Assert.False(cpu.ReaderIdentity!!.Complete)
+            Assert.True(Js.IsNull(cpu.ReaderIdentity!!.ToJson()["backend"]))
             Assert.Equal("cpu", cpu.ReaderIdentity!!.Device)
             Assert.Equal(defaultReader.Profile, cpu.Profile)
             Assert.Equal(defaultReader.Provenance.ModelHash, cpu.Provenance.ModelHash)
@@ -158,7 +159,8 @@ public class CiderEmbedderTests {
                 nGpuLayers: 0,
                 nCtx: 128U
             )
-            Assert.True(gpu.ReaderIdentity!!.Complete)
+            Assert.False(gpu.ReaderIdentity!!.Complete)
+            Assert.True(Js.IsNull(gpu.ReaderIdentity!!.ToJson()["backend"]))
             Assert.Contains(deviceName, gpu.ReaderIdentity!!.Device!!)
             Assert.Contains("/layers=-1", gpu.ReaderIdentity!!.Device!!)
             Assert.Equal(cpu.Profile, gpu.Profile)
@@ -195,7 +197,8 @@ public class CiderEmbedderTests {
             custom.NumberFormat.NegativeSign = "minus"
             CultureInfo.CurrentCulture = custom
             let second = NativeVulkanIdentity(path, device)
-            Assert.True(first.Complete)
+            Assert.False(first.Complete)
+            Assert.True(Js.IsNull(first.ToJson()["backend"]))
             Assert.Contains("/layers=-1", first.Device!!)
             Assert.Equal(Js.Write(first.ToJson()), Js.Write(second.ToJson()))
             Assert.Equal(EmbeddingKeys.ReaderKey(first, "example"), EmbeddingKeys.ReaderKey(second, "example"))
@@ -213,7 +216,8 @@ public class CiderEmbedderTests {
     public func NativeIdentityTracksActualPlacement() {
         let path = Environment.GetEnvironmentVariable("HYPERPLANE_TEST_GGUF")!!
         let first = NativeCpuIdentity(path)
-        Assert.True(first.Complete)
+        Assert.False(first.Complete)
+        Assert.True(Js.IsNull(first.ToJson()["backend"]))
         Assert.Equal("cpu", first.Device)
         Assert.Equal(Js.Write(first.ToJson()), Js.Write(NativeCpuIdentity(path).ToJson()))
         if let deviceName = Environment.GetEnvironmentVariable("HYPERPLANE_TEST_VULKAN_DEVICE") {
@@ -222,7 +226,8 @@ public class CiderEmbedderTests {
             opts.TruncateToContext = true
             using let native = LlamaEmbedder(path, nCtx: 128U, nBatch: 128U, device: device)
             using let gpu = CiderEmbedder(native, nil, false, nil, nil, nil, opts, false, 128)
-            Assert.True(gpu.ReaderIdentity!!.Complete)
+            Assert.False(gpu.ReaderIdentity!!.Complete)
+            Assert.True(Js.IsNull(gpu.ReaderIdentity!!.ToJson()["backend"]))
             Assert.NotEqual(
                 EmbeddingKeys.ReaderKey(first, "example"),
                 EmbeddingKeys.ReaderKey(gpu.ReaderIdentity!!, "example")
@@ -796,6 +801,8 @@ public class CiderEmbedderTests {
         let path = Environment.GetEnvironmentVariable("HYPERPLANE_TEST_GGUF")!!
         let device = LlamaDeviceOptions.ExplicitCpu()
         using let large = CiderEmbedder.FromGguf(path, device, nCtx: 128U, maxSequencesPerBatch: 8)
+        Assert.False(large.ReaderIdentity!!.Complete)
+        Assert.True(Js.IsNull(large.ReaderIdentity!!.ToJson()["backend"]))
         using let smallBackend = LlamaEmbedder(path, nCtx: 128U, nBatch: 32U, device: device)
         let options = EmbeddingOptions()
         options.TruncateToContext = true
@@ -803,6 +810,8 @@ public class CiderEmbedderTests {
         let error = Assert.Throws[ArgumentException](() -> CiderEmbedder(smallBackend, options: options))
         Assert.Equal("nativeBatchSize", error.ParamName)
         using let small = CiderEmbedder(smallBackend, nil, false, nil, nil, nil, options, false, 32)
+        Assert.False(small.ReaderIdentity!!.Complete)
+        Assert.True(Js.IsNull(small.ReaderIdentity!!.ToJson()["backend"]))
         var text = ""
         let native = (large.Backend as LlamaEmbedder)!!
         while native.CountTokens(text, true, false) < 128 {

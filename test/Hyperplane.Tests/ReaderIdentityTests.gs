@@ -106,6 +106,10 @@ public class ReaderIdentityTests {
                 "hello"
             )
         )
+        let runtimeV1 = Identity("cider-native-runtime/0.1.34/llama.cpp/cpu")
+        let runtimeV2 = Identity("cider-native-runtime/0.1.35/llama.cpp/cpu")
+        Assert.NotEqual(runtimeV1, runtimeV2)
+        Assert.NotEqual(EmbeddingKeys.ReaderKey(runtimeV1, "hello"), EmbeddingKeys.ReaderKey(runtimeV2, "hello"))
         let a = CiderEmbedder(
             FakeCiderBackend(Cider.EmbeddingProvenance("/a/model.gguf", "digest", Cider.EmbeddingPooling.Last, true, 8))
         )
@@ -152,6 +156,28 @@ public class ReaderIdentityTests {
             CachedEmbedder(unknown, directory: directory).Embed([]string{"hello"})
             CachedEmbedder(unknown, directory: directory).Embed([]string{"hello"})
             Assert.Equal(2, unknown.SyncCalls)
+        } finally {
+            if Directory.Exists(directory) {
+                Directory.Delete(directory, true)
+            }
+        }
+    }
+
+    @Fact
+    public func IncompleteReadersNeverCreateDiskCache() {
+        let directory = Path.Combine(
+            Environment.CurrentDirectory,
+            "incomplete-identity-cache-" + Guid.NewGuid().ToString("N")
+        )
+        try {
+            let incomplete = ReaderIdentity("0123456789abcdef", "last", 8, nil, "cpu", 2048, 2048, "truncate", "", true)
+            let first = IdentifiedReader(incomplete)
+            let second = IdentifiedReader(incomplete)
+            CachedEmbedder(first, directory: directory).Embed([]string{"hello"})
+            CachedEmbedder(second, directory: directory).Embed([]string{"hello"})
+            Assert.Equal(1, first.Calls)
+            Assert.Equal(1, second.Calls)
+            Assert.False(Directory.Exists(directory))
         } finally {
             if Directory.Exists(directory) {
                 Directory.Delete(directory, true)

@@ -104,6 +104,9 @@ internal shared class FamilyIdentity {
         if !training && !embedding {
             return
         }
+        if !CompleteReaderIdentity(family.Report) {
+            throw InvalidOperationException("A family with incomplete reader identity cannot be saved")
+        }
         if verifiedIdentity == nil ||
             verifiedIdentity != family.Identity ||
             (training && !HasProvenance(family.Report)) ||
@@ -222,6 +225,9 @@ internal shared class FamilyIdentity {
             if !Js.IsNull(family.Report["reader_identity"]) && Js.Obj(family.Report["reader_identity"]) == nil {
                 throw InvalidDataException("Invalid family reader identity")
             }
+            if !CompleteReaderIdentity(family.Report) {
+                throw InvalidDataException("Incomplete family reader identity")
+            }
             if expected != family.Identity {
                 throw InvalidDataException("Family identity mismatch")
             }
@@ -321,6 +327,16 @@ internal shared class FamilyIdentity {
             digest.Add(row)
         }
         return digest.Finish()
+    }
+
+    private func CompleteReaderIdentity(report JsonObject) bool {
+        if Js.IsNull(report["reader_identity"]) {
+            return true
+        }
+        guard let identity = Js.Obj(report["reader_identity"]) else {
+            return false
+        }
+        return Js.Bool(identity["complete"]) == true
     }
 
     public func FromManifest(manifest JsonObject, report JsonObject) string {

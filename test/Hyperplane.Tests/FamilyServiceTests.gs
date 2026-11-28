@@ -16,7 +16,9 @@ import Xunit
 public class FamilyServiceTests {
     @Fact
     public func ChoiceFamilyBindsReaderOnlyWhenServiceEmbedsText() {
-        let reader = IdentifiedReader(ReaderIdentity("digest", "last", 8, "cpu", "cpu", 2048, 2048, "truncate", "", true))
+        let reader = IdentifiedReader(
+            ReaderIdentity("digest", "last", 8, "cpu", "cpu", 2048, 2048, "truncate", "", true)
+        )
         let service = DecisionService(HeadBundle.Heuristic(8), reader)
         let body = ChoiceBody("linear")
         let vectors = service.RegisterFamily("vectors", body)
@@ -46,6 +48,24 @@ public class FamilyServiceTests {
         body["options"]!![0]!!["vector"] = "option text"
         let optionText = service.RegisterFamily("option-text", body)
         Assert.Equal("cpu", Js.Str(optionText["reader_identity"]!!["backend"]))
+    }
+
+    @Fact
+    public func PersistentTextFamiliesRejectIncompleteReaderIdentity() {
+        let home = Path.Combine(Directory.GetCurrentDirectory(), "incomplete-family-" + Guid.NewGuid().ToString("N"))
+        try {
+            let identity = ReaderIdentity("digest", "last", 8, nil, "cpu", 2048, 2048, "truncate", "", true)
+            let reader = IdentifiedReader(identity)
+            let service = DecisionService(HeadBundle.Heuristic(8), reader, home)
+            let body = ChoiceBody("linear")
+            body["examples"]!![0]!!["state"] = "text"
+            let error = Assert.Throws[InvalidOperationException](() -> service.RegisterFamily("text", body))
+            Assert.Contains("incomplete reader identity", error.Message)
+        } finally {
+            if Directory.Exists(home) {
+                Directory.Delete(home, true)
+            }
+        }
     }
 
     @Fact
@@ -266,7 +286,11 @@ public class FamilyServiceTests {
         let train = JsonArray()
         let heldOut = JsonArray()
         for i in 0 ... 60 {
-            if i < 45 { train.Add(i) } else { heldOut.Add(i) }
+            if i < 45 {
+                train.Add(i)
+            } else {
+                heldOut.Add(i)
+            }
         }
         let split = JsonObject()
         split["train"] = train
@@ -280,7 +304,9 @@ public class FamilyServiceTests {
         Assert.True(Js.Bool(report["calibrated"])!!)
         let state = []float32{1, 0, 0, 0, 0, 0, 0, 0}
         Assert.True(Js.Bool(Decide(service, "criteria", state)["calibrated"])!!)
-        let subset = Js.Parse("{\"type\":\"Choice\",\"family\":\"criteria\",\"instructions_vec\":[0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8]}")!!.AsObject()
+        let subset = Js.Parse(
+            "{\"type\":\"Choice\",\"family\":\"criteria\",\"instructions_vec\":[0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8]}"
+        )!!.AsObject()
         let opts = Options()
         opts.RemoveAt(2)
         subset["options"] = opts
@@ -300,10 +326,16 @@ public class FamilyServiceTests {
         Assert.Equal(1.0, Js.Num(residual["calibration_error_bar"])!!)
         Assert.True(Js.Bool(residual["calibrated"])!!)
         body["calibration_minimum_report_rows"] = 0
-        Assert.Equal("calibration_criteria", Assert.Throws[ContractError](() -> service.RegisterFamily("bad", body)).Code)
+        Assert.Equal(
+            "calibration_criteria",
+            Assert.Throws[ContractError](() -> service.RegisterFamily("bad", body)).Code
+        )
         body["calibration_minimum_report_rows"] = 1
         body["calibration_error_bar"] = 1.1
-        Assert.Equal("calibration_criteria", Assert.Throws[ContractError](() -> service.RegisterFamily("bad", body)).Code)
+        Assert.Equal(
+            "calibration_criteria",
+            Assert.Throws[ContractError](() -> service.RegisterFamily("bad", body)).Code
+        )
     }
 
     @Fact
@@ -444,13 +476,22 @@ public class FamilyServiceTests {
         Assert.Equal(Js.Str(first["family_identity"]), Js.Str(second["family_identity"]))
         Assert.NotEqual(Js.Num(first["probabilities"]!!["red"]), Js.Num(second["probabilities"]!!["red"]))
         Assert.NotEqual(Js.Str(first["scorer_identity"]), Js.Str(second["scorer_identity"]))
-        Assert.Equal(Js.Str(first["scorer_identity"]), Js.Str(cold.Decide(request)["answers"]!!["q"]!!["scorer_identity"]))
+        Assert.Equal(
+            Js.Str(first["scorer_identity"]),
+            Js.Str(cold.Decide(request)["answers"]!!["q"]!!["scorer_identity"])
+        )
         let coldReference = cold.RegisterQuestion(q)
         let hotReference = hot.RegisterQuestion(q)
         questions["q"] = Js.Parse("{\"question_ref\":\"$coldReference\"}")
-        Assert.Equal(Js.Str(first["scorer_identity"]), Js.Str(cold.Decide(request)["answers"]!!["q"]!!["scorer_identity"]))
+        Assert.Equal(
+            Js.Str(first["scorer_identity"]),
+            Js.Str(cold.Decide(request)["answers"]!!["q"]!!["scorer_identity"])
+        )
         questions["q"] = Js.Parse("{\"question_ref\":\"$hotReference\"}")
-        Assert.Equal(Js.Str(second["scorer_identity"]), Js.Str(hot.Decide(request)["answers"]!!["q"]!!["scorer_identity"]))
+        Assert.Equal(
+            Js.Str(second["scorer_identity"]),
+            Js.Str(hot.Decide(request)["answers"]!!["q"]!!["scorer_identity"])
+        )
         q["type"] = "Choice"
         questions["q"] = q
         let firstChoice = cold.Decide(request)["answers"]!!["q"]!!
@@ -909,7 +950,10 @@ public class FamilyServiceTests {
             service.Bundle.Head.NoneIntercept += 2.0
             service.Bundle.Head.W1[0] += 1.0f
             Assert.Equal(2.0, service.Calibration("generic")!!)
-            Assert.Equal(CanonicalJson.Serialize(genericBefore), CanonicalJson.Serialize(Decide(service, "generic", Option(0))))
+            Assert.Equal(
+                CanonicalJson.Serialize(genericBefore),
+                CanonicalJson.Serialize(Decide(service, "generic", Option(0)))
+            )
             let changedHead = DecisionService(service.Bundle, service.Embedder, home)
             Assert.Null(changedHead.Calibration("generic"))
             Assert.NotEqual(
@@ -937,7 +981,10 @@ public class FamilyServiceTests {
             Assert.NotEqual(identity, detached.Identity)
             Assert.Equal(identity, service.Family("identity")!!.Identity)
             Assert.Equal(2.0, service.Calibration("identity")!!)
-            Assert.Equal(CanonicalJson.Serialize(before), CanonicalJson.Serialize(Decide(service, "identity", Option(0))))
+            Assert.Equal(
+                CanonicalJson.Serialize(before),
+                CanonicalJson.Serialize(Decide(service, "identity", Option(0)))
+            )
             service.CommitFamily(detached)
             let after = Decide(service, "identity", Option(0))
             Assert.NotEqual(identity, Js.Str(after["family_identity"]))
@@ -945,7 +992,10 @@ public class FamilyServiceTests {
             Assert.Null(service.Calibration("identity"))
             Assert.Null(service.FamilyLineageHead("identity"))
             detached.W[0][0] += 10.0
-            Assert.Equal(CanonicalJson.Serialize(after), CanonicalJson.Serialize(Decide(service, "identity", Option(0))))
+            Assert.Equal(
+                CanonicalJson.Serialize(after),
+                CanonicalJson.Serialize(Decide(service, "identity", Option(0)))
+            )
             Assert.Equal(Js.Str(after["family_identity"]), Service(home).Family("identity")!!.Identity)
         } finally {
             Directory.Delete(home, true)
@@ -1072,10 +1122,14 @@ public class FamilyServiceTests {
     }
 
     @Fact
-    public func DetachedRidgeScoringUsesTruthfulSnapshot() { CheckDetachedRegression("ridge") }
+    public func DetachedRidgeScoringUsesTruthfulSnapshot() {
+        CheckDetachedRegression("ridge")
+    }
 
     @Fact
-    public func DetachedKernelScoringUsesTruthfulSnapshot() { CheckDetachedRegression("kernel_ridge") }
+    public func DetachedKernelScoringUsesTruthfulSnapshot() {
+        CheckDetachedRegression("kernel_ridge")
+    }
 
     @Fact
     public func CustomRegressionScoringRemainsCallerOwned() {
@@ -1113,7 +1167,9 @@ public class FamilyServiceTests {
             let inputs = [][]float32{Option(0), Option(1)}
             using let cancellation = CancellationTokenSource()
             cancellation.Cancel()
-            Assert.ThrowsAny[OperationCanceledException](() -> service.RegressionAnswers(family, inputs, nil, cancellation.Token))
+            Assert.ThrowsAny[OperationCanceledException](
+                () -> service.RegressionAnswers(family, inputs, nil, cancellation.Token)
+            )
             let unchanged = service.RegressionAnswers(family, inputs)
             for answer in unchanged {
                 Assert.Equal("fitted", Js.Str(answer["family_provenance"]))
@@ -1134,8 +1190,11 @@ public class FamilyServiceTests {
             Assert.Equal("legacy", Js.Str(legacyAnswer["family_provenance"]))
             Assert.Equal(legacy.Identity, Js.Str(legacyAnswer["family_identity"]))
 
-            if form == "ridge" { family.Head.Coef!![0] += 1.0 }
-            else { family.Head.Dual!![0] += 1.0 }
+            if form == "ridge" {
+                family.Head.Coef!![0] += 1.0
+            } else {
+                family.Head.Dual!![0] += 1.0
+            }
             let callerIdentity = family.Identity
             let digest = Js.Str(family.Report["training_sha256"])
             let direct = family.Answers(inputs, nil)
@@ -1233,7 +1292,10 @@ public class FamilyServiceTests {
                 } else {
                     detached.Head.Dual!![0] += 1.0
                 }
-                Assert.Equal(CanonicalJson.Serialize(beforeMutation), CanonicalJson.Serialize(Decide(service, form, Option(0), "Score")))
+                Assert.Equal(
+                    CanonicalJson.Serialize(beforeMutation),
+                    CanonicalJson.Serialize(Decide(service, form, Option(0), "Score"))
+                )
                 service.CommitFamily(detached)
                 let afterMutation = Decide(service, form, Option(0), "Score")
                 Assert.NotEqual(Js.Str(beforeMutation["family_identity"]), Js.Str(afterMutation["family_identity"]))
@@ -1321,9 +1383,17 @@ public class FamilyServiceTests {
         let head = HeadBundle.Heuristic(8)
         let service = DecisionService(head, TableEmbedder(table, 8))
         let family = ResidualChoiceFamily(
-            "residual", service.TextTag, ResidualChoiceScorer.Create(60, 8),
-            head.Head, Option(0), labels, [][]float32{Option(0), Option(1), Option(2)},
-            1.0, false, true, JsonObject()
+            "residual",
+            service.TextTag,
+            ResidualChoiceScorer.Create(60, 8),
+            head.Head,
+            Option(0),
+            labels,
+            [][]float32{Option(0), Option(1), Option(2)},
+            1.0,
+            false,
+            true,
+            JsonObject()
         )
         service.CommitFamily(family)
         let question = JsonObject()
@@ -1375,7 +1445,10 @@ public class FamilyServiceTests {
         question["type"] = "IndexApply"
         request["state"] = Js.Parse("{\"index_ref\":\"$index\"}")
         Assert.Equal("scorer_unavailable", Assert.Throws[ContractError](() -> service.Decide(request)).Code)
-        Assert.Equal("scorer_unavailable", Assert.Throws[ContractError](() -> service.StreamIndex(index, question)).Code)
+        Assert.Equal(
+            "scorer_unavailable",
+            Assert.Throws[ContractError](() -> service.StreamIndex(index, question)).Code
+        )
         question["require_family_scorer"] = false
         let inline = service.Decide(request)["answers"]!!["q"]!!
         Assert.Equal("generic", Js.Str(inline["scorer_type"]))
@@ -1386,19 +1459,29 @@ public class FamilyServiceTests {
             }
         }
         reference["require_family_scorer"] = true
-        Assert.Equal("scorer_unavailable", Assert.Throws[ContractError](() -> service.StreamIndex(index, reference)).Code)
+        Assert.Equal(
+            "scorer_unavailable",
+            Assert.Throws[ContractError](() -> service.StreamIndex(index, reference)).Code
+        )
         reference["require_family_scorer"] = false
-        Assert.Equal("generic", Js.Str(Js.Parse(List[string](service.StreamIndex(index, reference))[0])!!["rows"]!![0]!!["scorer_type"]))
-        Assert.ThrowsAny[OperationCanceledException](() -> service.StreamIndex(index, reference, CancellationToken(true)))
+        Assert.Equal(
+            "generic",
+            Js.Str(Js.Parse(List[string](service.StreamIndex(index, reference))[0])!!["rows"]!![0]!!["scorer_type"])
+        )
+        Assert.ThrowsAny[OperationCanceledException](
+            () -> service.StreamIndex(index, reference, CancellationToken(true))
+        )
         normalReference["require_family_scorer"] = true
         let familyStream = Js.Parse(List[string](service.StreamIndex(index, normalReference))[0])!!["rows"]!![0]!!
         Assert.Equal("family", Js.Str(familyStream["scorer_type"]))
         Assert.Equal(family.Identity, Js.Str(familyStream["scorer_identity"]))
 
-        let api = Js.Parse("{\"model\":\"${service.Profile.Id}\",\"state\":{\"vector\":[1,0,0,0.5,0,0,0,0]},\"questions\":{\"q\":{\"type\":\"choice\",\"family\":\"residual\",\"instructions\":\"question\",\"criteria\":{\"red\":\"red text\",\"green\":\"green text\"}}}}")!!.AsObject()
+        let api = Js.Parse(
+            "{\"model\":\"${service.Profile.Id}\",\"state\":{\"vector\":[1,0,0,0.5,0,0,0,0]},\"questions\":{\"q\":{\"type\":\"choice\",\"family\":\"residual\",\"instructions\":\"question\",\"criteria\":{\"red\":\"red text\",\"green\":\"green text\"}}}}"
+        )!!.AsObject()
         let apiQuestion = api["questions"]!!["q"]!!.AsObject()
         let answer = DecisionsApi.Decide(service, api)["answers"]!!["q"]!!
-        for key in []string{"hyperplane", "venn"} {
+        for key in[]string{"hyperplane", "venn"} {
             Assert.Equal("generic", Js.Str(answer[key]!!["scorer_type"]))
             Assert.Equal(family.Identity, Js.Str(answer[key]!!["family_identity"]))
             Assert.NotEqual(family.Identity, Js.Str(answer[key]!!["scorer_identity"]))
@@ -1406,7 +1489,10 @@ public class FamilyServiceTests {
         apiQuestion["require_family_scorer"] = true
         Assert.Equal("scorer_unavailable", Assert.Throws[ContractError](() -> DecisionsApi.Decide(service, api)).Code)
         apiQuestion["criteria"]!!["blue"] = "blue text"
-        Assert.Equal("family", Js.Str(DecisionsApi.Decide(service, api)["answers"]!!["q"]!!["hyperplane"]!!["scorer_type"]))
+        Assert.Equal(
+            "family",
+            Js.Str(DecisionsApi.Decide(service, api)["answers"]!!["q"]!!["hyperplane"]!!["scorer_type"])
+        )
     }
 
     @Fact
@@ -1418,8 +1504,32 @@ public class FamilyServiceTests {
             let service = DecisionService(head, reader, home)
             let scorer = ResidualChoiceScorer.Create(60, 8)
             let vectors = [][]float32{Option(0), Option(1), Option(2)}
-            let initial = ResidualChoiceFamily("switch", service.TextTag, scorer, head.Head, Option(0), labels, vectors, 1.0, false, false, JsonObject())
-            let fallback = ResidualChoiceFamily("switch", service.TextTag, scorer, head.Head, Option(0), labels, vectors, 1.0, false, true, JsonObject())
+            let initial = ResidualChoiceFamily(
+                "switch",
+                service.TextTag,
+                scorer,
+                head.Head,
+                Option(0),
+                labels,
+                vectors,
+                1.0,
+                false,
+                false,
+                JsonObject()
+            )
+            let fallback = ResidualChoiceFamily(
+                "switch",
+                service.TextTag,
+                scorer,
+                head.Head,
+                Option(0),
+                labels,
+                vectors,
+                1.0,
+                false,
+                true,
+                JsonObject()
+            )
             service.CommitFamily(initial)
             let q = JsonObject()
             q["family"] = "switch"
@@ -1444,7 +1554,19 @@ public class FamilyServiceTests {
             let index = service.RegisterIndex(Js.FromMatrix([][]float32{Option(0)}), Js.Parse("[\"a\"]"))
 
             let changedVectors = [][]float32{Option(1), Option(1), Option(2)}
-            let incompatible = ResidualChoiceFamily("switch", service.TextTag, scorer, head.Head, Option(0), labels, changedVectors, 1.0, false, false, JsonObject())
+            let incompatible = ResidualChoiceFamily(
+                "switch",
+                service.TextTag,
+                scorer,
+                head.Head,
+                Option(0),
+                labels,
+                changedVectors,
+                1.0,
+                false,
+                false,
+                JsonObject()
+            )
             Assert.Equal("family_options", Assert.Throws[ContractError](() -> service.CommitFamily(incompatible)).Code)
             Assert.Equal(initial.Identity, service.Family("switch")!!.Identity)
             service.CommitFamily(fallback)
@@ -1452,7 +1574,10 @@ public class FamilyServiceTests {
             Assert.Equal(fallback.Identity, DecisionService(head, reader, home).Family("switch")!!.Identity)
             Assert.True(Js.Bool(service.Question(strictRef)!!.Definition["require_family_scorer"])!!)
             Assert.Equal("scorer_unavailable", Assert.Throws[ContractError](() -> service.Decide(request)).Code)
-            Assert.Equal("scorer_unavailable", Assert.Throws[ContractError](() -> service.StreamIndex(index, strict)).Code)
+            Assert.Equal(
+                "scorer_unavailable",
+                Assert.Throws[ContractError](() -> service.StreamIndex(index, strict)).Code
+            )
             q["require_family_scorer"] = true
             named["q"] = q
             Assert.Equal("scorer_unavailable", Assert.Throws[ContractError](() -> service.Decide(request)).Code)
@@ -1475,7 +1600,10 @@ public class FamilyServiceTests {
             Assert.Null(service.Family("switch"))
             Assert.Null(DecisionService(head, reader, home).Family("switch"))
             Assert.Equal("scorer_unavailable", Assert.Throws[ContractError](() -> service.Decide(request)).Code)
-            Assert.Equal("scorer_unavailable", Assert.Throws[ContractError](() -> service.StreamIndex(index, strict)).Code)
+            Assert.Equal(
+                "scorer_unavailable",
+                Assert.Throws[ContractError](() -> service.StreamIndex(index, strict)).Code
+            )
             named["q"] = permissive
             let deleted = service.Decide(request)["answers"]!!["q"]!!
             Assert.Equal("generic", Js.Str(deleted["scorer_type"]))
@@ -1498,13 +1626,19 @@ public class FamilyServiceTests {
     @Fact
     public func RegressionRequestGridsValidateAndForwardKernelGamma() {
         let service = Service()
-        for key in []string{"gammas", "scales"} {
+        for key in[]string{"gammas", "scales"} {
             let invalid = JsonObject()
             invalid["objective"] = "regress"
             invalid[key] = Js.Parse("[0]")
-            Assert.Equal("family_grid", Assert.Throws[ContractError](() -> service.RegisterFamily("invalid", invalid)).Code)
+            Assert.Equal(
+                "family_grid",
+                Assert.Throws[ContractError](() -> service.RegisterFamily("invalid", invalid)).Code
+            )
             invalid[key] = Js.Parse("\"bad\"")
-            Assert.Equal("family_grid", Assert.Throws[ContractError](() -> service.RegisterFamily("invalid", invalid)).Code)
+            Assert.Equal(
+                "family_grid",
+                Assert.Throws[ContractError](() -> service.RegisterFamily("invalid", invalid)).Code
+            )
         }
         let body = JsonObject()
         body["objective"] = "regress"
@@ -1528,7 +1662,7 @@ public class FamilyServiceTests {
     @Fact
     public func BalancedClassWeightReportsAgreeAcrossChoiceForms() {
         let service = Service()
-        for form in []string{"linear", "residual"} {
+        for form in[]string{"linear", "residual"} {
             let body = ChoiceBody(form)
             body["class_weight"] = "balanced"
             let report = service.RegisterFamily("balanced-" + form, body)
@@ -1923,11 +2057,18 @@ public class FamilyServiceTests {
     private func Service(home string? = nil) DecisionService {
         let f = Fixture.Load("decisions.json")
         let head = CosineAbstentionHead.FromTensors(SafeTensors.Read(Fixture.Path("tiny_head.safetensors")))
-        let bundle = HeadBundle(nil, head, Js.Num(f["generic_temperature"])!!, head.Temperature, head.NoneIntercept, false)
+        let bundle = HeadBundle(
+            nil,
+            head,
+            Js.Num(f["generic_temperature"])!!,
+            head.Temperature,
+            head.NoneIntercept,
+            false
+        )
         return DecisionService(bundle, TableEmbedder(f["table"]!!.AsObject(), Js.Int(f["dimensions"])!!), home)
     }
 
-    private func Option(i int32) []float32 {
+    private func Option(i int32)[]float32 {
         let v = [8]float32
         v[i] = 1.0f
         v[i + 3] = 0.5f
@@ -1945,7 +2086,7 @@ public class FamilyServiceTests {
         return options
     }
 
-    private func Noisy(i int32, random Random) []float32 {
+    private func Noisy(i int32, random Random)[]float32 {
         let v = Option(i)
         for j in 0 ... v.Length {
             v[j] += float32((random.NextDouble() - 0.5) * 0.3)
@@ -1974,7 +2115,7 @@ public class FamilyServiceTests {
         return body
     }
 
-    private func Decide(service DecisionService, family string, state []float32, kind string = "Choice") JsonObject {
+    private func Decide(service DecisionService, family string, state[]float32, kind string = "Choice") JsonObject {
         let q = JsonObject()
         q["type"] = kind
         if kind == "Choice" {
@@ -2014,7 +2155,7 @@ public class FamilyServiceTests {
         return Process.Start(start)!!
     }
 
-    private async func ReadChild(process Process, timeout TimeSpan) (string, string) {
+    private async func ReadChild(process Process, timeout TimeSpan)(string, string) {
         let output = process.StandardOutput.ReadToEndAsync()
         let errors = process.StandardError.ReadToEndAsync()
         try {
@@ -2135,7 +2276,9 @@ public class FamilyServiceTests {
         let tag = VectorTag(service.Profile.Id, service.Revision, "features", 8, []string{"flag", "count"})
         let original = tag.ToJson()
         let rows = JsonArray()
-        for i in 0 ... 3 { Js.Add(rows, Js.FromVector(Option(i))) }
+        for i in 0 ... 3 {
+            Js.Add(rows, Js.FromVector(Option(i)))
+        }
         let input = JsonObject()
         input["vectors"] = Js.Clone(rows)
         input["tag"] = Js.Clone(original)
@@ -2180,11 +2323,27 @@ public class FamilyServiceTests {
         question["family"] = "other"
         questions["q"] = Js.Clone(question)
         Assert.Equal("vector_tag_mismatch", Assert.Throws[ContractError](() -> service.Decide(request)).Code)
-        Assert.Equal("vector_tag_mismatch", Assert.Throws[ContractError](
-            () -> List[string](service.StreamIndex(handle, question))).Code)
+        Assert.Equal(
+            "vector_tag_mismatch",
+            Assert.Throws[ContractError](() -> List[string](service.StreamIndex(handle, question))).Code
+        )
 
-        let regressionHead = RegressionHead("ridge", false, [8]float64, 0.0, nil, nil, nil, nil, nil, nil, nil,
-            []string{}, []float64{-1, 1}, false)
+        let regressionHead = RegressionHead(
+            "ridge",
+            false,
+            [8]float64,
+            0.0,
+            nil,
+            nil,
+            nil,
+            nil,
+            nil,
+            nil,
+            nil,
+            []string{},
+            []float64{-1, 1},
+            false
+        )
         let goodTag = VectorTag.Parse(original)
         let badTag = VectorTag.Parse(altered)
         service.CommitFamily(RegressionFamily("regression", goodTag, regressionHead, JsonObject()))
@@ -2197,8 +2356,10 @@ public class FamilyServiceTests {
         question["family"] = "regression-other"
         questions["q"] = Js.Clone(question)
         Assert.Equal("vector_tag_mismatch", Assert.Throws[ContractError](() -> service.Decide(request)).Code)
-        Assert.Equal("vector_tag_mismatch", Assert.Throws[ContractError](
-            () -> List[string](service.StreamIndex(handle, question))).Code)
+        Assert.Equal(
+            "vector_tag_mismatch",
+            Assert.Throws[ContractError](() -> List[string](service.StreamIndex(handle, question))).Code
+        )
     }
 
     @Fact
@@ -2238,7 +2399,13 @@ public class FamilyServiceTests {
                 row.AsObject().Remove("price")
             }
             let identity = Js.Str(service.RegisterFamily("linear-features", choice)["identity"])!!
-            let otherTag = VectorTag(service.Profile.Id, service.Revision, "features", 8, []string{"count", "flag", "time"})
+            let otherTag = VectorTag(
+                service.Profile.Id,
+                service.Revision,
+                "features",
+                8,
+                []string{"count", "flag", "time"}
+            )
             choice["tag"] = otherTag.ToJson()
             Assert.NotEqual(identity, Js.Str(service.RegisterFamily("other-schema", choice)["identity"]))
             choice["tag"] = tag.ToJson()
@@ -2271,7 +2438,14 @@ public class FamilyServiceTests {
             regression["tag"] = otherTag.ToJson()
             Assert.Throws[ContractError](() -> service.RegisterFamily("wrong-store", regression))
             let reloaded = Service(home)
-            for name in []string{"linear-features", "residual-features", "ridge-features", "kernel-features", "index-features", "store-features"} {
+            for name in[]string{
+                "linear-features",
+                "residual-features",
+                "ridge-features",
+                "kernel-features",
+                "index-features",
+                "store-features"
+            } {
                 let family = reloaded.Family(name)!!
                 Assert.True(tag.Equals(family.Tag))
                 Assert.Equal(service.Family(name)!!.Identity, family.Identity)
@@ -2313,14 +2487,26 @@ public class FamilyServiceTests {
             let mixedAnswer = reloaded.Decide(request)["answers"]!!["q"]!!
             let scaled = [8]float32
             let mixed = Js.Vector(rows[1])!!
-            for i in 0 ... scaled.Length { scaled[i] = mixed[i] * 2.0f }
+            for i in 0 ... scaled.Length {
+                scaled[i] = mixed[i] * 2.0f
+            }
             single["vector"] = Js.FromVector(scaled)
             AssertSameChoice(mixedAnswer, reloaded.Decide(request)["answers"]!!["q"]!!)
             AssertSameChoice(inline[1]!!, mixedAnswer)
             single["vector"] = Js.Clone(rows[0])
-            for name in []string{"residual-features", "ridge-features", "kernel-features", "index-features", "store-features"} {
+            for name in[]string{
+                "residual-features",
+                "ridge-features",
+                "kernel-features",
+                "index-features",
+                "store-features"
+            } {
                 question["family"] = name
-                question["type"] = if name == "residual-features" { "Choice" } else { "Score" }
+                question["type"] = if name == "residual-features" {
+                    "Choice"
+                } else {
+                    "Score"
+                }
                 questions["q"] = Js.Clone(question)
                 let before = service.Decide(request)["answers"]!!["q"]!!
                 let after = reloaded.Decide(request)["answers"]!!["q"]!!
@@ -2344,9 +2530,15 @@ public class FamilyServiceTests {
             let b = VectorMath.Normalize(a.Rows[0])
             Assert.InRange(float64(b[0]), 0.0009, 0.0011)
             Assert.InRange(float64(b[1]), 0.999, 1.001)
-            Assert.Equal("invalid_vector", Assert.Throws[ContractError](() -> service.Vector(
-                Js.Parse("{\"vector\":[1e-14,0,0,0,0,0,0,0],\"tag\":" + Js.Write(tag.ToJson()) + "}")
-            )).Code)
+            Assert.Equal(
+                "invalid_vector",
+                Assert.Throws[ContractError](
+                    () -> service.Vector(
+                        Js.Parse("{\"vector\":[1e-14,0,0,0,0,0,0,0],\"tag\":" + Js.Write(tag.ToJson()) + "}")
+                    )
+                )
+                    .Code
+            )
             let geom = JsonObject()
             geom["type"] = "SetMembership"
             geom["members"] = Js.Clone(wrapped)

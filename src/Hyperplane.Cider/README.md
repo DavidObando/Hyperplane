@@ -65,10 +65,18 @@ as case-sensitive strings after trimming. Supplied native provenance is checked 
 actual provenance is retained. Generic backends with supplied provenance remain unprobed until embedding.
 
 The profile is not the actual reader. `ReaderIdentity` separately records the full model digest, resolved
-pooling, dimensions, actual native backend and device(s), GPU layer count, context, batch size, truncation,
-literal prompt prefix and special-token setting. For non-SHA-256 opaque backend digests the field is the
-SHA-256 of that opaque value. It never uses the model path. `assertVenn1` changes the asserted profile, not
-the identity, and does not establish parity with the PyTorch reader.
+pooling, dimensions, native backend identity when available, device(s), GPU layer count, context, batch size,
+truncation, literal prompt prefix and special-token setting. For non-SHA-256 opaque backend digests the field
+is the SHA-256 of that opaque value. It never uses the model path. `assertVenn1` changes the asserted profile,
+not the identity, and does not establish parity with the PyTorch reader.
+
+With Cider 0.1.34, the adapter cannot read a version or build commit from the loaded `libllama`: Cider exposes
+its expected llama.cpp revision as a managed compile-time constant, not the identity of the native library
+that was actually loaded. The adapter therefore leaves `ReaderIdentity.backend` unset for native readers rather
+than treating the managed Cider or runtime-package version as native provenance. Such identities are
+incomplete; `CachedEmbedder` keeps them in memory only and never reuses a persistent disk cache, and verified
+persistent family storage rejects fitted families carrying one. A future Cider API exposing
+loaded-library build identity can safely populate this field.
 
 `FromGguf` knows its batch size. With an explicitly constructed `LlamaEmbedder`, the nine-argument
 `CiderEmbedder` constructor accepts `nativeBatchSize` as a caller assertion matching the native `nBatch`.
