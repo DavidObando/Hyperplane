@@ -42,10 +42,11 @@ For an explicitly constructed native backend, the nine-argument constructor's la
 asserted native `nBatch`; it must match the value passed to `LlamaEmbedder`:
 
 ```gsharp
+import Cider
 import Cider.Native
 import Hyperplane.Cider
 
-using let backend = LlamaEmbedder("/models/embeddinggemma-2-BF16.gguf", nCtx: 2048U, nBatch: 512U)
+let backend = LlamaEmbedder("/models/embeddinggemma-2-BF16.gguf", nCtx: 2048U, nBatch: 512U)
 let options = EmbeddingOptions()
 using let reader = CiderEmbedder(backend, nil, false, nil, nil, nil, options, true, 512)
 ```
