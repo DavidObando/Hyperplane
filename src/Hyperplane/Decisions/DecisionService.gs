@@ -142,6 +142,7 @@ public class DecisionService {
 
     private let gate Object = Object()
     private let inferenceHead CosineAbstentionHead
+    private let incompleteReaderNamespace string = Guid.NewGuid().ToString("N")
     private let genericConfiguration string
     private let genericBinding string
     private let readerGate Object = Object()
@@ -1130,6 +1131,9 @@ public class DecisionService {
         content["embedding_profile"] = FamilyIdentity.EmbeddingProfile(Profile)
         if let identity = ActualReaderIdentity() {
             content["reader_identity"] = identity.ToJson()
+            if !identity.Complete {
+                content["incomplete_reader_namespace"] = incompleteReaderNamespace
+            }
         }
         return Hashing.Sha256Hex(CanonicalJson.Serialize(content))
     }
