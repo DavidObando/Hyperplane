@@ -21,7 +21,6 @@ For an explicitly configured device, for example with a compatible EmbeddingGemm
 
 ```gsharp
 import Cider.Native
-import Hyperplane
 import Hyperplane.Cider
 
 let device = LlamaDeviceOptions.ExplicitGpu("Vulkan1")
