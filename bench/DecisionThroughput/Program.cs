@@ -1,17 +1,26 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json.Nodes;
 using Cider.Native;
 using Hyperplane;
 using Hyperplane.Cider;
 
-if (args.Length != 2)
-    throw new ArgumentException("Usage: DecisionThroughput <gguf> <device-name>");
+if (args.Length is < 2 or > 7)
+    throw new ArgumentException("Usage: DecisionThroughput <gguf> <device-name> [pairs=4] [decisions-per-worker=20] [words] [workers] [batch:delay-ms]");
+int pairs = args.Length > 2 ? int.Parse(args[2], CultureInfo.InvariantCulture) : 4;
+int perWorker = args.Length > 3 ? int.Parse(args[3], CultureInfo.InvariantCulture) : 20;
+int[] wordSizes = args.Length > 4 ? [int.Parse(args[4], CultureInfo.InvariantCulture)] : [8, 32, 96];
+int[] workerCounts = args.Length > 5 ? [int.Parse(args[5], CultureInfo.InvariantCulture)] : [4, 8];
+var settings = args.Length > 6 ? [args[6].Split(':').Select(s => int.Parse(s, CultureInfo.InvariantCulture)).ToArray()] :
+    new[] { new[] { 4, 1 }, new[] { 8, 5 } };
+if (pairs < 1 || perWorker < 1 || wordSizes.Any(n => n < 1) || workerCounts.Any(n => n < 1) ||
+    settings.Any(s => s.Length != 2 || s[0] is < 1 or > 8 || s[1] is < 0 or > 1000))
+    throw new ArgumentOutOfRangeException(nameof(args));
 
 using var inner = CiderEmbedder.FromGguf(args[0], LlamaDeviceOptions.ExplicitGpu(args[1]), nCtx: 2048);
-using var batch = new CoalescingEmbedder(inner, 4, 32, 5);
-var serialized = new DecisionService(HeadBundle.Heuristic(inner.Profile.Dimensions), inner);
-var coalesced = new DecisionService(HeadBundle.Heuristic(inner.Profile.Dimensions), batch);
-var d = inner.Profile.Dimensions;
+var measured = new CountingReader(inner);
+var serialized = new DecisionService(HeadBundle.Heuristic(inner.Profile.Dimensions), measured);
+int d = inner.Profile.Dimensions;
 float[] vector(int index) { var v = new float[d]; v[index] = 1; return v; }
 var q = new JsonObject
 {
@@ -21,24 +30,46 @@ var q = new JsonObject
         new JsonObject { ["label"] = "b", ["vector"] = Js.FromVector(vector(1)) })
 };
 var reference = serialized.RegisterQuestion(q);
-if (reference != coalesced.RegisterQuestion(q)) throw new Exception("Question identities differ");
-var texts = new[] { "A quiet walk near the river.", "A small bird flew across the park.",
-    "The team finished its work today.", "The weather is cold and rainy." }
-    .Select(text => string.Concat(Enumerable.Repeat(text + " ", 8))).ToArray();
-JsonObject request(int i) => new()
+
+// Four overlapping excerpts from a fixed, ordinary prose corpus. There is no embedding cache.
+var corpus = """
+The project team met on Monday to review the next release and agree on the remaining work. Several tasks
+were completed ahead of schedule, while the documentation still needs a careful review before it is shared.
+The manager asked everyone to note any risks and to give clear estimates for the final round of testing.
+A customer wrote to explain that a recent delivery arrived later than expected, although the package was
+undamaged and all of the items were present. The support team offered an apology and checked the tracking
+history before suggesting a practical way to prevent the same problem on future orders.
+The community garden is preparing for the spring planting season. Volunteers have cleared the paths,
+repaired several raised beds, and collected seeds for vegetables and herbs. Anyone who wants to help can
+join the group on Saturday morning, when tools and instructions will be available at the entrance.
+Researchers compared several ways to measure air quality around busy streets and residential neighborhoods.
+Their report describes the equipment, the time of each observation, and the limitations of a small sample.
+They recommend collecting more measurements across different seasons before drawing wider conclusions.
+The library has announced a series of evening workshops for people who want to learn basic digital skills.
+Sessions will cover finding reliable information, protecting online accounts, and using common office tools.
+Registration is free, and participants can borrow a computer for the duration of each workshop.
+The maintenance crew inspected the bridge after a week of heavy rain. They found no immediate safety issue
+but recommended replacing several worn components and checking the drainage channels again next month.
+Local officials plan to publish a detailed schedule before any lanes are closed for the repair work.
+""".Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+
+string[] textsFor(int words) => Enumerable.Range(0, 4)
+    .Select(i => string.Join(" ", Enumerable.Range(0, words).Select(j => corpus[(i * 43 + j) % corpus.Length])))
+    .ToArray();
+JsonObject request(string text) => new()
 {
-    ["state"] = texts[i],
+    ["state"] = text,
     ["questions"] = new JsonObject { ["q"] = new JsonObject { ["question_ref"] = reference } }
 };
 
-void run(string label, DecisionService service)
+Measurement run(DecisionService service, string[] texts, int workers)
 {
-    const int workers = 4, perWorker = 50;
+    measured.Reset();
     using var ready = new CountdownEvent(workers);
     using var go = new ManualResetEventSlim();
     var jobs = Enumerable.Range(0, workers).Select(i => Task.Factory.StartNew(() =>
     {
-        var input = request(i);
+        var input = request(texts[i % texts.Length]);
         ready.Signal();
         go.Wait();
         for (int j = 0; j < perWorker; j++)
@@ -52,16 +83,70 @@ void run(string label, DecisionService service)
     go.Set();
     Task.WaitAll(jobs);
     clock.Stop();
-    Console.WriteLine($"{label}: {workers * perWorker} decisions, {clock.Elapsed.TotalSeconds:F3} s, " +
-                      $"{workers * perWorker / clock.Elapsed.TotalSeconds:F2} decisions/s");
+    return measured.Snapshot(workers * perWorker, clock.Elapsed.TotalSeconds);
 }
 
-Console.WriteLine($"profile={inner.Profile.Id}, reader={inner.ReaderIdentity?.Backend}, device={inner.ReaderIdentity?.Device}, dimensions={d}");
-serialized.Decide(request(0));
-coalesced.Decide(request(0));
-run("warmup-serialized", serialized);
-run("warmup-coalesced", coalesced);
-run("serialized-1", serialized);
-run("coalesced-1", coalesced);
-run("coalesced-2", coalesced);
-run("serialized-2", serialized);
+Console.WriteLine($"profile={inner.Profile.Id}; prompt={inner.Profile.Prompt}; reader={inner.ReaderIdentity?.Backend}; device={inner.ReaderIdentity?.Device}; dimensions={d}");
+Console.WriteLine($"pairs={pairs}; decisions/worker={perWorker}; four fixed synthetic prose excerpts; each run uses fresh dedicated workers; order alternates AB/BA");
+foreach (int words in wordSizes)
+{
+    string[] texts = textsFor(words);
+    int[] tokenCounts = texts.Select(t =>
+        Js.Int(serialized.Decide(request(t))["answers"]!["q"]!["token_count"])!.Value).ToArray();
+    foreach (int workers in workerCounts)
+    foreach (var setting in settings)
+    {
+        int batchSize = setting[0], delay = setting[1];
+        using var batch = new CoalescingEmbedder(measured, batchSize, 64, delay);
+        var coalesced = new DecisionService(HeadBundle.Heuristic(d), batch);
+        if (reference != coalesced.RegisterQuestion(q)) throw new Exception("Question identities differ");
+        run(serialized, texts, workers);
+        run(coalesced, texts, workers);
+        var a = new List<Measurement>();
+        var b = new List<Measurement>();
+        for (int i = 0; i < pairs; i++)
+        {
+            if (i % 2 == 0) { a.Add(run(serialized, texts, workers)); b.Add(run(coalesced, texts, workers)); }
+            else { b.Add(run(coalesced, texts, workers)); a.Add(run(serialized, texts, workers)); }
+        }
+        string rates(List<Measurement> xs) => string.Join(",", xs.Select(x => x.Rate.ToString("F1", CultureInfo.InvariantCulture)));
+        double averageRows(List<Measurement> xs) => (double)xs.Sum(x => x.Rows) / xs.Sum(x => x.Calls);
+        double readerMs(List<Measurement> xs) => xs.Sum(x => x.ReaderSeconds) * 1000 / xs.Sum(x => x.Rows);
+        Console.WriteLine($"words={words}; tokens={string.Join(",", tokenCounts)}; workers={workers}; batch={batchSize}; delay_ms={delay}; " +
+            $"serialized=[{rates(a)}]; coalesced=[{rates(b)}]; rows/call={averageRows(a):F2}/{averageRows(b):F2}; " +
+            $"reader_ms/row={readerMs(a):F2}/{readerMs(b):F2}; coalesced_batch_hist={string.Join(",", Enumerable.Range(1, batchSize).Select(n => $"{n}:{b.Sum(x => x.Histogram[n])}"))}");
+    }
+}
+
+record Measurement(double Rate, long Rows, long Calls, double ReaderSeconds, long[] Histogram);
+
+// Instrument the exact reader used by both modes; counters cover all inner calls, not native evaluations.
+sealed class CountingReader(CiderEmbedder inner) : IEmbedderWithInfo, IEmbeddingInfoAvailability, IReaderIdentity
+{
+    long rows, calls, ticks;
+    readonly long[] histogram = new long[9];
+    public EmbedderProfile Profile => inner.Profile;
+    public ReaderIdentity? ReaderIdentity => inner.ReaderIdentity;
+    public bool MayProvideEmbeddingInfo => inner.MayProvideEmbeddingInfo;
+
+    T Measure<T>(string[] texts, Func<T> read)
+    {
+        Interlocked.Increment(ref calls);
+        Interlocked.Add(ref rows, texts.Length);
+        Interlocked.Increment(ref histogram[Math.Min(texts.Length, histogram.Length - 1)]);
+        long start = Stopwatch.GetTimestamp();
+        try { return read(); }
+        finally { Interlocked.Add(ref ticks, Stopwatch.GetTimestamp() - start); }
+    }
+    public float[][] Embed(string[] texts, CancellationToken token = default) =>
+        Measure(texts, () => inner.Embed(texts, token));
+    public Task<float[][]> EmbedAsync(string[] texts, CancellationToken token = default) =>
+        Task.Run(() => Embed(texts, token), token);
+    public EmbeddingRow[] EmbedWithInfo(string[] texts, CancellationToken token = default) =>
+        Measure(texts, () => inner.EmbedWithInfo(texts, token));
+    public Task<EmbeddingRow[]> EmbedWithInfoAsync(string[] texts, CancellationToken token = default) =>
+        Task.Run(() => EmbedWithInfo(texts, token), token);
+    public void Reset() { rows = calls = ticks = 0; Array.Clear(histogram); }
+    public Measurement Snapshot(int decisions, double seconds) =>
+        new(decisions / seconds, rows, calls, (double)ticks / Stopwatch.Frequency, (long[])histogram.Clone());
+}
