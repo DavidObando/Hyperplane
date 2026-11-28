@@ -321,13 +321,17 @@ public class CiderEmbedderTests {
         let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
         try {
             let cache = CachedEmbedder(reader, directory: directory)
+            Assert.False(cache.PersistsToDisk)
+            Assert.False(Directory.Exists(directory))
             cache.Embed([]string{"a", "b", "a"})
+            Assert.False(Directory.Exists(directory))
             Assert.Equal(1, backend.Calls)
             Assert.Equal([]string{"a", "b"}, backend.LastTexts)
             Assert.Null(cache.EmbedWithInfo([]string{"b"})[0].Info)
             Assert.Null(cache.EmbedWithInfo([]string{"b"})[0].Info)
             Assert.Equal(2, backend.Calls)
             let second = CachedEmbedder(reader, directory: directory)
+            Assert.False(second.PersistsToDisk)
             Assert.Null(second.EmbedWithInfoAsync([]string{"a"}).GetAwaiter().GetResult()[0].Info)
             Directory.CreateDirectory(directory)
             let legacyText = "legacy"

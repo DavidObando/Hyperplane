@@ -171,6 +171,9 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IRe
 
     public prop Profile EmbedderProfile -> inner.Profile
 
+    // True only when this instance is configured to read and write persistent cache files.
+    public prop PersistsToDisk bool -> directory != nil
+
     public prop ReaderIdentity ReaderIdentity? -> readerIdentity
 
     public func ValidateReader() {
