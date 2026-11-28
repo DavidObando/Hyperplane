@@ -158,13 +158,14 @@ HYPERPLANE_BENCH_BULK_INFO=1 HYPERPLANE_BENCH_BULK_TRUNCATION_CHECK=1 dotnet run
 No genuinely multi-sequence embedding reader with suitable model weights was configured locally: the
 available real embedding model is GGUF, the checked Python Torch installation is CPU-only without
 Transformers/embedding weights, and the local Ollama model is a chat model rather than a validated
-embedding reader. No external model or service was introduced. A targeted upstream Cider issue is warranted
-but has not been filed: propose an additive capability returning **per-row effective token counts** and,
-where supported, isolated multi-sequence native embedding evaluation. It should specify context/microbatch
-limits, per-row mixed-truncation and strict errors, cancellation/disposal and provenance, and test batched
-versus single-row vectors and metadata on real models and devices. Performance must be measured, not
-asserted in timing-sensitive unit tests. That upstream work, or an independently validated genuinely
-batch-efficient reader, remains necessary to establish the text-throughput acceptance criterion.
+embedding reader. No external model or service was introduced.
+[DavidObando/Cider#50](https://github.com/DavidObando/Cider/issues/50) tracks an additive capability
+returning **per-row effective token counts** and, where supported, isolated multi-sequence native embedding
+evaluation. It should specify context/microbatch limits, per-row mixed-truncation and strict errors,
+cancellation/disposal and provenance, and test batched versus single-row vectors and metadata on real models
+and devices. Performance must be measured, not asserted in timing-sensitive unit tests. That upstream work,
+or an independently validated genuinely batch-efficient reader, remains necessary to establish the
+text-throughput acceptance criterion.
 
 ### Decision path, d=768
 
