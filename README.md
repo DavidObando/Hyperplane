@@ -117,8 +117,10 @@ Read [`docs/DESIGN.md`](docs/DESIGN.md) for the math and [`docs/adr`](docs/adr) 
   the shorter consistent prefix after a torn write.
 - Text inputs contain 1..32768 UTF-16 code units; reader outputs must be finite, nonzero and dimensionally valid.
 - Reader identity is separate from the asserted embedding profile. Complete identities bind embedding cache keys;
-  unknown custom readers use memory-only caching unless legacy profile-only keys are explicitly enabled. See the
-  [Cider reader documentation](src/Hyperplane.Cider/README.md) for family provenance and compatibility details.
+  unknown custom readers use memory-only caching unless legacy profile-only keys are explicitly enabled.
+  `CachedEmbedder.PersistsToDisk` reports whether its optional directory is active; a supplied directory is
+  ignored when the identity is incomplete. See the [Cider reader documentation](src/Hyperplane.Cider/README.md)
+  for family provenance and compatibility details.
 - Shared text readers can opt into bounded concurrent batching with
   [`CoalescingEmbedder`](src/Hyperplane/README.md#coalescing-concurrent-text-reads); the default remains serialized.
   Cider 0.1.34 adds exact batch metadata and separately opt-in

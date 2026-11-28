@@ -37,6 +37,24 @@ the existing `nGpuLayers` and environment-driven selection remain unchanged. The
 The [runnable example](https://github.com/DavidObando/Hyperplane/tree/main/bench/ReaderParity/DeviceExample)
 accepts the GGUF path as its argument.
 
+For an explicitly constructed native backend, the nine-argument constructor's last parameter is the caller-
+asserted native `nBatch`; it must match the value passed to `LlamaEmbedder`:
+
+```gsharp
+import Cider
+import Cider.Native
+import Hyperplane.Cider
+
+let backend = LlamaEmbedder("/models/embeddinggemma-2-BF16.gguf", nCtx: 2048U, nBatch: 512U)
+let options = EmbeddingOptions()
+using let reader = CiderEmbedder(backend, nil, false, nil, nil, nil, options, true, 512)
+```
+
+`nativeBatchSize` is an assertion, not a value discovered from the backend. In Cider 0.1.34 the native
+library's build identity is unavailable, so supplying it does not make `ReaderIdentity` complete or enable
+persistent caching; `CachedEmbedder(..., directory: path).PersistsToDisk` reports `false` and the cache stays
+in memory. A complete identity is required before the cache uses the supplied directory.
+
 Any other backend works too: `CiderEmbedder(backend)` wraps an existing `IEmbeddingBackend` (for example a shared
 `LlamaCppBackend`) without taking ownership unless `ownsBackend: true`. Ownership transfers on constructor
 entry: validation/probe failures dispose an owned backend exactly once, but never dispose a borrowed backend.
@@ -151,6 +169,9 @@ and coherent file visibility; network filesystems and concurrent writers from ol
 covered. Generic Cider backends can now supply row metadata, so information requests check vector-only
 entries once. Unknown results are remembered in memory, but a new cache
 instance may retry it because the on-disk entry cannot establish another reader's capabilities.
+`CachedEmbedder.PersistsToDisk` reports whether that cache instance actually reads and writes disk entries.
+It is `false` when a directory is supplied but the reader identity is incomplete; in that case the directory
+is not created and entries are available only in that cache instance's memory.
 Complete reader identities use a separate, configuration-bound cache key; old profile-only entries are
 not reused. An incomplete or unavailable identity uses memory only by default. For legacy custom
 readers without an identity, the four-argument `CachedEmbedder` constructor can opt into old profile-only

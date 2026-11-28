@@ -190,6 +190,55 @@ public class ValidityReader : IEmbedderWithInfo, IReaderValidation {
 
 public class CachedEmbedderTests {
     @Fact
+    public func DiskPersistenceIsInspectableAndRequiresCompleteIdentity() {
+        let completeDirectory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
+        let completeReader = IdentifiedReader(
+            ReaderIdentity("digest", "last", 8, "cpu", "cpu", 2048, 2048, "truncate", "", true)
+        )
+        try {
+            let cache = CachedEmbedder(completeReader, directory: completeDirectory)
+            Assert.True(cache.PersistsToDisk)
+            cache.Embed([]string{"persisted"})
+            Assert.Single(Directory.GetFiles(completeDirectory, "*.vector"))
+
+            let reopened = CachedEmbedder(completeReader, directory: completeDirectory)
+            Assert.True(reopened.PersistsToDisk)
+            reopened.Embed([]string{"persisted"})
+            Assert.Equal(1, completeReader.Calls)
+        } finally {
+            if Directory.Exists(completeDirectory) {
+                Directory.Delete(completeDirectory, true)
+            }
+        }
+
+        let incompleteDirectory = Path.Combine(
+            Environment.CurrentDirectory,
+            "cache-test-" + Guid.NewGuid().ToString("N")
+        )
+        let incompleteReader = IdentifiedReader(
+            ReaderIdentity("digest", "last", 8, nil, "cpu", 2048, 2048, "truncate", "", true)
+        )
+        try {
+            let cache = CachedEmbedder(incompleteReader, directory: incompleteDirectory)
+            Assert.False(cache.PersistsToDisk)
+            cache.Embed([]string{"memory-only"})
+            cache.Embed([]string{"memory-only"})
+            Assert.Equal(1, incompleteReader.Calls)
+            Assert.False(Directory.Exists(incompleteDirectory))
+
+            let reopened = CachedEmbedder(incompleteReader, directory: incompleteDirectory)
+            Assert.False(reopened.PersistsToDisk)
+            reopened.Embed([]string{"memory-only"})
+            Assert.Equal(2, incompleteReader.Calls)
+            Assert.False(Directory.Exists(incompleteDirectory))
+        } finally {
+            if Directory.Exists(incompleteDirectory) {
+                Directory.Delete(incompleteDirectory, true)
+            }
+        }
+    }
+
+    @Fact
     public func InvalidReaderRejectsCachedAndFreshRowsThroughNestedWrappers() {
         for mode in 0 ... 3 {
             let reader = ValidityReader()
