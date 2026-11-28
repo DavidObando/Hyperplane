@@ -111,15 +111,16 @@ Median rate ratios were 3.28x and 1.63x; the smallest paired ratios were 2.76x a
 All native groups were 8 rows (240 evaluations across eight candidate runs). Cosines remained
 0.99999458 and 0.99999651.
 
-After adding live reader-validity forwarding through caches/coalescers, four further alternating pairs
+After adding live reader-validity forwarding through caches/coalescers **and the counting wrapper**,
+four further alternating pairs
 (30 decisions/worker) confirmed the actual production path remains faster:
 
 | Words / workers / batch / delay ms | Serialized (4 runs) | Packed coalesced (4 runs) | Rows/native |
 |---|---|---|---:|
-| 32 / 4 / 4 / 1 | 145.8, 146.5, 148.1, 145.3 | 317.1, 317.9, 325.3, 329.1 | 4.00 |
-| 96 / 8 / 8 / 5 | 81.3, 59.3, 68.6, 70.5 | 160.2, 111.8, 120.9, 120.5 | 8.00 |
+| 32 / 4 / 4 / 1 | 143.6, 144.3, 149.8, 143.2 | 329.7, 333.4, 329.3, 323.3 | 4.00 |
+| 96 / 8 / 8 / 5 | 87.3, 87.7, 92.1, 73.4 | 202.7, 199.5, 139.5, 122.1 | 8.00 |
 
-Every paired run won (minimum 2.17x / 1.71x). All groups were full (120 evaluations per setting);
+Every paired run won (minimum 2.20x / 1.51x). All groups were full (120 evaluations per setting);
 metadata checks and minimum cosines stayed exact / 0.99999458 and 0.99999651 respectively.
 
 CPU is not GPU parity. Four alternating pairs, 20 decisions/worker, 4 workers, batch 4 / 1 ms
@@ -145,6 +146,8 @@ dotnet run --project bench/DecisionThroughput -c Release -- "$HYPERPLANE_TEST_GG
 dotnet run --project bench/DecisionThroughput -c Release -- "$HYPERPLANE_TEST_GGUF" cpu 4 20 32 4 4:1
 dotnet run --project bench/DecisionThroughput -c Release -- "$HYPERPLANE_TEST_GGUF" "$HYPERPLANE_TEST_VULKAN_DEVICE" 8 30 32 8 8:5
 dotnet run --project bench/DecisionThroughput -c Release -- "$HYPERPLANE_TEST_GGUF" "$HYPERPLANE_TEST_VULKAN_DEVICE" 8 30 96 8 8:5
+dotnet run --project bench/DecisionThroughput -c Release -- "$HYPERPLANE_TEST_GGUF" "$HYPERPLANE_TEST_VULKAN_DEVICE" 4 30 32 4 4:1
+dotnet run --project bench/DecisionThroughput -c Release -- "$HYPERPLANE_TEST_GGUF" "$HYPERPLANE_TEST_VULKAN_DEVICE" 4 30 96 8 8:5
 ```
 
 No throughput assertions are placed in unit tests. Native correctness tests cover CPU and Vulkan

@@ -138,13 +138,15 @@ foreach (int words in wordSizes)
 
 record Measurement(double Rate, long Rows, long Calls, double ReaderSeconds, long[] Histogram, long NativeEvaluations);
 
-sealed class CountingReader(CiderEmbedder inner) : IEmbedderWithInfo, IEmbeddingInfoAvailability, IReaderIdentity
+sealed class CountingReader(CiderEmbedder inner) : IEmbedderWithInfo, IEmbeddingInfoAvailability,
+    IReaderIdentity, IReaderValidation
 {
     long rows, calls, ticks, initialNativeEvaluations;
     readonly long[] histogram = new long[65];
     public EmbedderProfile Profile => inner.Profile;
     public ReaderIdentity? ReaderIdentity => (inner as IReaderIdentity)?.ReaderIdentity;
     public bool MayProvideEmbeddingInfo => (inner as IEmbeddingInfoAvailability)?.MayProvideEmbeddingInfo ?? true;
+    public void ValidateReader() => inner.ValidateReader();
 
     T Measure<T>(string[] texts, Func<T> read)
     {
