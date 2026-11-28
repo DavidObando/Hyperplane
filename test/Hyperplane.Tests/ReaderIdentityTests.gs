@@ -110,6 +110,35 @@ public class ReaderIdentityTests {
         let runtimeV2 = Identity("cider-native-runtime/0.1.35/llama.cpp/cpu")
         Assert.NotEqual(runtimeV1, runtimeV2)
         Assert.NotEqual(EmbeddingKeys.ReaderKey(runtimeV1, "hello"), EmbeddingKeys.ReaderKey(runtimeV2, "hello"))
+        let packed8 = ReaderIdentity(
+            "0123456789abcdef",
+            "last",
+            8,
+            nil,
+            "cpu",
+            2048,
+            2048,
+            "truncate",
+            "",
+            true,
+            "packing=8/capability=True"
+        )
+        let packed16 = ReaderIdentity(
+            "0123456789abcdef",
+            "last",
+            8,
+            nil,
+            "cpu",
+            2048,
+            2048,
+            "truncate",
+            "",
+            true,
+            "packing=16/capability=True"
+        )
+        Assert.False(packed8.Complete)
+        Assert.NotEqual(EmbeddingKeys.ReaderKey(packed8, "hello"), EmbeddingKeys.ReaderKey(packed16, "hello"))
+        Assert.Equal("packing=8/capability=True", Js.Str(packed8.ToJson()["backend_configuration"]))
         let a = CiderEmbedder(
             FakeCiderBackend(Cider.EmbeddingProvenance("/a/model.gguf", "digest", Cider.EmbeddingPooling.Last, true, 8))
         )

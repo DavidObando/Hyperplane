@@ -333,10 +333,23 @@ internal shared class FamilyIdentity {
         if Js.IsNull(report["reader_identity"]) {
             return true
         }
-        guard let identity = Js.Obj(report["reader_identity"]) else {
+        guard let value = Js.Obj(report["reader_identity"]) else {
             return false
         }
-        return Js.Bool(identity["complete"]) == true
+        let identity = ReaderIdentity(
+            Js.Str(value["model_digest"]) ?? "",
+            Js.Str(value["pooling"]) ?? "",
+            Js.Int(value["dimensions"]) ?? 0,
+            Js.Str(value["backend"]),
+            Js.Str(value["device"]),
+            Js.Int(value["context"]),
+            Js.Int(value["batch_size"]),
+            Js.Str(value["truncation"]) ?? "",
+            Js.Str(value["prompt_prefix"]) ?? "",
+            Js.Bool(value["add_special_tokens"]) == true,
+            Js.Str(value["backend_configuration"])
+        )
+        return Js.Bool(value["complete"]) == true && identity.Complete
     }
 
     public func FromManifest(manifest JsonObject, report JsonObject) string {

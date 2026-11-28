@@ -34,14 +34,14 @@ public class IncompleteFamilyIdentityTests {
                 Js.FromVector(Noisy(n % 3, random))
             }
             example["label"] = names[n % 3]
-            examples.Add(example)
+            Js.Add(examples, example)
         }
         let options = JsonArray()
         for i in 0 ... names.Length {
             let option = JsonObject()
             option["label"] = names[i]
             option["vector"] = Js.FromVector(Option(i))
-            options.Add(option)
+            Js.Add(options, option)
         }
         let body = JsonObject()
         body["form"] = "linear"
@@ -65,6 +65,26 @@ public class IncompleteFamilyIdentityTests {
             if Directory.Exists(home) {
                 Directory.Delete(home, true)
             }
+        }
+    }
+
+    @Fact
+    public func SerializedCompleteFlagCannotOverrideMissingBackend() {
+        let home = Path.Combine(Directory.GetCurrentDirectory(), "forged-family-" + Guid.NewGuid().ToString("N"))
+        Directory.CreateDirectory(home)
+        try {
+            let identity = ReaderIdentity("digest", "last", 8, "cpu", "cpu", 2048, 2048, "truncate", "", true)
+            let reader = IdentifiedReader(identity)
+            let service = DecisionService(HeadBundle.Heuristic(8), reader)
+            let _ = service.RegisterFamily("text", FamilyBody())
+            let family = service.Family("text")!!
+            let serializedIdentity = family.Report["reader_identity"]!!.AsObject()
+            serializedIdentity["backend"] = nil
+            serializedIdentity["complete"] = true
+            let error = Assert.Throws[InvalidOperationException](() -> family.Save(Path.Combine(home, "family")))
+            Assert.Contains("incomplete reader identity", error.Message)
+        } finally {
+            Directory.Delete(home, true)
         }
     }
 }

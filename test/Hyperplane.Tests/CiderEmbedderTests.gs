@@ -803,6 +803,7 @@ public class CiderEmbedderTests {
         using let large = CiderEmbedder.FromGguf(path, device, nCtx: 128U, maxSequencesPerBatch: 8)
         Assert.False(large.ReaderIdentity!!.Complete)
         Assert.True(Js.IsNull(large.ReaderIdentity!!.ToJson()["backend"]))
+        Assert.StartsWith("packing=8/capability=", Js.Str(large.ReaderIdentity!!.ToJson()["backend_configuration"])!!)
         using let smallBackend = LlamaEmbedder(path, nCtx: 128U, nBatch: 32U, device: device)
         let options = EmbeddingOptions()
         options.TruncateToContext = true
@@ -812,6 +813,7 @@ public class CiderEmbedderTests {
         using let small = CiderEmbedder(smallBackend, nil, false, nil, nil, nil, options, false, 32)
         Assert.False(small.ReaderIdentity!!.Complete)
         Assert.True(Js.IsNull(small.ReaderIdentity!!.ToJson()["backend"]))
+        Assert.StartsWith("packing=8/capability=", Js.Str(small.ReaderIdentity!!.ToJson()["backend_configuration"])!!)
         var text = ""
         let native = (large.Backend as LlamaEmbedder)!!
         while native.CountTokens(text, true, false) < 128 {

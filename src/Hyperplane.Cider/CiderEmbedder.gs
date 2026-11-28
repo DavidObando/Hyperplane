@@ -428,6 +428,11 @@ IDisposable {
             } else {
                 ""
             }
+            let backendConfiguration = if backend is LlamaEmbedder && packing.Length > 0 {
+                packing.Substring(1)
+            } else {
+                nil
+            }
             if packing.Length > 0 {
                 if backendName != nil {
                     backendName += packing
@@ -449,7 +454,8 @@ IDisposable {
                     "reject"
                 },
                 p,
-                opts.AddSpecialTokens
+                opts.AddSpecialTokens,
+                backendConfiguration
             )
             if assertVenn1 {
                 if p != Venn1PromptPrefix || (promptName != nil && promptName != "Classification") {

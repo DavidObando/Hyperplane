@@ -75,7 +75,9 @@ its expected llama.cpp revision as a managed compile-time constant, not the iden
 that was actually loaded. The adapter therefore leaves `ReaderIdentity.backend` unset for native readers rather
 than treating the managed Cider or runtime-package version as native provenance. Such identities are
 incomplete; `CachedEmbedder` keeps them in memory only and never reuses a persistent disk cache, and verified
-persistent family storage rejects fitted families carrying one. A future Cider API exposing
+persistent family storage rejects fitted families carrying one. Packed native readers still include their
+sequence cap and capability in `backend_configuration`, so those settings remain separated without asserting
+a native build identity. A future Cider API exposing
 loaded-library build identity can safely populate this field.
 
 `FromGguf` knows its batch size. With an explicitly constructed `LlamaEmbedder`, the nine-argument

@@ -14,8 +14,36 @@ public data class ReaderIdentity(
     BatchSize int32?,
     Truncation string,
     PromptPrefix string,
-    AddSpecialTokens bool
+    AddSpecialTokens bool,
+    BackendConfiguration string?
 ) {
+    public convenience init(
+        ModelDigest string,
+        Pooling string,
+        Dimensions int32,
+        Backend string?,
+        Device string?,
+        Context int32?,
+        BatchSize int32?,
+        Truncation string,
+        PromptPrefix string,
+        AddSpecialTokens bool
+    ) {
+        init(
+            ModelDigest,
+            Pooling,
+            Dimensions,
+            Backend,
+            Device,
+            Context,
+            BatchSize,
+            Truncation,
+            PromptPrefix,
+            AddSpecialTokens,
+            nil
+        )
+    }
+
     public prop Complete bool -> !String.IsNullOrWhiteSpace(ModelDigest) && !String.IsNullOrWhiteSpace(Pooling) &&
         Dimensions > 0 &&
         !String.IsNullOrWhiteSpace(Backend) && !String.IsNullOrWhiteSpace(Device) &&
@@ -41,6 +69,9 @@ public data class ReaderIdentity(
         value["truncation"] = Truncation
         value["prompt_prefix"] = PromptPrefix
         value["add_special_tokens"] = AddSpecialTokens
+        if let backendConfiguration = BackendConfiguration {
+            value["backend_configuration"] = backendConfiguration
+        }
         value["complete"] = Complete
         return value
     }
