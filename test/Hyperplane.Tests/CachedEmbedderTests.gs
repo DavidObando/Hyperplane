@@ -158,7 +158,79 @@ public class PartialRaceReader : IEmbedderWithInfo {
     Task.FromResult(EmbedWithInfo(texts, cancellationToken))
 }
 
+public class ValidityReader : IEmbedderWithInfo, IReaderValidation {
+    private let inner InformedReader = InformedReader()
+    public var Valid bool = true
+    public prop Calls int32 -> inner.Calls
+    public prop Profile EmbedderProfile -> inner.Profile
+    public func ValidateReader() {
+        if !Valid {
+            throw ContractError("reader_provenance", "Reader capability changed", 500)
+        }
+    }
+
+    public func Embed(texts[]string, cancellationToken CancellationToken = default(CancellationToken))[][]float32 {
+        ValidateReader()
+        return inner.Embed(texts, cancellationToken)
+    }
+
+    public func EmbedWithInfo(
+        texts[]string,
+        cancellationToken CancellationToken = default(CancellationToken)
+    )[]EmbeddingRow {
+        ValidateReader()
+        return inner.EmbedWithInfo(texts, cancellationToken)
+    }
+
+    public func EmbedWithInfoAsync(
+        texts[]string,
+        cancellationToken CancellationToken = default(CancellationToken)
+    ) Task[[]EmbeddingRow] -> Task.FromResult(EmbedWithInfo(texts, cancellationToken))
+}
+
 public class CachedEmbedderTests {
+    @Fact
+    public func InvalidReaderRejectsCachedAndFreshRowsThroughNestedWrappers() {
+        for mode in 0 ... 3 {
+            let reader = ValidityReader()
+            using let coalesced = CoalescingEmbedder(reader, 4, 8, 0)
+            let inner IEmbedder = if mode == 0 {
+                reader
+            } else {
+                coalesced
+            }
+            let first = CachedEmbedder(inner)
+            let cache = if mode == 2 {
+                CachedEmbedder(first)
+            } else {
+                first
+            }
+            cache.EmbedWithInfo([]string{"cached"})
+            reader.Valid = false
+            for text in[]string{"cached", "fresh"} {
+                Assert.Equal("reader_provenance", Assert.Throws[ContractError](() -> cache.Embed([]string{text})).Code)
+                Assert.Equal(
+                    "reader_provenance",
+                    Assert.Throws[ContractError](() -> cache.EmbedAsync([]string{text}).GetAwaiter().GetResult()).Code
+                )
+                Assert.Equal(
+                    "reader_provenance",
+                    Assert.Throws[ContractError](() -> cache.EmbedWithInfo([]string{text})).Code
+                )
+                Assert.Equal(
+                    "reader_provenance",
+                    Assert.Throws[ContractError](
+                        () -> cache.EmbedWithInfoAsync([]string{text}).GetAwaiter().GetResult()
+                    )
+                        .Code
+                )
+            }
+            Assert.Equal(1, reader.Calls)
+            Assert.Equal("reader_provenance", Assert.Throws[ContractError](() -> coalesced.Embed([]string{})).Code)
+            Assert.NotNull(CachedEmbedder(ValidityReader()).EmbedWithInfo([]string{"cached"})[0].Info)
+        }
+    }
+
     @Fact
     public func EvictedCachedDuplicateIsRestoredAsMostRecentAndCanStillUpgrade() {
         for asynchronous in[]bool{false, true} {
@@ -379,7 +451,12 @@ public class CachedEmbedderTests {
                 let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
                 try {
                     let reader = InformedReader()
-                    let cache = CachedEmbedder(reader, capacity: 65536, directory: directory, allowLegacyProfileKeys: true)
+                    let cache = CachedEmbedder(
+                        reader,
+                        capacity: 65536,
+                        directory: directory,
+                        allowLegacyProfileKeys: true
+                    )
                     let path = Path.Combine(directory, EmbeddingKeys.Key(reader.Profile, "hi") + suffix)
                     let replacement = path + ".replacement"
                     File.WriteAllBytes(path, StoredRow(2, 0, []float32{1, 0}))
@@ -424,9 +501,12 @@ public class CachedEmbedderTests {
                 let locked = List[FileStream]()
                 try {
                     let reader = InformedReader()
-                    CachedEmbedder(reader, capacity: 65536, directory: directory, allowLegacyProfileKeys: true).EmbedWithInfo(
-                        []string{"hi", "ok"}
-                    )
+                    CachedEmbedder(
+                        reader,
+                        capacity: 65536,
+                        directory: directory,
+                        allowLegacyProfileKeys: true
+                    ).EmbedWithInfo([]string{"hi", "ok"})
                     let path = Path.Combine(
                         directory,
                         EmbeddingKeys.Key(reader.Profile, "hi") + ".embedding-false-complete"
@@ -435,7 +515,12 @@ public class CachedEmbedderTests {
                         directory,
                         EmbeddingKeys.Key(reader.Profile, "ok") + ".embedding-false-complete"
                     )
-                    let cache = CachedEmbedder(reader, capacity: 65536, directory: directory, allowLegacyProfileKeys: true)
+                    let cache = CachedEmbedder(
+                        reader,
+                        capacity: 65536,
+                        directory: directory,
+                        allowLegacyProfileKeys: true
+                    )
                     reader.ProfileAccesses = 0
                     reader.OnProfile = () -> {
                         // The first lookup accesses the profile for the key and twice for the stored vector.
@@ -510,7 +595,12 @@ public class CachedEmbedderTests {
             let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
             try {
                 let reader = InformedReader()
-                CachedEmbedder(reader, capacity: 65536, directory: directory, allowLegacyProfileKeys: true).EmbedWithInfo([]string{"hi"})
+                CachedEmbedder(
+                    reader,
+                    capacity: 65536,
+                    directory: directory,
+                    allowLegacyProfileKeys: true
+                ).EmbedWithInfo([]string{"hi"})
                 let path = Path.Combine(directory, EmbeddingKeys.Key(reader.Profile, "hi") + ".embedding-true-complete")
                 let cache = CachedEmbedder(reader, capacity: 65536, directory: directory, allowLegacyProfileKeys: true)
                 reader.ProfileAccesses = 0
@@ -552,7 +642,12 @@ public class CachedEmbedderTests {
             let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
             try {
                 let reader = InformedReader()
-                CachedEmbedder(reader, capacity: 65536, directory: directory, allowLegacyProfileKeys: true).EmbedWithInfo([]string{"hi"})
+                CachedEmbedder(
+                    reader,
+                    capacity: 65536,
+                    directory: directory,
+                    allowLegacyProfileKeys: true
+                ).EmbedWithInfo([]string{"hi"})
                 let cache = CachedEmbedder(reader, capacity: 65536, directory: directory, allowLegacyProfileKeys: true)
                 using let source = CancellationTokenSource()
                 reader.ProfileAccesses = 0
@@ -904,9 +999,12 @@ public class CachedEmbedderTests {
                     second.EmbedWithInfo([]string{"race"})
                 }
                 first.EmbedWithInfo([]string{"race"})
-                let row = CachedEmbedder(reader, capacity: 65536, directory: directory, allowLegacyProfileKeys: true).EmbedWithInfo(
-                    []string{"race"}
-                )[0]
+                let row = CachedEmbedder(
+                    reader,
+                    capacity: 65536,
+                    directory: directory,
+                    allowLegacyProfileKeys: true
+                ).EmbedWithInfo([]string{"race"})[0]
                 Assert.True(row.Info!!.Truncated!!)
                 Assert.Null(row.Info!!.TokenCount)
                 Assert.Equal([]float32{0, 1}, row.Vector)
@@ -938,9 +1036,12 @@ public class CachedEmbedderTests {
             Buffer.BlockCopy(BitConverter.GetBytes(1), 0, partial, 8, 4)
             Buffer.BlockCopy([]float32{0, 1}, 0, partial, 12, 8)
             File.WriteAllBytes(Path.Combine(directory, key + ".embedding-partial"), partial)
-            let row = CachedEmbedder(reader, capacity: 65536, directory: directory, allowLegacyProfileKeys: true).EmbedWithInfo(
-                []string{"legacy"}
-            )[0]
+            let row = CachedEmbedder(
+                reader,
+                capacity: 65536,
+                directory: directory,
+                allowLegacyProfileKeys: true
+            ).EmbedWithInfo([]string{"legacy"})[0]
             Assert.True(row.Info!!.Truncated!!)
             Assert.Null(row.Info!!.TokenCount)
             Assert.Equal([]float32{0, 1}, row.Vector)

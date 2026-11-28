@@ -825,6 +825,15 @@ public class CiderEmbedderTests {
         options.MaxSequencesPerBatch = 1
         using let single = CiderEmbedder(smallBackend, options: options)
         Assert.Equal(other.Info, single.EmbedWithInfo([]string{text})[0].Info)
+        using let coalesced = CoalescingEmbedder(large, 4, 8, 0)
+        let cached = CachedEmbedder(coalesced)
+        cached.EmbedWithInfo([]string{"cached"})
+        large.Dispose()
+        Assert.Throws[ObjectDisposedException](() -> cached.Embed([]string{"cached"}))
+        Assert.Throws[ObjectDisposedException](
+            () -> cached.EmbedWithInfoAsync([]string{"cached"}).GetAwaiter().GetResult()
+        )
+        Assert.Throws[ObjectDisposedException](() -> cached.EmbedWithInfo([]string{"fresh"}))
     }
 
     private func Service(f JsonObject, embedder IEmbedder)(service DecisionService, handle string) {

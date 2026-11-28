@@ -16,7 +16,11 @@ import System.Threading.Tasks
 // pooling, dimensions), every row against the profile's dimensions, and rows are returned L2-normalized.
 // Default profiles derive from model digest and pooling; packing opt-ins additionally bind runtime identity.
 // Thread-safe when the backend is.
-public class CiderEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IReaderIdentity, IDisposable {
+public class CiderEmbedder : IEmbedderWithInfo,
+IEmbeddingInfoAvailability,
+IReaderIdentity,
+IReaderValidation,
+IDisposable {
     private let backend IEmbeddingBackend
     private let options EmbeddingOptions
     private let profile EmbedderProfile
@@ -511,7 +515,7 @@ public class CiderEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IRea
     public prop AssertsVenn1 bool -> venn1
 
     public func Embed(texts[]string, cancellationToken CancellationToken = default(CancellationToken))[][]float32 {
-        EnsureNotDisposed()
+        ValidateReader()
         cancellationToken.ThrowIfCancellationRequested()
         if texts.Length == 0 {
             return [0][]float32
@@ -530,7 +534,7 @@ public class CiderEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IRea
         texts[]string,
         cancellationToken CancellationToken = default(CancellationToken)
     )[][]float32 {
-        EnsureNotDisposed()
+        ValidateReader()
         cancellationToken.ThrowIfCancellationRequested()
         if texts.Length == 0 {
             return [0][]float32
@@ -549,7 +553,7 @@ public class CiderEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IRea
         texts[]string,
         cancellationToken CancellationToken = default(CancellationToken)
     )[]EmbeddingRow {
-        EnsureNotDisposed()
+        ValidateReader()
         cancellationToken.ThrowIfCancellationRequested()
         if texts.Length == 0 {
             return [0]EmbeddingRow
@@ -597,7 +601,7 @@ public class CiderEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IRea
         texts[]string,
         cancellationToken CancellationToken = default(CancellationToken)
     )[]EmbeddingRow {
-        EnsureNotDisposed()
+        ValidateReader()
         cancellationToken.ThrowIfCancellationRequested()
         if texts.Length == 0 {
             return [0]EmbeddingRow
@@ -691,10 +695,8 @@ public class CiderEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IRea
         return inputs
     }
 
-    private func Finish(count int32, result EmbeddingBatchResult)[][]float32 {
-        if result.NativeEvaluations > 0 {
-            Interlocked.Add(ref nativeEvaluations, int64(result.NativeEvaluations))
-        }
+    public func ValidateReader() {
+        EnsureNotDisposed()
         if let llama = backend as LlamaEmbedder && options.MaxSequencesPerBatch > 1 {
             if llama.SupportsMultiSequenceEvaluation != packingCapability {
                 throw ContractError(
@@ -709,6 +711,13 @@ public class CiderEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IRea
                 throw ContractError("reader_provenance", "The reader context changed after initialization", 500)
             }
         }
+    }
+
+    private func Finish(count int32, result EmbeddingBatchResult)[][]float32 {
+        if result.NativeEvaluations > 0 {
+            Interlocked.Add(ref nativeEvaluations, int64(result.NativeEvaluations))
+        }
+        ValidateReader()
         let got = result.Provenance
         if !SameDigest(got.ModelHash, provenance.ModelHash) ||
             got.Pooling != provenance.Pooling ||

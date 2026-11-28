@@ -188,6 +188,9 @@ Packing cannot be combined with `assertVenn1`. If native capability changes afte
 a backend rejects packing), the adapter fails closed with `reader_provenance`: recreate the reader under
 the resulting capability before using new vectors. A requested cap on an initially unsupported runtime
 remains a separate experimental profile.
+`IReaderValidation` exposes this live validity check; `CachedEmbedder` and `CoalescingEmbedder` forward it
+and validate before returning rows, including cache hits and empty reads. Cached data cannot bypass
+capability drift or disposal. Custom wrappers must forward the optional check rather than hiding it.
 
 Hardware-backed coverage here is Linux x64 BF16 EmbeddingGemma-2 on CPU and RTX 4060 Laptop Vulkan:
 mixed short/overlong/context-boundary/empty-prefixed rows, ordered metadata, sync/async cosine >= 0.995,

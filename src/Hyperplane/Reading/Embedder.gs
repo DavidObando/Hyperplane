@@ -123,8 +123,13 @@ public shared class Hashing {
 
 internal data class CachedEmbedding(Row EmbeddingRow, InfoChecked bool)
 
+// Optional live validity check for readers whose frozen configuration can become unusable.
+public interface IReaderValidation {
+    func ValidateReader();
+}
+
 // Wraps an embedder with an in-memory LRU cache and an optional directory of float32 blobs.
-public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IReaderIdentity {
+public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IReaderIdentity, IReaderValidation {
     private const MaxInformationPriority = 6
     private let inner IEmbedder
     private let capacity int32
@@ -167,6 +172,12 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IRe
     public prop Profile EmbedderProfile -> inner.Profile
 
     public prop ReaderIdentity ReaderIdentity? -> readerIdentity
+
+    public func ValidateReader() {
+        if let validation = inner as IReaderValidation {
+            validation.ValidateReader()
+        }
+    }
 
     public prop MayProvideEmbeddingInfo bool {
         get {
@@ -253,6 +264,7 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IRe
         Dictionary[int32, int32]
     ) {
         cancellationToken.ThrowIfCancellationRequested()
+        ValidateReader()
         let result = [texts.Length]EmbeddingRow
         let missingIdx = List[int32]()
         let first = Dictionary[string, int32]()
@@ -292,6 +304,7 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IRe
         }
         cancellationToken.ThrowIfCancellationRequested()
         Interlocked.Add(ref Misses, int64(missingIdx.Count))
+        ValidateReader()
         return (result, keys, missingIdx.ToArray(), duplicates)
     }
 
@@ -305,6 +318,7 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IRe
         cancellationToken CancellationToken
     ) {
         cancellationToken.ThrowIfCancellationRequested()
+        ValidateReader()
         if rows.Length != missing.Length || !VectorMath.CheckRows(
             EmbeddingInformation.Vectors(rows),
             Profile.Dimensions
@@ -327,6 +341,7 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IRe
             result[duplicate.Key] = result[duplicate.Value]
         }
         cancellationToken.ThrowIfCancellationRequested()
+        ValidateReader()
     }
 
     private func TryGet(key string, withInfo bool) CachedEmbedding? {

@@ -126,6 +126,13 @@ using (var packedBatch = new CoalescingEmbedder(packedCider, 2, 8, 1000))
         second.GetAwaiter().GetResult()[0].Info == new EmbeddingInfo(6, true) &&
         packedCider.Profile != cider.Profile &&
         EmbeddingKeys.Key(packedCider.Profile, "one") != EmbeddingKeys.Key(cider.Profile, "one"));
+    var liveCache = new CachedEmbedder(packedBatch);
+    liveCache.EmbedWithInfo(new[] { "one" });
+    packedCider.Dispose();
+    bool invalidHitRejected = false;
+    try { liveCache.Embed(new[] { "one" }); }
+    catch (ObjectDisposedException) { invalidHitRejected = true; }
+    Check("Cider cached live validation", invalidHitRejected);
 }
 var explicitPathRejected = false;
 try
