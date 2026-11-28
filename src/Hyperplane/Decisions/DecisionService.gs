@@ -3139,7 +3139,8 @@ public class DecisionService {
         requestFamily string?,
         values StateValue,
         index IndexEntry?,
-        snapshot DecisionRegistry
+        snapshot DecisionRegistry,
+        streaming bool = false
     ) {
         guard let original = Js.Obj(node) else {
             return
@@ -3160,7 +3161,7 @@ public class DecisionService {
             if !snapshot.Questions.TryGetValue(reference, out let registered) {
                 throw ContractError("question_handle", "Missing or stale question handle", 404)
             }
-            CheckReferenceOverrides(original, false)
+            CheckReferenceOverrides(original, streaming)
             question = Merge(registered.Definition, original)
         }
         if !question.ContainsKey("family") {
@@ -3497,6 +3498,9 @@ public class DecisionService {
         let cap = StreamInt(q, "row_cap", index.Vectors.Length, 0, 1000000)
         let batch = StreamInt(q, "batch_size", 65536, 1, 65536)
         let threshold = Threshold(q)
+        let state = StateValue(index.Vectors, true)
+        state.InputKind = index.InputKind
+        ValidateReaderMatch(question, nil, state, index, snapshot, true)
         let rows = index.Vectors.Take(Math.Min(cap, index.Vectors.Length)).ToArray()
         if let family = snapshot.Families.GetValueOrDefault(Js.Str(Js.Get(q, "family")) ?? "") as IFamily {
             CheckFamilyFeatures(family, index.Tag)

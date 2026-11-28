@@ -172,6 +172,15 @@ public class FamilyServiceTests {
             "reader_identity_mismatch",
             Assert.Throws[ContractError](() -> DecisionsApi.Decide(mismatchedService, apiRequest)).Code
         )
+
+        let textIndex = mismatchedService.RegisterIndex(
+            Js.Parse("{\"texts\":[\"indexed state\"]}"),
+            Js.Parse("[\"row\"]")
+        )
+        Assert.Equal(
+            "reader_identity_mismatch",
+            Assert.Throws[ContractError](() -> List[string](mismatchedService.StreamIndex(textIndex, question))).Code
+        )
     }
 
     private func Identity() ReaderIdentity ->
