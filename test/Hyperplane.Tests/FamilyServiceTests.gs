@@ -229,6 +229,24 @@ public class FamilyServiceTests {
         question["require_reader_match"] = true
         Assert.NotNull(matchingService.Decide(request))
 
+        let nullFamilyQuestion = JsonObject()
+        nullFamilyQuestion["type"] = "Choice"
+        nullFamilyQuestion["family"] = Js.Parse("null")
+        nullFamilyQuestion["instructions_vec"] = Js.FromVector(Option(0))
+        nullFamilyQuestion["options"] = Options()
+        nullFamilyQuestion["require_reader_match"] = true
+        let fallbackQuestions = JsonObject()
+        fallbackQuestions["q"] = nullFamilyQuestion
+        let fallbackRequest = JsonObject()
+        fallbackRequest["family"] = "vectors"
+        fallbackRequest["state"] = "state text"
+        fallbackRequest["questions"] = fallbackQuestions
+        Assert.NotNull(matchingService.Decide(fallbackRequest))
+        Assert.Equal(
+            "reader_identity_mismatch",
+            Assert.Throws[ContractError](() -> mismatchedService.Decide(fallbackRequest)).Code
+        )
+
         let apiQuestion = JsonObject()
         apiQuestion["type"] = "choice"
         apiQuestion["family"] = "vectors"

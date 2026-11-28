@@ -3204,7 +3204,7 @@ public class DecisionService {
             CheckReferenceOverrides(original, streaming)
             question = Merge(registered.Definition, original)
         }
-        if !question.ContainsKey("family") {
+        if Js.Str(Js.Get(question, "family")) == nil {
             if let family = requestFamily {
                 if family.Length > 0 {
                     question = Merge(question, JsonObject())
