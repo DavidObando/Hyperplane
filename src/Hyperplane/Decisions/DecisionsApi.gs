@@ -7,7 +7,14 @@ import System.Text.Json.Nodes
 import System.Threading
 
 // How a translated Decisions API question maps back to client labels; nil for extension types.
-public data class DecisionMapping(Kind string, Labels []string, NativeLabels []string, RegisteredFamily bool, Nulls []string, Criteria JsonObject?)
+public data class DecisionMapping(
+    Kind string,
+    Labels[]string,
+    NativeLabels[]string,
+    RegisteredFamily bool,
+    Nulls[]string,
+    Criteria JsonObject?
+)
 
 // Translates Decisions API requests (choice, score, noul) into native questions and back (Venn `venn/decisions.py`).
 // Answers carry their metadata under `hyperplane` and, for clients written against Venn, the same block under `venn`.
@@ -15,7 +22,7 @@ public shared class DecisionsApi {
     public const Provider string = "Hyperplane"
 
     // Model aliases accepted for `service`: its profile id, plus Venn's aliases for the venn-1 profile.
-    public func Aliases(service DecisionService) []string {
+    public func Aliases(service DecisionService)[]string {
         if service.Profile.Id == Venn1.ProfileId {
             return []string{Venn1.ProfileId, "venn-latest", "venn-preview"}
         }
@@ -38,7 +45,14 @@ public shared class DecisionsApi {
     public func TypedMedia(value JsonNode?) bool {
         if let o = Js.Obj(value) {
             if let kind = Js.Str(Js.Get(o, "type")) {
-                if (kind == "image" || kind == "image_url" || kind == "audio" || kind == "input_audio" || kind == "image_ref") && o.ContainsKey(kind) {
+                if (
+                    kind == "image" ||
+                        kind == "image_url" ||
+                        kind == "audio" ||
+                        kind == "input_audio" ||
+                        kind == "image_ref"
+                ) &&
+                    o.ContainsKey(kind) {
                     return true
                 }
             }
@@ -77,7 +91,7 @@ public shared class DecisionsApi {
     }
 
     // Converts one Decisions API question into a native question and its answer mapping (nil for extensions).
-    public func TranslateQuestion(node JsonNode?) (JsonObject, DecisionMapping?) {
+    public func TranslateQuestion(node JsonNode?)(JsonObject, DecisionMapping?) {
         guard let question = Js.Obj(node) else {
             throw ContractError("question_shape", "Each question must be an object")
         }
@@ -112,6 +126,9 @@ public shared class DecisionsApi {
             if question.ContainsKey("require_family_scorer") {
                 result["require_family_scorer"] = Js.Clone(question["require_family_scorer"])
             }
+            if question.ContainsKey("require_reader_match") {
+                result["require_reader_match"] = Js.Clone(question["require_reader_match"])
+            }
             return (result, DecisionMapping("score_family", [0]string, [0]string, true, [0]string, nil))
         }
         if !question.ContainsKey("instructions") {
@@ -126,7 +143,9 @@ public shared class DecisionsApi {
                 made["true"] = "Yes. $instructions"
                 criteria = made
             }
-            if criteria == nil || criteria.Count != 2 || !criteria.ContainsKey("false") || !criteria.ContainsKey("true") {
+            if criteria == nil || criteria.Count != 2 || !criteria.ContainsKey("false") || !criteria.ContainsKey(
+                "true"
+            ) {
                 throw ContractError("criteria", "Noul criteria need true and false")
             }
         } else if kind == "score" {
@@ -179,7 +198,9 @@ public shared class DecisionsApi {
         }
         let result = JsonObject()
         result["type"] = "Choice"
-        if kind != "choice" { result["calibration_purpose"] = kind }
+        if kind != "choice" {
+            result["calibration_purpose"] = kind
+        }
         result["instructions"] = instructions
         result["options"] = options
         if kind == "choice" && question.ContainsKey("threshold") {
@@ -191,11 +212,28 @@ public shared class DecisionsApi {
         if question.ContainsKey("require_family_scorer") {
             result["require_family_scorer"] = Js.Clone(question["require_family_scorer"])
         }
-        return (result, DecisionMapping(kind, labels.ToArray(), nativeLabels, hasFamily, nulls.ToArray(), Js.Clone(named) as JsonObject))
+        if question.ContainsKey("require_reader_match") {
+            result["require_reader_match"] = Js.Clone(question["require_reader_match"])
+        }
+        return (
+            result,
+            DecisionMapping(
+                kind,
+                labels.ToArray(),
+                nativeLabels,
+                hasFamily,
+                nulls.ToArray(),
+                Js.Clone(named) as JsonObject
+            )
+        )
     }
 
     // Answers a Decisions API request and returns the response in Decisions format.
-    public func Decide(service DecisionService, request JsonNode?, cancellationToken CancellationToken = default(CancellationToken)) JsonObject {
+    public func Decide(
+        service DecisionService,
+        request JsonNode?,
+        cancellationToken CancellationToken = default(CancellationToken)
+    ) JsonObject {
         using let operation = OperationScope.Enter(cancellationToken)
         let aliases = Aliases(service)
         guard let body = Js.Obj(request) else {
@@ -223,13 +261,14 @@ public shared class DecisionsApi {
         }
         let state = Js.Get(body, "state")
         let stateObject = Js.Obj(state)
-        if TypedMedia(state) || (stateObject != nil && (stateObject.ContainsKey("image") || stateObject.ContainsKey("audio"))) {
+        if TypedMedia(state) ||
+            (stateObject != nil && (stateObject.ContainsKey("image") || stateObject.ContainsKey("audio"))) {
             throw ContractError("media_parts_unsupported", "This service embeds text only; send vectors for media", 400)
         }
         var nativeState JsonNode? = nil
         var passthrough = false
         if let so = stateObject {
-            for key in []string{"text", "texts", "vector", "vectors", "index_ref"} {
+            for key in[]string{"text", "texts", "vector", "vectors", "index_ref"} {
                 if so.ContainsKey(key) {
                     passthrough = true
                 }
@@ -305,7 +344,7 @@ public shared class DecisionsApi {
                 if raw.ContainsKey("rows") {
                     result["rows"] = Js.Clone(raw["rows"])
                 } else {
-                    for key in []string{"score", "interval", "interval_level", "calibrated", "source"} {
+                    for key in[]string{"score", "interval", "interval_level", "calibrated", "source"} {
                         result[key] = Js.Clone(raw[key])
                     }
                 }
@@ -313,8 +352,17 @@ public shared class DecisionsApi {
                 for key in[]string{"family_identity", "family_provenance", "scorer_type", "scorer_identity"} {
                     metadata[key] = Js.Clone(raw[key])
                 }
-                for key in[]string{"calibration_method", "calibration_threshold", "calibration_warning", "token_count", "truncated", "reader_identity"} {
-                    if raw.ContainsKey(key) { metadata[key] = Js.Clone(raw[key]) }
+                for key in[]string{
+                    "calibration_method",
+                    "calibration_threshold",
+                    "calibration_warning",
+                    "token_count",
+                    "truncated",
+                    "reader_identity"
+                } {
+                    if raw.ContainsKey(key) {
+                        metadata[key] = Js.Clone(raw[key])
+                    }
                 }
                 result["hyperplane"] = metadata
                 result["venn"] = Js.Clone(metadata)
@@ -385,8 +433,17 @@ public shared class DecisionsApi {
         for key in[]string{"family_identity", "family_provenance", "scorer_type", "scorer_identity"} {
             metadata[key] = Js.Clone(raw[key])
         }
-        for key in[]string{"calibration_method", "calibration_threshold", "calibration_warning", "token_count", "truncated", "reader_identity"} {
-            if raw.ContainsKey(key) { metadata[key] = Js.Clone(raw[key]) }
+        for key in[]string{
+            "calibration_method",
+            "calibration_threshold",
+            "calibration_warning",
+            "token_count",
+            "truncated",
+            "reader_identity"
+        } {
+            if raw.ContainsKey(key) {
+                metadata[key] = Js.Clone(raw[key])
+            }
         }
         if raw.ContainsKey("calibration_method") && m.Nulls.Length == 0 && none > 0 {
             metadata["calibrated"] = false
@@ -406,7 +463,11 @@ public shared class DecisionsApi {
             }
             default {
                 if Js.Str(raw["answer"]) == "none" && (explicitThreshold || raw.ContainsKey("calibration_method")) {
-                    result["choice"] = if m.Nulls.Length > 0 { JsonValue.Create(m.Nulls[0]) as JsonNode } else { nil }
+                    result["choice"] = if m.Nulls.Length > 0 {
+                        JsonValue.Create(m.Nulls[0]) as JsonNode
+                    } else {
+                        nil
+                    }
                 } else {
                     result["choice"] = labels[best]
                 }

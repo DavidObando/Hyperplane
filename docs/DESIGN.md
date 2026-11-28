@@ -187,6 +187,11 @@ The built-in registered linear, residual, ridge and kernel-ridge families expose
 Identity is lowercase SHA-256 of UTF-8 compact `CanonicalJson` (ordinal object keys, Python-style finite
 number representation). Version 1 uses `identity_format: "hyperplane-family-identity-v1"`; newly service-fitted
 families use v2, which also binds the full embedding profile (ID, reader, revision, dimensions and prompt).
+Families with a reader identity use v3. `reader_identity` is canonical `ReaderIdentity` JSON; service-fitted
+text data records the reader observed while embedding, while vector-only choice registration may accept this
+object from the caller. Caller-supplied values are marked `reader_identity_source: "caller_asserted"` and that
+source marker is included in the v3 family identity. It is an assertion, not an attestation of the vectors'
+origin. Existing v1, v2 and v3 identities without that marker remain unchanged.
 The canonical object contains the inference manifest fields, including tag, ordered labels/options, model and head parameters, weight
 digests and shapes, temperature and flags, plus seed, `training_sha256` and `split_hashes`. It excludes the
 family name, report metrics, wall time, generation UUID, paths and redundant legacy checksums. Thus renaming
@@ -251,7 +256,10 @@ option scorer before inference and returns `422 / scorer_unavailable` rather tha
 It is permitted as a `question_ref` override, does not alter scorer or calibration identity, and is not
 a calibration guarantee. Family publication rebinds stored questions without enforcing the requirement;
 the retained requirement is checked on subsequent requests against the newly selected scorer. Streaming
-validates this before returning rows. For a native family-backed `Noul` question, scorer identity hashes the
+validates this before returning rows. Optional question-level `require_reader_match: true` additionally checks
+text-derived states against the selected family's reader identity; it fails closed if either identity is
+unavailable, is permitted on a `question_ref` override, and leaves vector-state behavior and scoring identity
+unchanged. For a native family-backed `Noul` question, scorer identity hashes the
 `hyperplane-family-noul-scorer-v1` domain, family identity, family temperature and generic choice temperature:
 both temperatures affect its probabilities. Custom families without an identity still report a null scorer
 identity. The Decisions API's `noul` maps to Choice scoring and retains the Choice scorer identity.

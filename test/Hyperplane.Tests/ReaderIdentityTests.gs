@@ -30,6 +30,9 @@ public class IdentifiedReader : IEmbedder, IReaderIdentity {
 public class ChangingIdentifiedReader : IEmbedder, IReaderIdentity {
     private let inner DeterministicEmbedder = DeterministicEmbedder(8)
     public var Identity ReaderIdentity
+    public var Calls int32 = 0
+    public var SwitchOnCall int32 = 0
+    public var NextIdentity ReaderIdentity? = nil
 
     public init(identity ReaderIdentity) {
         Identity = identity
@@ -37,8 +40,16 @@ public class ChangingIdentifiedReader : IEmbedder, IReaderIdentity {
     public prop Profile EmbedderProfile -> inner.Profile
     public prop ReaderIdentity ReaderIdentity? -> Identity
 
-    public func Embed(texts[]string, cancellationToken CancellationToken = default(CancellationToken))[][]float32 ->
-    inner.Embed(texts, cancellationToken)
+    public func Embed(texts[]string, cancellationToken CancellationToken = default(CancellationToken))[][]float32 {
+        Calls += 1
+        let vectors = inner.Embed(texts, cancellationToken)
+        if Calls == SwitchOnCall {
+            if let next = NextIdentity {
+                Identity = next
+            }
+        }
+        return vectors
+    }
 }
 
 public class ReaderIdentityTests {

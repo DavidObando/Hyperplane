@@ -96,11 +96,17 @@ internal shared class FamilyIdentity {
             manifest["identity_format"] = "hyperplane-family-identity-v3"
             manifest["reader_identity"] = Js.Clone(family.Report["reader_identity"])
         }
+        if !Js.IsNull(family.Report["reader_identity_source"]) {
+            manifest["reader_identity_source"] = Js.Clone(family.Report["reader_identity_source"])
+        }
     }
 
     public func RequireVerifiedProvenance(family IFamily, verifiedIdentity string?) {
         let training = !Js.IsNull(family.Report["training_sha256"]) || !Js.IsNull(family.Report["split_hashes"])
-        let embedding = !Js.IsNull(family.Report["embedding_profile"]) || !Js.IsNull(family.Report["reader_identity"])
+        let embedding = !Js.IsNull(family.Report["embedding_profile"]) || !Js.IsNull(
+            family.Report["reader_identity"]
+        ) ||
+            !Js.IsNull(family.Report["reader_identity_source"])
         if !training && !embedding {
             return
         }
@@ -160,6 +166,7 @@ internal shared class FamilyIdentity {
         result.Remove("split_hashes")
         result.Remove("embedding_profile")
         result.Remove("reader_identity")
+        result.Remove("reader_identity_source")
         return result
     }
 
@@ -168,6 +175,7 @@ internal shared class FamilyIdentity {
         target["split_hashes"] = Js.Clone(source["split_hashes"])
         target["embedding_profile"] = Js.Clone(source["embedding_profile"])
         target["reader_identity"] = Js.Clone(source["reader_identity"])
+        target["reader_identity_source"] = Js.Clone(source["reader_identity_source"])
     }
 
     public func HasProvenance(report JsonObject) bool {
@@ -197,7 +205,13 @@ internal shared class FamilyIdentity {
                 throw InvalidDataException("Invalid family identity")
             }
             let storedReport = Js.Obj(manifest["report"]) ?? JsonObject()
-            for key in[]string{"training_sha256", "split_hashes", "embedding_profile", "reader_identity"} {
+            for key in[]string{
+                "training_sha256",
+                "split_hashes",
+                "embedding_profile",
+                "reader_identity",
+                "reader_identity_source"
+            } {
                 if CanonicalJson.Serialize(manifest[key]) != CanonicalJson.Serialize(storedReport[key]) {
                     throw InvalidDataException("Family provenance mismatch")
                 }
@@ -229,6 +243,14 @@ internal shared class FamilyIdentity {
             if !Js.IsNull(family.Report["reader_identity"]) && Js.Obj(family.Report["reader_identity"]) == nil {
                 throw InvalidDataException("Invalid family reader identity")
             }
+            if !Js.IsNull(family.Report["reader_identity_source"]) &&
+                (
+                Js.Str(family.Report["reader_identity_source"]) != "caller_asserted" || Js.IsNull(
+                    family.Report["reader_identity"]
+                )
+            ) {
+                throw InvalidDataException("Invalid family reader identity source")
+            }
             if !CompleteReaderIdentity(family.Report) {
                 throw InvalidDataException("Incomplete family reader identity")
             }
@@ -245,6 +267,7 @@ internal shared class FamilyIdentity {
             family.Report.Remove("split_hashes")
             family.Report.Remove("embedding_profile")
             family.Report.Remove("reader_identity")
+            family.Report.Remove("reader_identity_source")
         }
     }
 
@@ -377,6 +400,7 @@ internal shared class FamilyIdentity {
         }
         content.Remove("embedding_profile")
         content.Remove("reader_identity")
+        content.Remove("reader_identity_source")
         if !Js.IsNull(report["embedding_profile"]) {
             content["identity_format"] = "hyperplane-family-identity-v2"
             content["embedding_profile"] = Js.Clone(report["embedding_profile"])
@@ -386,6 +410,9 @@ internal shared class FamilyIdentity {
         if !Js.IsNull(report["reader_identity"]) {
             content["identity_format"] = "hyperplane-family-identity-v3"
             content["reader_identity"] = Js.Clone(report["reader_identity"])
+        }
+        if !Js.IsNull(report["reader_identity_source"]) {
+            content["reader_identity_source"] = Js.Clone(report["reader_identity_source"])
         }
         content["training_sha256"] = Js.Clone(report["training_sha256"])
         content["split_hashes"] = Js.Clone(report["split_hashes"])

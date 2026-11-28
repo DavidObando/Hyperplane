@@ -197,6 +197,7 @@ public class PointwiseTests {
             for i in 12 ... scarceRows.Count {
                 scarceRows[i]!!["outcome"] = 0
             }
+
             let scarceReport = service.RegisterFamily("scarce", scarce)
             Assert.False(Js.Bool(scarceReport["calibrated"])!!)
             Assert.False(Js.Bool(scarceReport["temperature_fitted"])!!)
@@ -312,6 +313,15 @@ public class PointwiseTests {
         } finally {
             Directory.Delete(home, true)
         }
+    }
+
+    @Fact
+    public func RankAcceptsReaderMatchFlagForVectorStates() {
+        let service = DecisionService(HeadBundle.Heuristic(4), nil, nil, Profile())
+        service.RegisterFamily("quality", Body())
+        let request = Request()
+        request["questions"]!!["ranking"]!!["require_reader_match"] = true
+        Assert.NotNull(service.Decide(request)["answers"]!!["ranking"])
     }
 
     @Fact
