@@ -76,6 +76,17 @@ It is a scoring requirement, not a calibration guarantee; identities and calibra
 unchanged. Replacing or deleting a family rebinds registered questions even if they require its scorer;
 subsequent strict requests fail if the new binding is generic. It does not apply to regression or geometry questions.
 
+Choice-family registration also accepts an optional complete `reader_identity` JSON object with the
+`ReaderIdentity` fields. Supply it when fitting on externally embedded vectors so the family's v3 identity binds
+that reader. The report marks it `reader_identity_source: "caller_asserted"`; this records the assertion but
+does not attest the supplied vectors. If registration embeds any text, the assertion must match the service's
+known reader identity. Unknown fields, incomplete identities, and dimension mismatches are rejected.
+
+Set `require_reader_match: true` on a question to require a text state (including a text-derived index) to have
+the same reader identity as its selected family. A missing identity or mismatch returns a reader identity
+contract error. The default is `false`, vector states are unaffected, and the flag works with prepared
+`question_ref`s and Decisions API choice questions.
+
 ### Diagnostics
 
 Pass an optional `Action<DecisionDiagnostic>` as `diagnostics` to `DecisionService` (no logging dependency):
