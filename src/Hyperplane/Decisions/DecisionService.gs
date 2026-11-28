@@ -491,8 +491,11 @@ public class DecisionService {
         guard let e = Embedder else {
             throw ContractError("reader_missing", "No reader is configured; send vectors or start with a reader", 503)
         }
-        while !Monitor.TryEnter(readerGate, 50) {
-            OperationScope.Check()
+        let serialized = !(e is CoalescingEmbedder)
+        if serialized {
+            while !Monitor.TryEnter(readerGate, 50) {
+                OperationScope.Check()
+            }
         }
         try {
             OperationScope.Check()
@@ -521,7 +524,9 @@ public class DecisionService {
             Interlocked.Add(&EmbedCount, int64(texts.Length))
             return rows
         } finally {
-            Monitor.Exit(readerGate)
+            if serialized {
+                Monitor.Exit(readerGate)
+            }
         }
     }
 

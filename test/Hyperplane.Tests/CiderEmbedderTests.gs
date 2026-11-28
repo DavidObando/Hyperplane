@@ -358,6 +358,26 @@ public class CiderEmbedderTests {
         let asyncRows = reader.EmbedWithInfoAsync([]string{shortText, longText}).GetAwaiter().GetResult()
         Assert.Equal(rows[1].Info, asyncRows[0].Info)
         Assert.Equal(rows[0].Info, asyncRows[1].Info)
+        let batched = CoalescingEmbedder(reader, 3, 8, 1000)
+        try {
+            let first = batched.EmbedWithInfoAsync([]string{longText})
+            let second = batched.EmbedWithInfoAsync([]string{shortText})
+            let third = batched.EmbedWithInfoAsync([]string{longText})
+            let actual = []EmbeddingRow{
+                first.GetAwaiter().GetResult()[0],
+                second.GetAwaiter().GetResult()[0],
+                third.GetAwaiter().GetResult()[0]
+            }
+            for i in 0 ... actual.Length {
+                Assert.Equal(rows[i].Info, actual[i].Info)
+                for j in 0 ... actual[i].Vector.Length {
+                    Assert.InRange(Math.Abs(actual[i].Vector[j] - rows[i].Vector[j]), 0.0F, 0.0001F)
+                }
+            }
+            Assert.Equal(reader.ReaderIdentity, batched.ReaderIdentity)
+        } finally {
+            batched.Dispose()
+        }
         let cached = CachedEmbedder(reader)
         cached.Embed([]string{longText, shortText})
         let recovered = cached.EmbedWithInfoAsync([]string{longText, shortText}).GetAwaiter().GetResult()

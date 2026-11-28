@@ -54,6 +54,119 @@ Options: `--suite geometric,head,family,family-decide`, `--dims`, `--clusters`, 
 
 ## Results
 
+### Coalescing real text decisions
+
+On an i7-13800H and RTX 4060 Laptop GPU, Ubuntu 26.04.1, .NET 10.0.15, Cider.Native 0.1.33
+llama.cpp Vulkan (`Vulkan1`), a Release run used a BF16 EmbeddingGemma-2 GGUF, the experimental Cider
+profile, mean pooling, no explicit prompt prefix, and a synthetic heuristic head. Four fixed overlapping
+excerpts of synthetic ordinary prose were truncated to 8, 32, or 96 words (respectively 10–12, 36–38,
+and 104–110 reader tokens). Each dedicated worker repeatedly submitted its own request and waited for its
+response; 20 decisions per worker per run. Both modes shared the same instrumented reader, and no embedding
+cache was used. Each configuration received one warmup per mode followed by four pairs in alternating AB/BA
+order. Timed work includes decision and metadata construction but excludes model loading, registration and
+worker creation. These are saturated closed-loop requests, not a production arrival distribution.
+
+| Words | Workers | Batch / delay ms | Serialized decisions/s (4 runs) | Coalesced decisions/s (4 runs) | Coalesced rows/reader call |
+|---:|---:|---:|---|---|---:|
+| 8 | 4 | 4 / 1 | 162.6, 164.2, 161.5, 162.7 | 160.9, 160.8, 164.6, 162.9 | 4 |
+| 8 | 4 | 8 / 5 | 158.7, 152.6, 163.3, 157.9 | 133.9, 135.7, 130.7, 130.4 | 4 |
+| 8 | 8 | 4 / 1 | 152.5, 153.7, 137.5, 108.2 | 156.1, 162.1, 114.2, 119.5 | 4 |
+| 8 | 8 | 8 / 5 | 128.0, 115.9, 114.8, 122.6 | 113.9, 101.9, 127.1, 121.7 | 8 |
+| 32 | 4 | 4 / 1 | 65.6, 89.9, 88.3, 106.1 | 76.1, 81.1, 76.7, 84.3 | 4 |
+| 32 | 4 | 8 / 5 | 74.7, 114.1, 109.6, 99.4 | 70.8, 102.7, 88.2, 94.9 | 4 |
+| 32 | 8 | 4 / 1 | 83.4, 107.8, 107.9, 108.8 | 92.6, 100.0, 111.7, 110.4 | 4 |
+| 32 | 8 | 8 / 5 | 106.3, 106.1, 108.2, 106.0 | 107.9, 106.0, 107.0, 104.5 | 8 |
+| 96 | 4 | 4 / 1 | 68.9, 67.7, 68.3, 69.2 | 68.1, 67.8, 67.3, 67.4 | 4 |
+| 96 | 4 | 8 / 5 | 67.7, 71.4, 69.5, 69.6 | 65.5, 67.1, 65.0, 67.5 | 4 |
+| 96 | 8 | 4 / 1 | 70.2, 68.3, 69.1, 66.4 | 65.5, 67.1, 71.4, 68.8 | 4 |
+| 96 | 8 | 8 / 5 | 71.5, 72.7, 71.5, 73.0 | 80.4, 78.0, 82.1, 78.5 | 8 |
+
+The last row showed a gain, but an independent repeat with eight alternating pairs and 30 decisions per
+worker did **not** sustain it: serialized 89.3, 66.7, 67.5, 67.2, 68.9, 69.1, 68.5, 61.4; coalesced
+90.0, 88.6, 67.3, 67.5, 69.5, 70.0, 67.0, 68.9 decisions/s. A second eight-pair repeat for
+32 words, 8 workers, batch 4 and 1 ms gave serialized 144.3, 144.2, 144.9, 142.4, 143.9, 102.7,
+103.7, 104.7 versus coalesced 149.6, 149.2, 146.9, 145.9, 107.2, 103.0, 104.9, 103.0.
+Variation, particularly the step changes during these runs, prevents attributing small differences to the
+wrapper. This does **not** establish a repeatable material speedup for this reader.
+
+Instrumentation counted reader calls and rows: every coalesced call in these runs was full (4 or 8 rows,
+except 4 workers with maximum batch 8, which produced 4-row calls); serialized calls averaged 1 row.
+The coalescer therefore did combine requests. However `DecisionService` requests row metadata and
+`CiderEmbedder.EmbedWithInfo` counts and embeds each row separately to establish exact truncation information
+([details](../src/Hyperplane.Cider/README.md#context-limits)). In the installed Cider.Native 0.1.33 binary,
+the native embedding runner also evaluates tokenized inputs one at a time even for its vector batch API.
+These are reader/backend calls, not GPU kernel counts. Reader time per row and batch histograms are printed
+by the harness; full batching at the wrapper does not imply a batched GPU evaluation. Larger batch limits
+than available workers can add the collection delay without gaining rows.
+
+These are shared-host observations, not hardware parity or universal performance claims. Exact native
+per-row truncation metadata prevents simply replacing the information path with a vector-only batch; no
+library change was made without evidence that it is both safe and materially faster. Run the full matrix or
+the targeted repeats with:
+
+```bash
+dotnet run --project bench/DecisionThroughput -c Release -- "$HYPERPLANE_TEST_GGUF" "$HYPERPLANE_TEST_VULKAN_DEVICE" 4 20
+dotnet run --project bench/DecisionThroughput -c Release -- "$HYPERPLANE_TEST_GGUF" "$HYPERPLANE_TEST_VULKAN_DEVICE" 8 30 96 8 8:5
+dotnet run --project bench/DecisionThroughput -c Release -- "$HYPERPLANE_TEST_GGUF" "$HYPERPLANE_TEST_VULKAN_DEVICE" 8 30 32 8 4:1
+```
+
+#### Cider native investigation and experimental aggregate accounting
+
+The pinned [Cider 0.1.33 result type](https://github.com/DavidObando/Cider/blob/v0.1.33/src/Cider/Embeddings.gs)
+provides a single `PromptTokens` count for a batch, not per-row effective counts. The
+[native runner](https://github.com/DavidObando/Cider/blob/v0.1.33/src/Cider.Native/LlamaEmbedder.gs)
+uses the same literal tokenizer as `CountTokens`, truncates each token sequence to its effective limit,
+then sums the effective lengths. That limit depends on the actual context, batch, microbatch and attention
+mode. It configures `n_seq_max = 1`, clears memory between inputs, and evaluates each input separately.
+Thus coalescing at the Hyperplane interface does not itself produce a multi-sequence GPU operation.
+
+An **experimental benchmark-only sketch** counts every original token sequence, invokes the native backend
+once with the batch, and compares its aggregate effective count to the sum of original counts. For this
+pinned implementation, equal sums imply no row lost tokens; otherwise the sketch repeats the whole batch
+through the existing per-row information path. The default benchmark and the library do not use this sketch.
+It relies on implementation details rather than a documented per-row contract; it is **not** a production
+reader or API-compatible replacement (including error mapping, disposal, other backend configurations and
+upgraded native versions). A real-GGUF 128-token-context smoke check compared one short, one truncated and
+another short input against the existing single-row path, including metadata, vectors, identity and a
+pre-canceled token. It exercised the fallback. This is not exhaustive cancellation, error or disposal testing.
+The fallback performs the embedding twice whenever any row is truncated.
+
+With the same host, model, method and 8 workers as above, each following row contains all eight alternating
+pairs, 30 decisions/worker/run. The coalesced side uses the sketch, maximum batch 4 / 1 ms except the
+96-word row (batch 8 / 5 ms); the serialized side uses the unchanged Cider information path. Calls were full
+and no timed inputs truncated. Values are decisions/s:
+
+| Words / run | Serialized (8 runs) | Experimental coalesced (8 runs) |
+|---|---|---|
+| 32 / first | 118.4, 117.5, 125.8, 119.4, 118.0, 114.5, 116.2, 133.8 | 146.3, 145.6, 150.7, 153.1, 152.6, 153.9, 119.9, 132.8 |
+| 32 / second | 143.5, 104.8, 95.5, 106.9, 107.6, 105.3, 98.5, 90.7 | 116.9, 103.3, 103.8, 109.5, 100.3, 105.5, 107.8, 77.6 |
+| 32 / third | 144.5, 144.0, 144.1, 143.9, 142.8, 80.5, 86.0, 97.2 | 146.1, 150.0, 148.9, 144.6, 110.4, 95.6, 90.6, 90.5 |
+| 8 | 162.1, 161.1, 163.3, 163.8, 162.9, 121.4, 124.5, 122.1 | 165.9, 168.7, 168.2, 168.4, 159.0, 121.8, 123.3, 123.1 |
+| 96 | 90.0, 70.2, 68.9, 72.2, 72.1, 69.9, 71.0, 63.5 | 81.3, 72.0, 71.8, 72.5, 72.8, 71.4, 60.9, 64.9 |
+
+The first 32-word run suggested a gain, but repeats and other lengths did not establish a stable material
+gain. The sketch is therefore not promoted into the library. Reproduce the experiment and the limited
+mixed-truncation check with:
+
+```bash
+HYPERPLANE_BENCH_BULK_INFO=1 dotnet run --project bench/DecisionThroughput -c Release -- "$HYPERPLANE_TEST_GGUF" "$HYPERPLANE_TEST_VULKAN_DEVICE" 8 30 32 8 4:1
+HYPERPLANE_BENCH_BULK_INFO=1 dotnet run --project bench/DecisionThroughput -c Release -- "$HYPERPLANE_TEST_GGUF" "$HYPERPLANE_TEST_VULKAN_DEVICE" 8 30 8 8 4:1
+HYPERPLANE_BENCH_BULK_INFO=1 dotnet run --project bench/DecisionThroughput -c Release -- "$HYPERPLANE_TEST_GGUF" "$HYPERPLANE_TEST_VULKAN_DEVICE" 8 30 96 8 8:5
+HYPERPLANE_BENCH_BULK_INFO=1 HYPERPLANE_BENCH_BULK_TRUNCATION_CHECK=1 dotnet run --project bench/DecisionThroughput -c Release -- "$HYPERPLANE_TEST_GGUF" "$HYPERPLANE_TEST_VULKAN_DEVICE"
+```
+
+No genuinely multi-sequence embedding reader with suitable model weights was configured locally: the
+available real embedding model is GGUF, the checked Python Torch installation is CPU-only without
+Transformers/embedding weights, and the local Ollama model is a chat model rather than a validated
+embedding reader. No external model or service was introduced.
+[DavidObando/Cider#50](https://github.com/DavidObando/Cider/issues/50) tracks an additive capability
+returning **per-row effective token counts** and, where supported, isolated multi-sequence native embedding
+evaluation. It should specify context/microbatch limits, per-row mixed-truncation and strict errors,
+cancellation/disposal and provenance, and test batched versus single-row vectors and metadata on real models
+and devices. Performance must be measured, not asserted in timing-sensitive unit tests. That upstream work,
+or an independently validated genuinely batch-efficient reader, remains necessary to establish the
+text-throughput acceptance criterion.
+
 ### Decision path, d=768
 
 On the same i7-13800H, Ubuntu 26.04.1 x64, .NET 10.0.15 and Gsharp.NET.Sdk 0.5.812, Release,
@@ -86,6 +199,14 @@ not budget cold binding, text embedding, wire parsing or other configurations. C
 linear in the question size; the small cache deliberately trades hit rate for bounded retention.
 
 ### Concurrent warm decisions
+
+At issue #33's baseline `03c51b9` and with the coalescing change, the same Release harness below
+(d=768, width 1, 400 decisions, 3 warmups, 8 iterations) measured prepared Choice at 37.5k/s versus
+78.8k/s on 1 versus 4 workers before, and 38.5k/s versus 81.9k/s after. These are one run per revision,
+not a statistical comparison. The vector path does not use the new reader: this documents the existing
+snapshot-based parallel path, not a claimed vector optimization. Requests are separate per worker; worker
+creation is timed and worker allocations are not measured. Shared-host load and the small synthetic head
+limit generalization.
 
 On the same CPU/runtime, Release builds before (`f83d24e`) and after moving content comparison out of
 the scorer gate used the same updated harness. Two paired runs in before/after/after/before order used

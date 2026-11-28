@@ -119,6 +119,8 @@ Read [`docs/DESIGN.md`](docs/DESIGN.md) for the math and [`docs/adr`](docs/adr) 
 - Reader identity is separate from the asserted embedding profile. Complete identities bind embedding cache keys;
   unknown custom readers use memory-only caching unless legacy profile-only keys are explicitly enabled. See the
   [Cider reader documentation](src/Hyperplane.Cider/README.md) for family provenance and compatibility details.
+- Shared text readers can opt into bounded concurrent batching with
+  [`CoalescingEmbedder`](src/Hyperplane/README.md#coalescing-concurrent-text-reads); the default remains serialized.
 - Host-built feature vectors are supported through explicit `features` tags. Choice/regression states are
   unit-projected (zero stays zero); callers manage per-feature scaling. Outcome stores use raw squared-L2
   coordinates instead. See [feature input and limitations](src/Hyperplane/README.md#host-built-feature-vectors).
