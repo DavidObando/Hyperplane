@@ -408,7 +408,6 @@ IDisposable {
                 let placement = llama.Placement
                 context = llama.ContextWindowTokens
                 if !placement.UsesGpu {
-                    backendName = "cider-native-0.1.34/llama.cpp/cpu"
                     deviceName = "cpu"
                 } else if placement.Devices.Length > 0 {
                     let devices = StringBuilder()
@@ -416,7 +415,6 @@ IDisposable {
                         let label = device.BackendName + "/" + device.Name + "/" + device.Description
                         devices.Append(label.Length.ToString(CultureInfo.InvariantCulture)).Append(":").Append(label)
                     }
-                    backendName = "cider-native-0.1.34/llama.cpp/" + placement.BackendLabel
                     deviceName = devices.ToString() + "/layers=" + llama.NGpuLayers.ToString(
                         CultureInfo.InvariantCulture
                     )
@@ -430,8 +428,17 @@ IDisposable {
             } else {
                 ""
             }
+            let backendConfiguration = if backend is LlamaEmbedder && packing.Length > 0 {
+                packing.Substring(1)
+            } else {
+                nil
+            }
             if packing.Length > 0 {
-                backendName = (backendName ?? "cider-backend") + packing
+                if backendName != nil {
+                    backendName += packing
+                } else if !(backend is LlamaEmbedder) {
+                    backendName = "cider-backend" + packing
+                }
             }
             identity = ReaderIdentity(
                 Digest(prov.ModelHash),
@@ -447,7 +454,8 @@ IDisposable {
                     "reject"
                 },
                 p,
-                opts.AddSpecialTokens
+                opts.AddSpecialTokens,
+                backendConfiguration
             )
             if assertVenn1 {
                 if p != Venn1PromptPrefix || (promptName != nil && promptName != "Classification") {

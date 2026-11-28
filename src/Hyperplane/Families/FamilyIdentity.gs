@@ -104,6 +104,9 @@ internal shared class FamilyIdentity {
         if !training && !embedding {
             return
         }
+        if !CompleteReaderIdentity(family.Report) {
+            throw InvalidOperationException("A family with incomplete reader identity cannot be saved")
+        }
         if verifiedIdentity == nil ||
             verifiedIdentity != family.Identity ||
             (training && !HasProvenance(family.Report)) ||
@@ -112,6 +115,10 @@ internal shared class FamilyIdentity {
                 "Family provenance no longer matches its parameters; refit or remove training_sha256, split_hashes, embedding_profile and reader_identity before saving"
             )
         }
+    }
+
+    public func HasIncompleteReaderIdentity(report JsonObject) bool {
+        return !Js.IsNull(report["reader_identity"]) && !CompleteReaderIdentity(report)
     }
 
     public func EmbeddingProfile(profile EmbedderProfile) JsonObject {
@@ -222,6 +229,9 @@ internal shared class FamilyIdentity {
             if !Js.IsNull(family.Report["reader_identity"]) && Js.Obj(family.Report["reader_identity"]) == nil {
                 throw InvalidDataException("Invalid family reader identity")
             }
+            if !CompleteReaderIdentity(family.Report) {
+                throw InvalidDataException("Incomplete family reader identity")
+            }
             if expected != family.Identity {
                 throw InvalidDataException("Family identity mismatch")
             }
@@ -321,6 +331,29 @@ internal shared class FamilyIdentity {
             digest.Add(row)
         }
         return digest.Finish()
+    }
+
+    private func CompleteReaderIdentity(report JsonObject) bool {
+        if Js.IsNull(report["reader_identity"]) {
+            return true
+        }
+        guard let value = Js.Obj(report["reader_identity"]) else {
+            return false
+        }
+        let identity = ReaderIdentity(
+            Js.Str(value["model_digest"]) ?? "",
+            Js.Str(value["pooling"]) ?? "",
+            Js.Int(value["dimensions"]) ?? 0,
+            Js.Str(value["backend"]),
+            Js.Str(value["device"]),
+            Js.Int(value["context"]),
+            Js.Int(value["batch_size"]),
+            Js.Str(value["truncation"]) ?? "",
+            Js.Str(value["prompt_prefix"]) ?? "",
+            Js.Bool(value["add_special_tokens"]) == true,
+            Js.Str(value["backend_configuration"])
+        )
+        return Js.Bool(value["complete"]) == true && identity.Complete
     }
 
     public func FromManifest(manifest JsonObject, report JsonObject) string {

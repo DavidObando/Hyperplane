@@ -11,6 +11,55 @@ import Xunit
 
 public class ScopedCalibrationTests {
     @Fact
+    public func IncompleteReaderScopedCalibrationDoesNotSurviveRestart() {
+        let home = Path.Combine(
+            Directory.GetCurrentDirectory(),
+            "incomplete-reader-calibration-" + Guid.NewGuid().ToString("N")
+        )
+        try {
+            let identity = ReaderIdentity("digest", "last", 8, nil, "cpu", 2048, 2048, "truncate", "", true)
+            let service = DecisionService(HeadBundle.Heuristic(8), IdentifiedReader(identity), home)
+            let question = JsonObject()
+            question["family"] = "binary"
+            question["type"] = "Choice"
+            question["instructions_vec"] = Js.FromVector([]float32{1, 0, 0, 0, 0, 0, 0, 0})
+            let options = JsonArray()
+            let first = JsonObject()
+            first["label"] = "a"
+            first["vector"] = Js.FromVector([]float32{1, 0, 0, 0, 0, 0, 0, 0})
+            Js.Add(options, first)
+            let second = JsonObject()
+            second["label"] = "b"
+            second["vector"] = Js.FromVector([]float32{0, 1, 0, 0, 0, 0, 0, 0})
+            Js.Add(options, second)
+            question["options"] = options
+            let texts = JsonArray()
+            let targets = JsonArray()
+            for i in 0 ... 200 {
+                Js.Add(texts, JsonValue.Create("state-$i"))
+                Js.Add(targets, JsonValue.Create(i % 2))
+            }
+            let states = JsonObject()
+            states["texts"] = texts
+            let body = JsonObject()
+            body["question"] = question
+            body["method"] = "none"
+            body["states"] = states
+            body["targets"] = targets
+            let report = service.RegisterScopedCalibration("binary", body)
+            Assert.True(Js.Bool(report["installed"])!!)
+            Assert.NotNull(service.ScopedCalibrationReport("binary"))
+
+            let reopened = DecisionService(HeadBundle.Heuristic(8), IdentifiedReader(identity), home)
+            Assert.Null(reopened.ScopedCalibrationReport("binary"))
+        } finally {
+            if Directory.Exists(home) {
+                Directory.Delete(home, true)
+            }
+        }
+    }
+
+    @Fact
     public func DiagnosticsReportActualCalibrationApplicability() {
         let events = List[DecisionDiagnostic]()
         let service = DecisionService(
