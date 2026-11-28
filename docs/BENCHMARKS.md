@@ -69,6 +69,10 @@ The coalescer used maximum batch 4, queue 32 and 5 ms collection delay.
 | Default serialized reader | 108.62, 109.34 |
 | Coalescing reader | 122.24, 119.55 |
 
+After adding the pre-dispatch cancellation check, a second run with the same warmup and order measured
+118.02 and 127.40 decisions/s serialized, versus 120.77 and 127.32 coalesced. The variation illustrates
+why these short runs cannot establish a stable speedup or a small performance difference.
+
 These are paired observations on a shared host, not a guarantee or a hardware/reader parity claim. Results
 depend on text lengths, backend batch behavior, scheduling, GPU clocks and other load. Both modes use the
 same reader and include decision/metadata construction, but exclude loading and worker creation.

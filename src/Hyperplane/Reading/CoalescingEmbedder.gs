@@ -38,6 +38,7 @@ public class CoalescingEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability,
     private let maximumBatchSize int32
     private let delay TimeSpan
     private var disposed bool = false
+    internal var DispatchProbe Action[string]? = nil
 
     public init(inner IEmbedder, maximumBatchSize int32 = 32, queueCapacity int32 = 256, delayMilliseconds int32 = 2) {
         if maximumBatchSize < 1 {
@@ -198,6 +199,34 @@ public class CoalescingEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability,
             if batch.Count == 0 {
                 continue
             }
+            DispatchProbe?.Invoke("before-selection")
+            lock gate {
+                if disposed {
+                    for request in batch {
+                        request.Completion.TrySetException(ObjectDisposedException("CoalescingEmbedder"))
+                    }
+                    batch.Clear()
+                    count = 0
+                } else {
+                    var kept = 0
+                    count = 0
+                    for i in 0 ... batch.Count {
+                        let request = batch[i]
+                        if request.Token.IsCancellationRequested {
+                            request.Completion.TrySetCanceled(request.Token)
+                        } else {
+                            batch[kept] = request
+                            kept += 1
+                            count += request.Texts.Length
+                        }
+                    }
+                    batch.RemoveRange(kept, batch.Count - kept)
+                }
+            }
+            DispatchProbe?.Invoke("after-selection")
+            if batch.Count == 0 {
+                continue
+            }
             try {
                 let texts = List[string](count)
                 var withInfo = false
@@ -243,6 +272,7 @@ public class CoalescingEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability,
             }
         }
         if cancel {
+            DispatchProbe?.Invoke("disposing")
             shutdown.Cancel()
         }
         worker.GetAwaiter().GetResult()

@@ -9,7 +9,10 @@ import Xunit
 public class CoalescingProbe : IEmbedderWithInfo, IReaderIdentity {
     public let Entered ManualResetEventSlim = ManualResetEventSlim(false)
     public let Resume ManualResetEventSlim = ManualResetEventSlim(false)
+    public let SecondEntered ManualResetEventSlim = ManualResetEventSlim(false)
+    public let SecondResume ManualResetEventSlim = ManualResetEventSlim(false)
     public var Calls int32 = 0
+    public var BlockSecond bool = false
     public var Fail bool = false
     public var WrongCount bool = false
     public var LastTexts[]string = []string{}
@@ -39,6 +42,9 @@ public class CoalescingProbe : IEmbedderWithInfo, IReaderIdentity {
         if call == 1 {
             Entered.Set()
             Resume.Wait(cancellationToken)
+        } else if call == 2 && BlockSecond {
+            SecondEntered.Set()
+            SecondResume.Wait(cancellationToken)
         }
         if Fail {
             throw InvalidOperationException("reader failure")
@@ -66,6 +72,212 @@ public class CoalescingProbe : IEmbedderWithInfo, IReaderIdentity {
 }
 
 public class CoalescingEmbedderTests {
+    private async func Read(
+        reader CoalescingEmbedder,
+        texts[]string,
+        withInfo bool,
+        token CancellationToken = default(CancellationToken)
+    )[]EmbeddingRow {
+        if withInfo {
+            return await reader.EmbedWithInfoAsync(texts, token).ConfigureAwait(false)
+        }
+        let vectors = await reader.EmbedAsync(texts, token).ConfigureAwait(false)
+        return EmbeddingInformation.Wrap(vectors)
+    }
+
+    @Fact
+    public func CancellationAfterDequeueFiltersOnlyCancelledRows() {
+        for withInfo in[]bool{false, true} {
+            let inner = CoalescingProbe()
+            using let reader = CoalescingEmbedder(inner, 5, 8, 1000)
+            using let reached = ManualResetEventSlim()
+            using let resume = ManualResetEventSlim()
+            using let cancellation = CancellationTokenSource()
+            let barrier = Read(reader, []string{"x", "x", "x", "x", "x"}, withInfo)
+            Assert.True(inner.Entered.Wait(TimeSpan.FromSeconds(5)))
+            reader.DispatchProbe = (phase string) -> {
+                if phase == "before-selection" {
+                    reached.Set()
+                    if !resume.Wait(TimeSpan.FromSeconds(10)) {
+                        throw TimeoutException()
+                    }
+                }
+            }
+            let first = Read(reader, []string{"a", "bb"}, withInfo)
+            let cancelled = Read(reader, []string{"discard"}, withInfo, cancellation.Token)
+            let last = Read(reader, []string{"ccc", "dddd"}, withInfo)
+            inner.Resume.Set()
+            try {
+                Assert.True(reached.Wait(TimeSpan.FromSeconds(5)))
+                cancellation.Cancel()
+                Assert.ThrowsAny[OperationCanceledException](() -> cancelled.GetAwaiter().GetResult())
+            } finally {
+                resume.Set()
+            }
+            let a = first.GetAwaiter().GetResult()
+            let b = last.GetAwaiter().GetResult()
+            barrier.GetAwaiter().GetResult()
+            Assert.Equal([]string{"a", "bb", "ccc", "dddd"}, inner.LastTexts)
+            Assert.Equal(2, inner.Calls)
+            Assert.Equal(1.0F, a[0].Vector[0])
+            Assert.Equal(2.0F, a[1].Vector[0])
+            Assert.Equal(3.0F, b[0].Vector[0])
+            Assert.Equal(4.0F, b[1].Vector[0])
+            if withInfo {
+                Assert.Equal(1, a[0].Info!!.TokenCount)
+                Assert.Equal(2, a[1].Info!!.TokenCount)
+                Assert.Equal(3, b[0].Info!!.TokenCount)
+                Assert.Equal(4, b[1].Info!!.TokenCount)
+                Assert.True(b[1].Info!!.Truncated!!)
+            }
+        }
+    }
+
+    @Fact
+    public func EntireDequeuedBatchCancelledBeforeDispatchSkipsReader() {
+        for withInfo in[]bool{false, true} {
+            let inner = CoalescingProbe()
+            inner.Resume.Set()
+            let reader = CoalescingEmbedder(inner, 1, 1, 0)
+            using let reached = ManualResetEventSlim()
+            using let resume = ManualResetEventSlim()
+            using let selected = ManualResetEventSlim()
+            using let cancellation = CancellationTokenSource()
+            reader.DispatchProbe = (phase string) -> {
+                if phase == "before-selection" {
+                    reached.Set()
+                    if !resume.Wait(TimeSpan.FromSeconds(10)) {
+                        throw TimeoutException()
+                    }
+                } else if phase == "after-selection" {
+                    selected.Set()
+                }
+            }
+            let cancelled = Read(reader, []string{"cancelled"}, withInfo, cancellation.Token)
+            try {
+                Assert.True(reached.Wait(TimeSpan.FromSeconds(5)))
+                cancellation.Cancel()
+                Assert.ThrowsAny[OperationCanceledException](() -> cancelled.GetAwaiter().GetResult())
+            } finally {
+                resume.Set()
+            }
+            Assert.True(selected.Wait(TimeSpan.FromSeconds(5)))
+            reader.Dispose()
+            Assert.Equal(0, inner.Calls)
+        }
+    }
+
+    @Fact
+    public func CancellationAfterSelectionDoesNotCorruptSurvivingRows() {
+        for withInfo in[]bool{false, true} {
+            let inner = CoalescingProbe()
+            using let reader = CoalescingEmbedder(inner, 3, 8, 1000)
+            using let reached = ManualResetEventSlim()
+            using let resume = ManualResetEventSlim()
+            using let cancellation = CancellationTokenSource()
+            let barrier = Read(reader, []string{"x", "x", "x"}, withInfo)
+            Assert.True(inner.Entered.Wait(TimeSpan.FromSeconds(5)))
+            reader.DispatchProbe = (phase string) -> {
+                if phase == "after-selection" {
+                    reached.Set()
+                    if !resume.Wait(TimeSpan.FromSeconds(10)) {
+                        throw TimeoutException()
+                    }
+                }
+            }
+            let first = Read(reader, []string{"a"}, withInfo)
+            let cancelled = Read(reader, []string{"discard"}, withInfo, cancellation.Token)
+            let last = Read(reader, []string{"bbbb"}, withInfo)
+            inner.Resume.Set()
+            try {
+                Assert.True(reached.Wait(TimeSpan.FromSeconds(5)))
+                cancellation.Cancel()
+                Assert.ThrowsAny[OperationCanceledException](() -> cancelled.GetAwaiter().GetResult())
+            } finally {
+                resume.Set()
+            }
+            let a = first.GetAwaiter().GetResult()
+            let b = last.GetAwaiter().GetResult()
+            barrier.GetAwaiter().GetResult()
+            Assert.Equal([]string{"a", "discard", "bbbb"}, inner.LastTexts)
+            Assert.Equal(2, inner.Calls)
+            Assert.Equal(1.0F, a[0].Vector[0])
+            Assert.Equal(4.0F, b[0].Vector[0])
+            if withInfo {
+                Assert.Equal(1, a[0].Info!!.TokenCount)
+                Assert.Equal(4, b[0].Info!!.TokenCount)
+                Assert.True(b[0].Info!!.Truncated!!)
+            }
+        }
+    }
+
+    @Fact
+    public func CancellationAfterReaderDispatchDoesNotCancelSharedWork() {
+        for withInfo in[]bool{false, true} {
+            let inner = CoalescingProbe()
+            using let reader = CoalescingEmbedder(inner, 3, 8, 1000)
+            using let cancellation = CancellationTokenSource()
+            let barrier = Read(reader, []string{"x", "x", "x"}, withInfo)
+            Assert.True(inner.Entered.Wait(TimeSpan.FromSeconds(5)))
+            let first = Read(reader, []string{"a"}, withInfo)
+            let cancelled = Read(reader, []string{"discard"}, withInfo, cancellation.Token)
+            let last = Read(reader, []string{"bbbb"}, withInfo)
+            inner.BlockSecond = true
+            inner.Resume.Set()
+            try {
+                Assert.True(inner.SecondEntered.Wait(TimeSpan.FromSeconds(5)))
+                cancellation.Cancel()
+                Assert.ThrowsAny[OperationCanceledException](() -> cancelled.GetAwaiter().GetResult())
+            } finally {
+                inner.SecondResume.Set()
+            }
+            let a = first.GetAwaiter().GetResult()
+            let b = last.GetAwaiter().GetResult()
+            barrier.GetAwaiter().GetResult()
+            Assert.Equal([]string{"a", "discard", "bbbb"}, inner.LastTexts)
+            Assert.Equal(2, inner.Calls)
+            Assert.Equal(1.0F, a[0].Vector[0])
+            Assert.Equal(4.0F, b[0].Vector[0])
+            if withInfo {
+                Assert.Equal(1, a[0].Info!!.TokenCount)
+                Assert.Equal(4, b[0].Info!!.TokenCount)
+            }
+        }
+    }
+
+    @Fact
+    public func DisposalBeforeSelectionCompletesDequeuedBatchWithoutCallingReader() {
+        for withInfo in[]bool{false, true} {
+            let inner = CoalescingProbe()
+            inner.Resume.Set()
+            let reader = CoalescingEmbedder(inner, 1, 1, 0)
+            using let reached = ManualResetEventSlim()
+            using let resume = ManualResetEventSlim()
+            using let disposing = ManualResetEventSlim()
+            reader.DispatchProbe = (phase string) -> {
+                if phase == "before-selection" {
+                    reached.Set()
+                    if !resume.Wait(TimeSpan.FromSeconds(10)) {
+                        throw TimeoutException()
+                    }
+                } else if phase == "disposing" {
+                    disposing.Set()
+                }
+            }
+            let waiting = Read(reader, []string{"pending"}, withInfo)
+            Assert.True(reached.Wait(TimeSpan.FromSeconds(5)))
+            let disposal = TestWorker.Run(() -> reader.Dispose())
+            try {
+                Assert.True(disposing.Wait(TimeSpan.FromSeconds(5)))
+            } finally {
+                resume.Set()
+            }
+            disposal.GetAwaiter().GetResult()
+            Assert.Throws[ObjectDisposedException](() -> waiting.GetAwaiter().GetResult())
+            Assert.Equal(0, inner.Calls)
+        }
+    }
+
     @Fact
     public func PreservesOrderMetadataAndIdentityAcrossCalls() {
         let inner = CoalescingProbe()

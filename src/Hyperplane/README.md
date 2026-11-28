@@ -323,9 +323,10 @@ for space retain their own inputs/results. The delay (0..1000 ms) is the maximum
 worker starts a batch, not a bound on total queue or reader latency. Choose limits compatible with the
 backend's token/context limits; a combined batch can fail where smaller separate calls succeed.
 
-Sync and async callers can mix. A canceled waiter stops waiting independently; already dispatched shared work
-continues for other waiters, and canceled queued work is skipped. A reader failure is delivered to every
-request in that batch; subsequent batches can continue. Disposing rejects queued/new work and requests
+Sync and async callers can mix. A canceled waiter stops waiting independently. At dispatch, each collected
+request is checked for cancellation and canceled requests are omitted; cancellation racing with or after that
+check may still reach the reader. Shared work already selected continues for other waiters. A reader failure
+is delivered to every request in that batch; subsequent batches can continue. Disposing rejects queued/new work and requests
 cooperative cancellation of active work, then waits for the worker; an uncooperative reader can delay disposal.
 The wrapper uses the inner **synchronous** methods on its worker even for async callers. There is no guarantee
 batching improves performance: measure with your reader, concurrency and text sizes. See
