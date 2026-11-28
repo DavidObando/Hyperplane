@@ -764,8 +764,13 @@ public class ScopedCalibrationTests {
         let states = JsonArray()
         let targets = JsonArray()
         for i in 0 ... 200 {
-            Js.Add(states, Js.FromVector(vectors[i % 8]))
-            Js.Add(targets, JsonValue.Create((i / 8) % 2))
+            let state = [768]float32
+            state[i % 8] = 1.0F
+            state[i + 8] = 0.001F
+            Js.Add(states, Js.FromVector(state))
+            Js.Add(states, Js.FromVector(state))
+            Js.Add(targets, JsonValue.Create(0))
+            Js.Add(targets, JsonValue.Create(1))
         }
         let body = JsonObject()
         body["question"] = Js.Clone(question)
