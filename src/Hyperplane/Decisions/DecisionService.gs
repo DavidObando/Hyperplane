@@ -527,6 +527,42 @@ public class DecisionService {
         return nil
     }
 
+    private func TrackReaderIdentity(
+        state StateValue,
+        asserted ReaderIdentity?,
+        ref embeddedReader ReaderIdentity?,
+        ref allTextReadersKnown bool
+    ) {
+        if state.InputKind != "text" {
+            return
+        }
+        guard let actual = state.ReaderIdentity else {
+            allTextReadersKnown = false
+            if asserted != nil {
+                throw ContractError(
+                    "reader_identity_unverifiable",
+                    "Cannot assert reader_identity when training text was embedded by an unidentified reader"
+                )
+            }
+            return
+        }
+        if let expected = asserted {
+            if CanonicalJson.Serialize(actual.ToJson()) != CanonicalJson.Serialize(expected.ToJson()) {
+                throw ContractError(
+                    "reader_identity_mismatch",
+                    "reader_identity does not match the reader used to embed training text"
+                )
+            }
+        }
+        if let previous = embeddedReader {
+            if CanonicalJson.Serialize(previous.ToJson()) != CanonicalJson.Serialize(actual.ToJson()) {
+                throw ContractError("reader_identity_mismatch", "Training text was embedded by different readers")
+            }
+        } else {
+            embeddedReader = actual
+        }
+    }
+
     // ---- Reading -------------------------------------------------------------------------------------------
 
     public func Embed(texts[]string, cancellationToken CancellationToken = default(CancellationToken))[][]float32 {
@@ -833,7 +869,7 @@ public class DecisionService {
         let bytes = List[byte](Hashing.Float32Bytes(rows))
         bytes.AddRange(Encoding.UTF8.GetBytes(CanonicalJson.Serialize(key)))
         let indexReader = if values.InputKind == "text" {
-            ActualReaderIdentity()
+            values.ReaderIdentity
         } else {
             nil
         }
@@ -2114,6 +2150,8 @@ public class DecisionService {
         let optionVectors = [options.Count][]float32
         let optionTexts = [options.Count]string
         var anyOptionText = false
+        var embeddedReader ReaderIdentity? = nil
+        var allTextReadersKnown = true
         let lookup = Dictionary[string, int32]()
         for i in 0 ... options.Count {
             guard let option = Js.Obj(options[i]) else {
@@ -2123,7 +2161,9 @@ public class DecisionService {
                 throw ContractError("family_examples", "Each option needs a label and a vector")
             }
             labels[i] = IdText(option["label"])
-            optionVectors[i] = Single(Vector(option["vector"]))
+            let optionState = Vector(option["vector"])
+            TrackReaderIdentity(optionState, assertedReader, ref embeddedReader, ref allTextReadersKnown)
+            optionVectors[i] = Single(optionState)
             optionTexts[i] = InputText(option["vector"]) ?? ""
             anyOptionText = anyOptionText || optionTexts[i].Length > 0
             lookup[labels[i]] = i
@@ -2179,6 +2219,7 @@ public class DecisionService {
             }
             target[i] = lookup[label]
             let state = VectorForFeatures(example["state"], nil, 512, OperationScope.Token, featureTag)
+            TrackReaderIdentity(state, assertedReader, ref embeddedReader, ref allTextReadersKnown)
             CheckFeatureTags(featureTag, state.Tag)
             let original = Single(state)
             originalTexts[i] = InputText(example["state"]) ?? ""
@@ -2201,26 +2242,9 @@ public class DecisionService {
                 g[i] = id
             }
         }
-        if let asserted = assertedReader {
-            let textInputs = trainingInputKind != "vector" ||
-                anyOptionText ||
-                InputText(body["instructions_vec"]) != nil
-            if textInputs {
-                guard let actual = ActualReaderIdentity() else {
-                    throw ContractError(
-                        "reader_identity_unverifiable",
-                        "Cannot assert reader_identity when training text was embedded by an unidentified reader"
-                    )
-                }
-                if CanonicalJson.Serialize(actual.ToJson()) != CanonicalJson.Serialize(asserted.ToJson()) {
-                    throw ContractError(
-                        "reader_identity_mismatch",
-                        "reader_identity does not match the reader used to embed training text"
-                    )
-                }
-            }
-        }
-        let question = Single(Vector(body["instructions_vec"]))
+        let questionState = Vector(body["instructions_vec"])
+        TrackReaderIdentity(questionState, assertedReader, ref embeddedReader, ref allTextReadersKnown)
+        let question = Single(questionState)
         let split = SplitOf(Js.Get(body, "split"), examples.Count, true)
         var folds = 5
         var maxEpochs = 24
@@ -2398,8 +2422,10 @@ public class DecisionService {
         }
         if trainingInputKind != "vector" || anyOptionText || InputText(body["instructions_vec"]) != nil {
             if assertedReader == nil {
-                if let identity = ActualReaderIdentity() {
-                    family.Report["reader_identity"] = identity.ToJson()
+                if allTextReadersKnown {
+                    if let identity = embeddedReader {
+                        family.Report["reader_identity"] = identity.ToJson()
+                    }
                 }
             }
         }

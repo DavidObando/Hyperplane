@@ -51,6 +51,43 @@ public class FamilyServiceTests {
     }
 
     @Fact
+    public func ChoiceFamilyTracksTheReaderUsedForEveryTextInput() {
+        let first = Identity()
+        let second = ReaderIdentity("other-digest", "last", 8, "cpu", "cpu", 2048, 2048, "truncate", "", true)
+        let reader = ChangingIdentifiedReader(first)
+        let service = DecisionService(HeadBundle.Heuristic(8), reader)
+        let body = ChoiceBody("linear")
+        body["reader_identity"] = first.ToJson()
+        body["examples"]!![0]!!["state"] = "embedded by first reader"
+        reader.SwitchOnCall = 1
+        reader.NextIdentity = second
+        let report = service.RegisterFamily("asserted", body)
+        Assert.Equal("digest", Js.Str(report["reader_identity"]!!["model_digest"]))
+
+        let inferredReader = ChangingIdentifiedReader(first)
+        let inferredService = DecisionService(HeadBundle.Heuristic(8), inferredReader)
+        let inferred = ChoiceBody("linear")
+        inferred["examples"]!![0]!!["state"] = "embedded by first reader"
+        inferredReader.SwitchOnCall = 1
+        inferredReader.NextIdentity = second
+        let inferredReport = inferredService.RegisterFamily("inferred", inferred)
+        Assert.Equal("digest", Js.Str(inferredReport["reader_identity"]!!["model_digest"]))
+
+        let mixedReader = ChangingIdentifiedReader(first)
+        let mixedService = DecisionService(HeadBundle.Heuristic(8), mixedReader)
+        let mixed = ChoiceBody("linear")
+        mixed["reader_identity"] = first.ToJson()
+        mixed["examples"]!![0]!!["state"] = "embedded by first reader"
+        mixed["instructions_vec"] = "embedded by second reader"
+        mixedReader.SwitchOnCall = 1
+        mixedReader.NextIdentity = second
+        Assert.Equal(
+            "reader_identity_mismatch",
+            Assert.Throws[ContractError](() -> mixedService.RegisterFamily("mixed", mixed)).Code
+        )
+    }
+
+    @Fact
     public func CallerAssertedReaderIdentityChangesVectorFamilyIdentity() {
         let service = Service()
         let first = ChoiceBody("linear")
@@ -262,6 +299,21 @@ public class FamilyServiceTests {
         reader.SwitchOnCall = reader.Calls + 2
         question["family"] = "second"
         Assert.Equal("reader_identity_mismatch", Assert.Throws[ContractError](() -> service.Decide(request)).Code)
+
+        reader.Identity = first
+        reader.SwitchOnCall = reader.Calls + 1
+        let index = service.RegisterIndex(
+            Js.Parse("{\"texts\":[\"indexed first\",\"indexed second\"]}"),
+            Js.Parse("[\"first\",\"second\"]")
+        )
+        let indexQuestion = JsonObject()
+        indexQuestion["type"] = "IndexApply"
+        indexQuestion["family"] = "first"
+        indexQuestion["instructions_vec"] = Js.FromVector(Option(0))
+        indexQuestion["options"] = Options()
+        indexQuestion["require_reader_match"] = true
+        let streamed = List[string](service.StreamIndex(index, indexQuestion))
+        Assert.Equal(2, Js.Parse(streamed[0])!!["rows"]!!.AsArray().Count)
     }
 
     @Fact
