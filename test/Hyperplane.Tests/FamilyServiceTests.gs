@@ -135,6 +135,33 @@ public class FamilyServiceTests {
     }
 
     @Fact
+    public func CallerAssertedReaderIdentityPersistsAndReloadsWithProvenance() {
+        let home = Home()
+        try {
+            let service = Service(home)
+            let body = ChoiceBody("linear")
+            body["reader_identity"] = Identity().ToJson()
+            let report = service.RegisterFamily("asserted-persisted", body)
+            let storedPath = Path.Combine(
+                home,
+                "registry",
+                "families",
+                Hashing.Sha256Hex("asserted-persisted") + ".json"
+            )
+            let stored = Js.Parse(File.ReadAllText(storedPath))!!
+            Assert.Equal("caller_asserted", Js.Str(stored["reader_identity_source"]))
+
+            let reopened = Service(home)
+            let family = reopened.Family("asserted-persisted")!!
+            Assert.Equal(Js.Str(report["identity"]), family.Identity)
+            Assert.Equal("caller_asserted", Js.Str(family.Report["reader_identity_source"]))
+            Assert.Equal("digest", Js.Str(family.Report["reader_identity"]!!["model_digest"]))
+        } finally {
+            Directory.Delete(home, true)
+        }
+    }
+
+    @Fact
     public func CallerReaderIdentityRejectsMalformedAndUnknownFields() {
         let service = Service()
         let incomplete = ChoiceBody("linear")
