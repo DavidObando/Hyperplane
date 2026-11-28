@@ -337,6 +337,105 @@ public class PointwiseTests {
     }
 
     @Fact
+    public func InvalidStoredParametersAreQuarantinedButConstructorStillRejectsThem() {
+        let home = Path.Combine(Environment.CurrentDirectory, "pointwise-corruption-" + Guid.NewGuid().ToString("N"))
+        Directory.CreateDirectory(home)
+        try {
+            let tag = VectorTag(Profile().Id, Profile().Revision, "features", 4, []string{"a", "b", "c", "d"})
+            let family = PointwiseFamily("model", tag, [12]float64, 0.0, 1.0, false, JsonObject())
+            for temperature in[]float64{0.0, -1.0, Double.NaN, Double.PositiveInfinity, Double.NegativeInfinity} {
+                Assert.Throws[ArgumentException](
+                    () -> PointwiseFamily("model", tag, [12]float64, 0.0, temperature, false, JsonObject())
+                )
+            }
+            let badWeights = [12]float64
+            badWeights[0] = Double.NaN
+            Assert.Throws[ArgumentException](
+                () -> PointwiseFamily("model", tag, badWeights, 0.0, 1.0, false, JsonObject())
+            )
+            Assert.Throws[ArgumentException](
+                () -> PointwiseFamily("model", tag, [12]float64, Double.PositiveInfinity, 1.0, false, JsonObject())
+            )
+            for value in[]string{"0", "-1", "1e999", "-1e999", "weight-nan", "weight-inf", "intercept-nan"} {
+                let directory = Path.Combine(home, value)
+                let store = FamilyStore(directory)
+                let manifest = store.Commit(family)
+                let path = Path.Combine(directory, store.Key("model") + ".json")
+                let basePath = Path.Combine(directory, Js.Str(manifest["generation"])!!)
+                if value.StartsWith("weight") || value == "intercept-nan" {
+                    let flat = [13]float64
+                    if value == "weight-nan" {
+                        flat[0] = Double.NaN
+                    }
+                    if value == "weight-inf" {
+                        flat[1] = Double.PositiveInfinity
+                    }
+                    if value == "intercept-nan" {
+                        flat[12] = Double.NaN
+                    }
+                    manifest["weights"]!!["sha256"] = FamilyArrays.WriteFloat64(basePath + ".pointwise.f64", flat)
+                } else {
+                    manifest["temperature"] = Js.Parse(value)
+                }
+                File.WriteAllText(path, manifest.ToJsonString())
+                Assert.Throws[InvalidDataException](() -> PointwiseFamily.Load(manifest, basePath))
+                let events = List[DecisionDiagnostic]()
+                let loader = FamilyFormats.Loader(HeadBundle.Heuristic(4).Head)
+                Assert.Empty(store.LoadAllWithStatus(loader, events))
+                Assert.Equal("quarantined", Assert.Single(events).Status)
+                Assert.False(File.Exists(path))
+                Assert.Single(Directory.GetFiles(directory, "*.invalid"))
+                events.Clear()
+                Assert.Empty(store.LoadAllWithStatus(loader, events))
+                Assert.Empty(events)
+            }
+        } finally {
+            Directory.Delete(home, true)
+        }
+    }
+
+    @Fact
+    public func FeatureIndexRankMatchesInlineForNonUnitAndZeroVectors() {
+        let profile = Profile()
+        let service = DecisionService(HeadBundle.Heuristic(4), nil, nil, profile)
+        let tag = VectorTag(profile.Id, profile.Revision, "features", 4, []string{"a", "b", "c", "d"})
+        let weights = [12]float64
+        weights[4] = 2.0
+        weights[5] = -3.0
+        weights[8] = 1.5
+        let family = PointwiseFamily("features", tag, weights, 0.2, 1.0, false, JsonObject())
+        service.CommitFamily(family)
+        let candidates = [][]float32{[]float32{2, 3, 4, 5}, []float32{0, 0, 0, 0}, []float32{-8, 2, 1, 3}}
+        let context = []float32{3, 0, 4, 0}
+        let ids = Js.FromStrings([]string{"first", "zero", "last"})
+        let state = JsonObject()
+        state["vectors"] = Js.FromMatrix(candidates)
+        state["tag"] = tag.ToJson()
+        let question = JsonObject()
+        question["type"] = "Rank"
+        question["family"] = "features"
+        question["context"] = Js.FromVector(context)
+        question["ids"] = Js.Clone(ids)
+        let request = JsonObject()
+        request["state"] = state
+        let questions = JsonObject()
+        questions["ranking"] = question
+        request["questions"] = questions
+        let inline = service.Decide(request)["answers"]!!["ranking"]!!["rows"]!!.AsArray()
+        let handle = service.RegisterIndex(state, ids)
+        let stored = service.Index(handle)
+        for i in 0 ... candidates.Length {
+            Assert.Equal(VectorMath.Normalize(candidates[i]), stored.Vectors[i])
+            let row = inline.Single(item -> Js.Str(item["id"]) == Js.Str(ids[i]))
+            Assert.Equal(family.Probability(context, candidates[i]), Js.Num(row["probability"])!!)
+        }
+        request["state"] = Js.Parse("{\"index_ref\":\"$handle\"}")
+        question.Remove("ids")
+        let indexed = service.Decide(request)["answers"]!!["ranking"]!!["rows"]!!.AsArray()
+        Assert.Equal(Js.Write(inline), Js.Write(indexed))
+    }
+
+    @Fact
     public func ProbabilitiesMatchOutcomesOnUnseenContextsAndCandidates() {
         let rng = Random(341)
         let contexts = List[[]float32]()

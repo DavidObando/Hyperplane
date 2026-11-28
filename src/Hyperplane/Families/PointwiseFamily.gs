@@ -204,6 +204,9 @@ public class PointwiseFamily : IFamily {
                 throw InvalidDataException("Pointwise dimensions disagree")
             }
             let flat = FamilyArrays.ReadFloat64(basePath + ".pointwise.f64", 3 * dims + 1, Js.Str(metadata["sha256"]))
+            if !Double.IsFinite(t) || t <= 0 || !VectorMath.IsFinite64(flat) {
+                throw InvalidDataException("Invalid stored pointwise parameters")
+            }
             let w = [3 * dims]float64
             Array.Copy(flat, w, w.Length)
             let family = PointwiseFamily(name, tag, w, flat[w.Length], t, calibrated, report)
