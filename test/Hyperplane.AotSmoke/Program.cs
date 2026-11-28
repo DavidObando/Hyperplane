@@ -98,6 +98,11 @@ Check("JSON writer retains exact parsed numbers",
 
 // 2. Deterministic embedder.
 var embedder = new DeterministicEmbedder(Dims);
+using (var coalescing = new CoalescingEmbedder(embedder, 2, 4, 0))
+{
+    var vectors = coalescing.Embed(new[] { "one", "two", "three" });
+    Check("coalescing reader", vectors.Length == 3 && vectors.All(v => v.Length == Dims));
+}
 var embedded = embedder.Embed(new[] { "alpha", "beta", "The invoice is overdue" });
 Line("embed.profile", embedder.Profile.Id);
 Line("embed.sha256", Hashing.Sha256Hex(Hashing.Float32Bytes(embedded)));

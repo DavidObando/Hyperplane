@@ -54,6 +54,30 @@ Options: `--suite geometric,head,family,family-decide`, `--dims`, `--clusters`, 
 
 ## Results
 
+### Coalescing real text decisions
+
+On an i7-13800H and RTX 4060 Laptop GPU, Ubuntu 26.04.1, .NET 10.0.15, Cider.Native 0.1.33
+llama.cpp Vulkan (`Vulkan1`), the following Release run used a BF16 EmbeddingGemma-2 GGUF with its
+experimental Cider profile, mean pooling and no explicit prompt prefix. A synthetic heuristic head scored
+four fixed texts (each sentence repeated eight times), with four dedicated workers and 200 decisions per
+run. One shared GPU reader was reused in both modes; question registration and model loading were excluded.
+Each mode got a 200-decision warmup, then runs were ordered serialized/coalesced/coalesced/serialized.
+The coalescer used maximum batch 4, queue 32 and 5 ms collection delay.
+
+| Mode | Decisions/s, two runs |
+|---|---:|
+| Default serialized reader | 108.62, 109.34 |
+| Coalescing reader | 122.24, 119.55 |
+
+These are paired observations on a shared host, not a guarantee or a hardware/reader parity claim. Results
+depend on text lengths, backend batch behavior, scheduling, GPU clocks and other load. Both modes use the
+same reader and include decision/metadata construction, but exclude loading and worker creation.
+Shorter texts or other devices can erase the gain. Repeat with:
+
+```bash
+dotnet run --project bench/DecisionThroughput -c Release -- "$HYPERPLANE_TEST_GGUF" "$HYPERPLANE_TEST_VULKAN_DEVICE"
+```
+
 ### Decision path, d=768
 
 On the same i7-13800H, Ubuntu 26.04.1 x64, .NET 10.0.15 and Gsharp.NET.Sdk 0.5.812, Release,
@@ -86,6 +110,14 @@ not budget cold binding, text embedding, wire parsing or other configurations. C
 linear in the question size; the small cache deliberately trades hit rate for bounded retention.
 
 ### Concurrent warm decisions
+
+At issue #33's baseline `03c51b9` and with the coalescing change, the same Release harness below
+(d=768, width 1, 400 decisions, 3 warmups, 8 iterations) measured prepared Choice at 37.5k/s versus
+78.8k/s on 1 versus 4 workers before, and 38.5k/s versus 81.9k/s after. These are one run per revision,
+not a statistical comparison. The vector path does not use the new reader: this documents the existing
+snapshot-based parallel path, not a claimed vector optimization. Requests are separate per worker; worker
+creation is timed and worker allocations are not measured. Shared-host load and the small synthetic head
+limit generalization.
 
 On the same CPU/runtime, Release builds before (`f83d24e`) and after moving content comparison out of
 the scorer gate used the same updated harness. Two paired runs in before/after/after/before order used

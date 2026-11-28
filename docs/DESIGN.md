@@ -175,6 +175,8 @@ the family in, rebinding prepared questions that name it.
 Embedding (including inline question text), fitting and scoring occur outside the registry lock. Each
 question/stream captures a consistent family/scorer snapshot; a concurrent commit/delete affects subsequent
 snapshots, not work already in flight. Reader calls use a separate lock for non-thread-safe embedders.
+The opt-in `CoalescingEmbedder` instead owns one serial reader worker and admits concurrent service reads;
+its bounded queue, cancellation and ownership rules are documented in the library README.
 Writers serialize with each other, but weight staging, question rebinding and calibration serialization are
 outside the registry lock. A question-version check retries rebinding after concurrent registration; only
 the manifest switch and registry publication hold the lock. Deletion uses the same publication discipline.

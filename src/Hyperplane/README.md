@@ -11,7 +11,7 @@ The library is pure managed code with no native dependencies, and is NativeAOT c
 | Area | Types |
 | --- | --- |
 | Profiles | `EmbedderProfile`, `VectorTag`, `Venn1`, `Profiles` |
-| Readers | `IEmbedder`, `CachedEmbedder` (content-addressed LRU + optional file cache), `DeterministicEmbedder` (tests) |
+| Readers | `IEmbedder`, `CachedEmbedder` (content-addressed LRU + optional file cache), `CoalescingEmbedder` (opt-in batching), `DeterministicEmbedder` (tests) |
 | Generic head | `HeadBundle` (`Load`, `Resolve`, `Heuristic`), `HeadDownloader`, `CosineAbstentionHead`, `SafeTensors`, `PreparedQuestion`, `TemperatureCalibration` |
 | Decisions | `DecisionService` (native requests, indexes, prepared questions, calibrations, families), `DecisionsApi` (Decisions API translator), `ContractError` |
 | Space operations | `SpaceOps` (nearest reference, set membership, population shift, counterfactual choice) |
@@ -288,6 +288,48 @@ count, dimensions, finite coordinates and nonzero norm before use or publication
 `CachedEmbedder` looks up each cached key once per batch, reusing its vector-and-info pair for duplicates,
 and deduplicates misses. Later batches can observe cache updates from other instances. It forwards its async
 path to the inner `EmbedAsync`; `Misses` counts unique backend rows and `Hits` includes reuse within a batch.
+
+### Coalescing concurrent text reads
+
+`CoalescingEmbedder` is opt-in. A single wrapper combines concurrent reads into ordered batches on one
+dedicated worker, and `DecisionService` admits concurrent calls to this wrapper instead of taking its usual
+reader lock. The inner reader still runs serially. For example, replace the deterministic reader with an
+actual configured reader:
+
+```csharp
+using Hyperplane;
+using System.Text.Json.Nodes;
+
+var inner = new DeterministicEmbedder(2); // demonstration only
+using var reader = new CoalescingEmbedder(inner, maximumBatchSize: 4, queueCapacity: 32, delayMilliseconds: 5);
+var service = new DecisionService(HeadBundle.Heuristic(2), reader);
+var question = JsonNode.Parse("""{"instructions_vec":[1,1],"options":[{"label":"a","vector":[1,0]},{"label":"b","vector":[0,1]}]}""")!.AsObject();
+var handle = service.RegisterQuestion(question);
+JsonNode Request(string text) => new JsonObject {
+    ["state"] = text,
+    ["questions"] = new JsonObject { ["q"] = new JsonObject { ["question_ref"] = handle } }
+};
+var results = await Task.WhenAll(Task.Run(() => service.Decide(Request("one"))),
+                                 Task.Run(() => service.Decide(Request("two"))));
+```
+
+Only one live wrapper may own a given reader. Route **all** concurrent access through that wrapper, including
+across services; wrapping the same underlying backend indirectly or calling it directly bypasses this
+protection. The wrapper does not own the inner reader: dispose the wrapper before disposing the reader.
+Profile, prompt, reader identity, row order and per-row information come from that one reader; it does not
+make different reader configurations equivalent. Requests larger than `maximumBatchSize` are split in order.
+The bounded queue holds at most `queueCapacity` chunks, each at most `maximumBatchSize` rows; callers waiting
+for space retain their own inputs/results. The delay (0..1000 ms) is the maximum collection window after the
+worker starts a batch, not a bound on total queue or reader latency. Choose limits compatible with the
+backend's token/context limits; a combined batch can fail where smaller separate calls succeed.
+
+Sync and async callers can mix. A canceled waiter stops waiting independently; already dispatched shared work
+continues for other waiters, and canceled queued work is skipped. A reader failure is delivered to every
+request in that batch; subsequent batches can continue. Disposing rejects queued/new work and requests
+cooperative cancellation of active work, then waits for the worker; an uncooperative reader can delay disposal.
+The wrapper uses the inner **synchronous** methods on its worker even for async callers. There is no guarantee
+batching improves performance: measure with your reader, concurrency and text sizes. See
+[benchmarks](../../docs/BENCHMARKS.md#coalescing-real-text-decisions).
 
 ## Host-built feature vectors
 
