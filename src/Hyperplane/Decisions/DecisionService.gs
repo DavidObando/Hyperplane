@@ -58,6 +58,7 @@ public data class ResolvedQuestion(
 public data class StateValue(Rows[][]float32, Plural bool) {
     private var tag VectorTag? = nil
     internal var InputKind string = "vector"
+    internal var ReaderIdentity ReaderIdentity? = nil
     internal var EmbeddingRows[]?EmbeddingRow = nil
     public prop Tag VectorTag? {
         get {
@@ -75,6 +76,8 @@ public data class StateValue(Rows[][]float32, Plural bool) {
         }
     }
 }
+
+internal data class EmbeddingBatch(Rows[]EmbeddingRow, Reader ReaderIdentity?)
 
 internal data class CalibrationRecord(Temperature float64, Binding string?)
 
@@ -538,6 +541,11 @@ public class DecisionService {
     }
 
     private func ReadEmbeddings(texts[]string, withInfo bool, cancellationToken CancellationToken)[]EmbeddingRow {
+        let batch = ReadEmbeddingBatch(texts, withInfo, cancellationToken)
+        return batch.Rows
+    }
+
+    private func ReadEmbeddingBatch(texts[]string, withInfo bool, cancellationToken CancellationToken) EmbeddingBatch {
         using let operation = OperationScope.Enter(cancellationToken)
         for text in texts {
             OperationScope.Check()
@@ -556,6 +564,11 @@ public class DecisionService {
         }
         try {
             OperationScope.Check()
+            let reader = if let provider = e as IReaderIdentity {
+                provider.ReaderIdentity
+            } else {
+                nil
+            }
             let rows = if let informed = e as IEmbedderWithInfo && withInfo {
                 informed.EmbedWithInfo(texts, OperationScope.Token)
             } else {
@@ -579,7 +592,7 @@ public class DecisionService {
                 }
             }
             Interlocked.Add(&EmbedCount, int64(texts.Length))
-            return rows
+            return EmbeddingBatch(rows, reader)
         } finally {
             if serialized {
                 Monitor.Exit(readerGate)
@@ -634,16 +647,13 @@ public class DecisionService {
     }
 
     private func TextState(texts[]string, plural bool, withInfo bool) StateValue {
-        let embedded = if withInfo {
-            EmbedWithInfo(texts)
-        } else {
-            EmbeddingInformation.Wrap(Embed(texts))
-        }
-        let result = StateValue(EmbeddingInformation.Vectors(embedded), plural)
+        let embedded = ReadEmbeddingBatch(texts, withInfo, OperationScope.Token)
+        let result = StateValue(EmbeddingInformation.Vectors(embedded.Rows), plural)
         if withInfo {
-            result.EmbeddingRows = embedded
+            result.EmbeddingRows = embedded.Rows
         }
         result.InputKind = "text"
+        result.ReaderIdentity = embedded.Reader
         return result
     }
 
@@ -2824,6 +2834,7 @@ public class DecisionService {
         if kind != "Choice" && kind != "Score" && kind != "Noul" && kind != "IndexApply" {
             throw ContractError("prewarm_type", "This type has no option prewarm handle")
         }
+        RequireReaderMatch(question)
         let reads = List[bool]()
         let normalized = ReadQuestion(question, Revision, reads)
         while true {
@@ -2849,6 +2860,7 @@ public class DecisionService {
                 source = Merge(snapshot.Questions[reference].Definition, overrides)
                 questionReader = snapshot.Questions[reference].ReaderIdentity
             }
+            RequireReaderMatch(source)
             let r = Resolve(source, Js.Str(Js.Get(source, "type")) ?? "Choice", snapshot, localCache)
             guard let definition = Js.Clone(source) as JsonObject else {
                 throw ContractError("question_shape", "Each question must be an object")
@@ -3190,7 +3202,7 @@ public class DecisionService {
         let stateReader = if let sourceIndex = index {
             sourceIndex.ReaderIdentity
         } else {
-            ActualReaderIdentity()
+            values.ReaderIdentity
         }
         guard let actual = stateReader else {
             throw ContractError("reader_identity_missing", "Text state reader identity is unavailable")
@@ -4102,7 +4114,7 @@ public class DecisionService {
             }
             ApplyTextInformation(answer, values)
             var reader = if values.EmbeddingRows != nil {
-                ActualReaderIdentity()
+                values.ReaderIdentity
             } else {
                 index?.ReaderIdentity
             }
@@ -4258,7 +4270,8 @@ public class DecisionService {
                 kv.Key != "family" &&
                 kv.Key != "context" &&
                 kv.Key != "ids" &&
-                kv.Key != "require_family_scorer" {
+                kv.Key != "require_family_scorer" &&
+                kv.Key != "require_reader_match" {
                 throw ContractError("rank_question", "Unsupported Rank field '${kv.Key}'")
             }
         }

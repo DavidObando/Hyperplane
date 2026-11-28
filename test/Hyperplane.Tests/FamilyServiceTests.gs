@@ -229,6 +229,64 @@ public class FamilyServiceTests {
         )
     }
 
+    @Fact
+    public func ReaderMatchUsesIdentityCapturedWithStateEmbedding() {
+        let first = Identity()
+        let second = ReaderIdentity("other-digest", "last", 8, "cpu", "cpu", 2048, 2048, "truncate", "", true)
+        let reader = ChangingIdentifiedReader(first)
+        let service = DecisionService(HeadBundle.Heuristic(8), reader)
+        let firstFamily = ChoiceBody("linear")
+        firstFamily["reader_identity"] = first.ToJson()
+        service.RegisterFamily("first", firstFamily)
+        let secondFamily = ChoiceBody("linear")
+        secondFamily["reader_identity"] = second.ToJson()
+        service.RegisterFamily("second", secondFamily)
+
+        let question = JsonObject()
+        question["type"] = "Choice"
+        question["family"] = "first"
+        question["instructions"] = "question text"
+        question["options"] = Options()
+        question["require_reader_match"] = true
+        let questions = JsonObject()
+        questions["q"] = question
+        let request = JsonObject()
+        request["state"] = "state text"
+        request["questions"] = questions
+
+        reader.SwitchOnCall = reader.Calls + 2
+        reader.NextIdentity = second
+        Assert.NotNull(service.Decide(request)["answers"]!!["q"])
+
+        reader.Identity = first
+        reader.SwitchOnCall = reader.Calls + 2
+        question["family"] = "second"
+        Assert.Equal("reader_identity_mismatch", Assert.Throws[ContractError](() -> service.Decide(request)).Code)
+    }
+
+    @Fact
+    public func PreparedQuestionRegistrationRejectsMalformedReaderMatchFlags() {
+        let service = Service()
+        let question = JsonObject()
+        question["type"] = "Choice"
+        question["family"] = "vectors"
+        question["instructions_vec"] = Js.FromVector(Option(0))
+        question["options"] = Options()
+        question["require_reader_match"] = true
+        let handle = service.RegisterQuestion(question)
+
+        let malformed = question.DeepClone().AsObject()
+        malformed["require_reader_match"] = "true"
+        Assert.Equal("reader_match", Assert.Throws[ContractError](() -> service.RegisterQuestion(malformed)).Code)
+        let referenceOverride = JsonObject()
+        referenceOverride["question_ref"] = handle
+        referenceOverride["require_reader_match"] = "true"
+        Assert.Equal(
+            "reader_match",
+            Assert.Throws[ContractError](() -> service.RegisterQuestion(referenceOverride)).Code
+        )
+    }
+
     private func Identity() ReaderIdentity ->
     ReaderIdentity("digest", "last", 8, "cpu", "cpu", 2048, 2048, "truncate", "", true)
 
