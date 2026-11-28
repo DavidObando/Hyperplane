@@ -997,6 +997,24 @@ public class DecisionService {
         cancellationToken CancellationToken = default(CancellationToken)
     ) JsonObject {
         using let operation = OperationScope.Enter(cancellationToken)
+        let allowedFields = HashSet[string](
+            []string{
+                "question",
+                "method",
+                "calibration_minimum_report_rows",
+                "calibration_error_bar",
+                "target_accuracy",
+                "states",
+                "targets",
+                "report_states",
+                "report_targets"
+            }
+        )
+        for field in body {
+            if !allowedFields.Contains(field.Key) {
+                throw ContractError("calibration_field", "Unknown scoped calibration field '${field.Key}'")
+            }
+        }
         guard let inputQuestion = Js.Obj(body["question"]) else {
             throw ContractError("calibration_question", "Provide a Choice question")
         }
@@ -1078,6 +1096,17 @@ public class DecisionService {
         if !states.Plural || states.Rows.Length < 200 {
             throw ContractError("calibration_size", "Provide 200..10000 calibration states")
         }
+        let distinctStates = HashSet[string]()
+        for state in states.Rows {
+            OperationScope.Check()
+            distinctStates.Add(FamilyIdentity.Float32Sha(VectorMath.Normalize(state)))
+        }
+        if distinctStates.Count < 200 {
+            throw ContractError(
+                "calibration_size",
+                "Provide at least 200 distinct calibration states after normalization"
+            )
+        }
         if let f = familySnapshot {
             CheckFamilyFeatures(f, states.Tag)
         }
@@ -1124,6 +1153,7 @@ public class DecisionService {
         let report = JsonObject()
         report["method"] = method
         report["fit_rows"] = states.Rows.Length
+        report["distinct_fit_states"] = distinctStates.Count
         report["calibration_minimum_report_rows"] = minimumRows
         report["calibration_error_bar"] = errorBar
         report["family"] = family

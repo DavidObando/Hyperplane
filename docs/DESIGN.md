@@ -147,11 +147,14 @@ minimums (5 examples per label, 10 overall), a fitting report, and persistence w
 native Choice `question` (or `{"question_ref":"..."}`), 200..10000 `states`, and `targets` indexing
 the ordered options followed by `none`. `states` is a plural vector/text input or a tagged
 `{"vectors":[...],"tag":...}`. `method` is `temperature` (default), `platt`, or `none` (threshold
-only). Scoring is performed by the service, not by accepting unverified logits. Platt requires exactly
-two options and fits sigmoid(slope × (logit[1] − logit[0]) + intercept); target 1 names the second
-option. None targets are excluded from fitting, and the original none probability is preserved while
-the remaining mass is split between the two labels. Both classes and overlapping, varying finite
-scores are required; separated data has no finite unregularized optimum.
+only). Unknown body fields are rejected; scoped calibration does not support per-state weights. At least
+200 distinct states are required after vector normalization, so repeated or scale-equivalent copies cannot
+inflate the minimum. The report's `fit_rows` counts supplied rows and `distinct_fit_states` records the
+normalized distinct count. Scoring is performed by the service, not by accepting unverified logits.
+Platt requires exactly two options and fits sigmoid(slope × (logit[1] − logit[0]) + intercept);
+target 1 names the second option. None targets are excluded from fitting, and the original none
+probability is preserved while the remaining mass is split between the two labels. Both classes and
+overlapping, varying finite scores are required; separated data has no finite unregularized optimum.
 
 Optional `target_accuracy` searches the fitting rows for the highest coverage at or above the requested
 empirical answered accuracy. Argmax ties favor the first column and equal-confidence rows are included
