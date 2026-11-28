@@ -1413,7 +1413,10 @@ public class DecisionService {
         if FamilySnapshot.IsBuiltin(snapshot) && !FamilyIdentity.MatchesEmbeddingProfile(snapshot, Profile) {
             throw ContractError("embedder_revision", "The family's reader or prompt differs from this service")
         }
-        if familyStore != nil && FamilyIdentity.HasIncompleteReaderIdentity(snapshot.Report) {
+        if familyStore != nil && (
+            FamilyIdentity.HasIncompleteReaderIdentity(family.Report) ||
+            FamilyIdentity.HasIncompleteReaderIdentity(snapshot.Report)
+        ) {
             throw ContractError(
                 "reader_identity_incomplete",
                 "Persistent families require complete reader provenance; re-embed and refit with a verifiable reader"

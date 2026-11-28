@@ -70,6 +70,28 @@ public class IncompleteFamilyIdentityTests {
     }
 
     @Fact
+    public func MutatedFamilyCannotDropIncompleteProvenanceBeforePersistence() {
+        let home = Path.Combine(
+            Directory.GetCurrentDirectory(),
+            "mutated-incomplete-family-" + Guid.NewGuid().ToString("N")
+        )
+        try {
+            let identity = ReaderIdentity("digest", "last", 8, nil, "cpu", 2048, 2048, "truncate", "", true)
+            let source = DecisionService(HeadBundle.Heuristic(8), IdentifiedReader(identity))
+            let _ = source.RegisterFamily("text", FamilyBody())
+            let family = (source.Family("text")!!as LinearChoiceFamily)!!
+            family.W[0][0] += 1.0
+            let destination = DecisionService(HeadBundle.Heuristic(8), IdentifiedReader(identity), home)
+            let error = Assert.Throws[ContractError](() -> destination.CommitFamily(family))
+            Assert.Equal("reader_identity_incomplete", error.Code)
+        } finally {
+            if Directory.Exists(home) {
+                Directory.Delete(home, true)
+            }
+        }
+    }
+
+    @Fact
     public func SerializedCompleteFlagCannotOverrideMissingBackend() {
         let home = Path.Combine(Directory.GetCurrentDirectory(), "forged-family-" + Guid.NewGuid().ToString("N"))
         Directory.CreateDirectory(home)
