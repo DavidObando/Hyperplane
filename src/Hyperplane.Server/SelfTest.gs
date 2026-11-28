@@ -21,11 +21,16 @@ public shared class SelfTest {
             let client = HttpClient()
             client.BaseAddress = Uri("http://127.0.0.1:$port/")
             let check = (name string, ok bool) -> {
-                output.WriteLine((if ok {
-                    "  ok    "
-                } else {
-                    "  FAIL  "
-                }) + name)
+                output.WriteLine(
+                    (
+                        if ok {
+                            "  ok    "
+                        } else {
+                            "  FAIL  "
+                        }
+                    ) +
+                        name
+                )
                 if !ok {
                     failures += 1
                 }
@@ -43,10 +48,16 @@ public shared class SelfTest {
             check("GET /health", health.Item1 == 200 && Js.Str(Js.Parse(health.Item2)!!["status"]) == "ok")
 
             let model = service.Profile.Id
-            let decision = send("POST", "api/alpha/decisions", "{\"model\": \"$model\", \"state\": \"The invoice is overdue\", \"questions\": {"
-                + "\"kind\": {\"type\": \"choice\", \"instructions\": \"Topic?\", \"criteria\": {\"billing\": \"Money\", \"support\": \"Help\", \"other\": null}},"
-                + "\"urgency\": {\"type\": \"score\", \"instructions\": \"How urgent?\", \"criteria\": [\"low\", \"high\"]},"
-                + "\"late\": {\"type\": \"noul\", \"instructions\": \"Is it late?\"}}}")
+            let decision = send(
+                "POST",
+                "api/alpha/decisions",
+                "{\"model\": \"$model\", \"state\": \"The invoice is overdue\", \"questions\": {"
+                +
+                    "\"kind\": {\"type\": \"choice\", \"instructions\": \"Topic?\", \"criteria\": {\"billing\": \"Money\", \"support\": \"Help\", \"other\": null}},"
+                +
+                    "\"urgency\": {\"type\": \"score\", \"instructions\": \"How urgent?\", \"criteria\": [\"low\", \"high\"]},"
+                + "\"late\": {\"type\": \"noul\", \"instructions\": \"Is it late?\"}}}"
+            )
             let answers = if decision.Item1 == 200 {
                 Js.Obj(Js.Parse(decision.Item2)!!["answers"])
             } else {
@@ -66,7 +77,11 @@ public shared class SelfTest {
             }
             check("POST /indexes", handle.Length == 64)
 
-            let question = send("POST", "questions/triage", "{\"type\": \"index_apply\", \"instructions\": \"Which group?\", \"options\": [\"first\", \"second\"]}")
+            let question = send(
+                "POST",
+                "questions/triage",
+                "{\"type\": \"index_apply\", \"instructions\": \"Which group?\", \"options\": [\"first\", \"second\"]}"
+            )
             let reference = if question.Item1 == 200 {
                 Js.Str(Js.Parse(question.Item2)!!["question_ref"]) ?? ""
             } else {
@@ -101,7 +116,10 @@ public shared class SelfTest {
                 targets.Append("$sep$target")
             }
             let calibration = send("PUT", "calibrations/triage", logits.ToString() + "], " + targets.ToString() + "]}")
-            check("PUT /calibrations/{family}", calibration.Item1 == 200 && (Js.Num(Js.Parse(calibration.Item2)!!["temperature"]) ?? 0.0) > 0)
+            check(
+                "PUT /calibrations/{family}",
+                calibration.Item1 == 200 && (Js.Num(Js.Parse(calibration.Item2)!!["temperature"]) ?? 0.0) > 0
+            )
             let scoped = JsonObject()
             let scopedQuestion = JsonObject()
             scopedQuestion["family"] = "triage"
@@ -119,7 +137,10 @@ public shared class SelfTest {
             let scopedStates = JsonArray()
             let scopedTargets = JsonArray()
             for i in 0 ... 200 {
-                Js.Add(scopedStates, Js.FromVector(rows[i % rows.Length]))
+                let state = [64]float32
+                state[0] = 1.0F
+                state[1] = float32(i + 1)
+                Js.Add(scopedStates, Js.FromVector(state))
                 Js.Add(scopedTargets, JsonValue.Create(i % 2))
             }
             scoped["question"] = Js.Clone(scopedQuestion)
@@ -127,13 +148,20 @@ public shared class SelfTest {
             scoped["targets"] = scopedTargets
             scoped["method"] = "none"
             let scopedFit = send("PUT", "calibrations/triage", Js.Write(scoped))
-            check("PUT scoped calibration", scopedFit.Item1 == 200 && Js.Bool(Js.Parse(scopedFit.Item2)!!["installed"]) == true)
+            check(
+                "PUT scoped calibration",
+                scopedFit.Item1 == 200 && Js.Bool(Js.Parse(scopedFit.Item2)!!["installed"]) == true
+            )
             check("GET scoped calibration", send("GET", "calibrations/triage", nil).Item1 == 200)
             scopedQuestion["type"] = "index_apply"
             let scopedStream = send("POST", "index-apply/$handle", Js.Write(scopedQuestion))
             let firstLine = scopedStream.Item2.Split('\n', StringSplitOptions.RemoveEmptyEntries)
-            check("scoped index stream", scopedStream.Item1 == 200 && firstLine.Length > 0 &&
-                Js.Str(Js.Parse(firstLine[0])!!["rows"]!![0]!!["calibration_method"]) == "none")
+            check(
+                "scoped index stream",
+                scopedStream.Item1 == 200 && firstLine.Length > 0 && Js.Str(
+                    Js.Parse(firstLine[0])!!["rows"]!![0]!!["calibration_method"]
+                ) == "none"
+            )
             check("DELETE /calibrations/{family}", send("DELETE", "calibrations/triage", nil).Item1 == 200)
 
             let batch = send("POST", "decide-batch", "{\"states\": [], \"questions\": {}}")
@@ -164,11 +192,13 @@ public shared class SelfTest {
                 Directory.Delete(home, true)
             }
         }
-        output.WriteLine(if failures == 0 {
-            "self-test passed"
-        } else {
-            "self-test failed: $failures check(s)"
-        })
+        output.WriteLine(
+            if failures == 0 {
+                "self-test passed"
+            } else {
+                "self-test failed: $failures check(s)"
+            }
+        )
         return if failures == 0 {
             0
         } else {

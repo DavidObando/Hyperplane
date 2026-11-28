@@ -102,13 +102,16 @@ public class ScopedCalibrationTests {
             } else {
                 0
             }
-            Js.Add(targets, JsonValue.Create(
-                if i % 4 == 0 {
-                    1 - label
-                } else {
-                    label
-                }
-            ))
+            Js.Add(
+                targets,
+                JsonValue.Create(
+                    if i % 4 == 0 {
+                        1 - label
+                    } else {
+                        label
+                    }
+                )
+            )
         }
         body["states"] = states
         body["targets"] = targets
@@ -310,6 +313,103 @@ public class ScopedCalibrationTests {
     }
 
     @Fact
+    public func ScopedCalibrationRejectsUnknownFieldsAndCountsDistinctNormalizedStates() {
+        let service = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2))
+        let unknown = Body("none")
+        unknown["weights"] = Js.Parse("[1]")
+        let unknownError = Assert.Throws[ContractError](() -> service.RegisterScopedCalibration("binary", unknown))
+        Assert.Equal("calibration_field", unknownError.Code)
+        Assert.Contains("weights", unknownError.Message)
+
+        let repeated = Body("none")
+        repeated.Remove("target_accuracy")
+        repeated.Remove("report_states")
+        repeated.Remove("report_targets")
+        let states = JsonArray()
+        let targets = JsonArray()
+        for i in 0 ... 150 {
+            let x = float32(i + 1)
+            let state = Js.FromVector([]float32{x, 1.0F})
+            Js.Add(states, state)
+            Js.Add(
+                states,
+                if i < 75 {
+                    Js.Clone(state)
+                } else {
+                    Js.FromVector([]float32{x * 2.0F, 2.0F})
+                }
+            )
+            Js.Add(targets, JsonValue.Create(0))
+            Js.Add(targets, JsonValue.Create(0))
+        }
+        repeated["states"] = states
+        repeated["targets"] = targets
+        Assert.Equal(
+            "calibration_size",
+            Assert.Throws[ContractError](() -> service.RegisterScopedCalibration("binary", repeated)).Code
+        )
+
+        let enough = Body("none")
+        enough.Remove("target_accuracy")
+        enough.Remove("report_states")
+        enough.Remove("report_targets")
+        let report = service.RegisterScopedCalibration("binary", enough)
+        Assert.True(Js.Bool(report["installed"])!!)
+        Assert.Equal(240, Js.Int(report["fit_rows"]))
+        Assert.True(Js.Int(report["distinct_fit_states"])!!>= 200)
+    }
+
+    @Fact
+    public func SignedZeroVariantsDoNotInflateScopedCalibrationStateMinimum() {
+        let service = DecisionService(HeadBundle.Heuristic(64), DeterministicEmbedder(64))
+        let question = JsonObject()
+        question["family"] = "binary"
+        question["type"] = "Choice"
+        let instruction = [64]float32
+        instruction[0] = 1.0F
+        question["instructions_vec"] = Js.FromVector(instruction)
+        let options = JsonArray()
+        let first = JsonObject()
+        first["label"] = "a"
+        first["vector"] = Js.FromVector(instruction)
+        Js.Add(options, first)
+        let second = JsonObject()
+        second["label"] = "b"
+        let secondVector = [64]float32
+        secondVector[1] = 1.0F
+        second["vector"] = Js.FromVector(secondVector)
+        Js.Add(options, second)
+        question["options"] = options
+
+        let states = JsonArray()
+        let targets = JsonArray()
+        for i in 0 ... 256 {
+            let state = [64]float32
+            state[0] = 1.0F
+            var bitValue = 1
+            for bit in 0 ... 8 {
+                state[bit + 1] = if i / bitValue % 2 == 1 {
+                    BitConverter.Int32BitsToSingle(int32.MinValue)
+                } else {
+                    0.0F
+                }
+                bitValue *= 2
+            }
+            Js.Add(states, Js.FromVector(state))
+            Js.Add(targets, JsonValue.Create(0))
+        }
+        let body = JsonObject()
+        body["question"] = question
+        body["method"] = "none"
+        body["states"] = states
+        body["targets"] = targets
+        Assert.Equal(
+            "calibration_size",
+            Assert.Throws[ContractError](() -> service.RegisterScopedCalibration("binary", body)).Code
+        )
+    }
+
+    @Fact
     public func ReplacementDuringFittingDoesNotPublishStaleCalibration() {
         let reader = BlockingEmbedder()
         let service = DecisionService(HeadBundle.Heuristic(2), reader)
@@ -320,13 +420,16 @@ public class ScopedCalibrationTests {
         body.Remove("report_targets")
         let texts = JsonArray()
         for i in 0 ... 240 {
-            Js.Add(texts, JsonValue.Create(
-                if i == 0 {
-                    "block"
-                } else {
-                    "item $i"
-                }
-            ))
+            Js.Add(
+                texts,
+                JsonValue.Create(
+                    if i == 0 {
+                        "block"
+                    } else {
+                        "item $i"
+                    }
+                )
+            )
         }
         let states = JsonObject()
         states["texts"] = texts
@@ -354,13 +457,16 @@ public class ScopedCalibrationTests {
         body.Remove("report_targets")
         let texts = JsonArray()
         for i in 0 ... 240 {
-            Js.Add(texts, JsonValue.Create(
-                if i == 0 {
-                    "block"
-                } else {
-                    "item $i"
-                }
-            ))
+            Js.Add(
+                texts,
+                JsonValue.Create(
+                    if i == 0 {
+                        "block"
+                    } else {
+                        "item $i"
+                    }
+                )
+            )
         }
         let states = JsonObject()
         states["texts"] = texts
@@ -579,12 +685,14 @@ public class ScopedCalibrationTests {
         question["options"]!![0]!!["text"] = "description"
         question["options"]!![0]!!["vector"] = Js.Parse("[0,0]")
         Assert.Equal(
-            "zero_vector", Assert.Throws[ContractError](() -> Answer(service, question, Js.Parse("[1,0]"))).Code
+            "zero_vector",
+            Assert.Throws[ContractError](() -> Answer(service, question, Js.Parse("[1,0]"))).Code
         )
         question["options"]!![0]!!["vector"] = Js.Parse("[1,0]")
         question["options"]!![0]!!["revision"] = "incompatible"
         Assert.Equal(
-            "embedder_revision", Assert.Throws[ContractError](() -> Answer(service, question, Js.Parse("[1,0]"))).Code
+            "embedder_revision",
+            Assert.Throws[ContractError](() -> Answer(service, question, Js.Parse("[1,0]"))).Code
         )
         Assert.Equal(0, reader.SyncCalls)
     }
@@ -656,8 +764,13 @@ public class ScopedCalibrationTests {
         let states = JsonArray()
         let targets = JsonArray()
         for i in 0 ... 200 {
-            Js.Add(states, Js.FromVector(vectors[i % 8]))
-            Js.Add(targets, JsonValue.Create((i / 8) % 2))
+            let state = [768]float32
+            state[i % 8] = 1.0F
+            state[i + 8] = 0.001F
+            Js.Add(states, Js.FromVector(state))
+            Js.Add(states, Js.FromVector(state))
+            Js.Add(targets, JsonValue.Create(0))
+            Js.Add(targets, JsonValue.Create(1))
         }
         let body = JsonObject()
         body["question"] = Js.Clone(question)

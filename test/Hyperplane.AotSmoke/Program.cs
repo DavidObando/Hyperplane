@@ -348,13 +348,21 @@ var calibrationQuestion = new JsonObject
         new JsonObject { ["label"] = "a", ["vector"] = Js.FromVector(options[0]) },
         new JsonObject { ["label"] = "b", ["vector"] = Js.FromVector(options[1]) }),
 };
+var calibrationStates = new float[400][];
 var calibrationTargets = new JsonArray();
-for (var i = 0; i < 200; i++) calibrationTargets.Add((JsonNode?)JsonValue.Create((i / rows.Length) % 2));
+for (var i = 0; i < 200; i++)
+{
+    var calibrationState = Cluster(stateRng, i % 2 == 0 ? 3 : 20, 0.05);
+    calibrationStates[2 * i] = calibrationState;
+    calibrationStates[2 * i + 1] = calibrationState.ToArray();
+    calibrationTargets.Add((JsonNode?)JsonValue.Create(0));
+    calibrationTargets.Add((JsonNode?)JsonValue.Create(1));
+}
 var calibrationReport = service.RegisterScopedCalibration("aot-cal", new JsonObject
 {
     ["question"] = Js.Clone(calibrationQuestion),
     ["method"] = "platt",
-    ["states"] = Js.FromMatrix(Enumerable.Range(0, 200).Select(i => rows[i % rows.Length]).ToArray()),
+    ["states"] = Js.FromMatrix(calibrationStates),
     ["targets"] = calibrationTargets,
     ["target_accuracy"] = 0.0,
 });

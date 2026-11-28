@@ -997,6 +997,24 @@ public class DecisionService {
         cancellationToken CancellationToken = default(CancellationToken)
     ) JsonObject {
         using let operation = OperationScope.Enter(cancellationToken)
+        let allowedFields = HashSet[string](
+            []string{
+                "question",
+                "method",
+                "calibration_minimum_report_rows",
+                "calibration_error_bar",
+                "target_accuracy",
+                "states",
+                "targets",
+                "report_states",
+                "report_targets"
+            }
+        )
+        for field in body {
+            if !allowedFields.Contains(field.Key) {
+                throw ContractError("calibration_field", "Unknown scoped calibration field '${field.Key}'")
+            }
+        }
         guard let inputQuestion = Js.Obj(body["question"]) else {
             throw ContractError("calibration_question", "Provide a Choice question")
         }
@@ -1078,6 +1096,17 @@ public class DecisionService {
         if !states.Plural || states.Rows.Length < 200 {
             throw ContractError("calibration_size", "Provide 200..10000 calibration states")
         }
+        let distinctStates = HashSet[string]()
+        for state in states.Rows {
+            OperationScope.Check()
+            distinctStates.Add(CanonicalCalibrationState(state))
+        }
+        if distinctStates.Count < 200 {
+            throw ContractError(
+                "calibration_size",
+                "Provide at least 200 distinct calibration states after normalization"
+            )
+        }
         if let f = familySnapshot {
             CheckFamilyFeatures(f, states.Tag)
         }
@@ -1124,6 +1153,7 @@ public class DecisionService {
         let report = JsonObject()
         report["method"] = method
         report["fit_rows"] = states.Rows.Length
+        report["distinct_fit_states"] = distinctStates.Count
         report["calibration_minimum_report_rows"] = minimumRows
         report["calibration_error_bar"] = errorBar
         report["family"] = family
@@ -1196,11 +1226,11 @@ public class DecisionService {
             let fitRows = HashSet[string]()
             for row in states.Rows {
                 OperationScope.Check()
-                fitRows.Add(FamilyIdentity.Float32Sha(VectorMath.Normalize(row)))
+                fitRows.Add(CanonicalCalibrationState(row))
             }
             for row in heldout.Rows {
                 OperationScope.Check()
-                if fitRows.Contains(FamilyIdentity.Float32Sha(VectorMath.Normalize(row))) {
+                if fitRows.Contains(CanonicalCalibrationState(row)) {
                     throw ContractError("calibration_report", "Report states must be distinct from fitting states")
                 }
             }
@@ -1253,6 +1283,16 @@ public class DecisionService {
             )
         }
         return report.DeepClone().AsObject()
+    }
+
+    private func CanonicalCalibrationState(state[]float32) string {
+        let normalized = VectorMath.Normalize(state)
+        for i in 0 ... normalized.Length {
+            if normalized[i] == 0.0F {
+                normalized[i] = 0.0F
+            }
+        }
+        return FamilyIdentity.Float32Sha(normalized)
     }
 
     private func CalibrationTargets(node JsonNode?, count int32, width int32)[]int32 {
