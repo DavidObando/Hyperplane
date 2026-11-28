@@ -121,6 +121,9 @@ Read [`docs/DESIGN.md`](docs/DESIGN.md) for the math and [`docs/adr`](docs/adr) 
   [Cider reader documentation](src/Hyperplane.Cider/README.md) for family provenance and compatibility details.
 - Shared text readers can opt into bounded concurrent batching with
   [`CoalescingEmbedder`](src/Hyperplane/README.md#coalescing-concurrent-text-reads); the default remains serialized.
+  Cider 0.1.34 adds exact batch metadata and separately opt-in
+  [experimental native packing](src/Hyperplane.Cider/README.md#native-packing-experimental-explicitly-opt-in),
+  with configuration-bound profiles and measured CPU/Vulkan limitations.
 - Host-built feature vectors are supported through explicit `features` tags. Choice/regression states are
   unit-projected (zero stays zero); callers manage per-feature scaling. Outcome stores use raw squared-L2
   coordinates instead. See [feature input and limitations](src/Hyperplane/README.md#host-built-feature-vectors).

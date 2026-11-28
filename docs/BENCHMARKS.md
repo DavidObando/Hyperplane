@@ -54,7 +54,116 @@ Options: `--suite geometric,head,family,family-decide`, `--dims`, `--clusters`, 
 
 ## Results
 
-### Coalescing real text decisions
+### Published Cider 0.1.34: actual native packing
+
+On 2026-11-28 (UTC), the same i7-13800H / RTX 4060 Laptop, Linux x64 and .NET 10.0.15
+used **NuGet Cider.NET, Cider.Native and Cider.Native.Runtime.linux-x64 0.1.34**, not local
+Cider source references. Model: BF16 EmbeddingGemma-2, SHA-256
+`68bae29d62fb8c7d23e98d21fd4662753ddd636e6b62b8a70dfe059a9844f216`, mean pooling,
+768 dimensions, no prompt prefix, context/batch 2048.
+
+The production `CiderEmbedder.EmbedWithInfo` now consumes exact ordered `RowTokens` in one request;
+the old aggregate-only sketch has been removed. The baseline still requests one sequence per native
+evaluation. The candidate explicitly requests cap 16 and uses `CoalescingEmbedder`; **existing users'
+defaults have not changed**. A shared native model is accessed sequentially by the two services,
+with distinct configuration-bound experimental profiles and independently prepared question references.
+No cache, model loading, preparation or worker creation is timed. Each worker owns a prebuilt request;
+timing includes its start barrier, full `DecisionService.Decide`, native embeddings, metadata and answer
+DOMs, and completion. Four fixed overlapping excerpts of ordinary prose are repeated without caching.
+Both sides warm once per setting, then four pairs alternate AB/BA; each worker makes 30 decisions/run.
+These are shared-host observations, not universal performance or hardware-parity guarantees.
+
+All raw Vulkan rates are decisions/s. Every candidate run beat its corresponding serialized run:
+
+| Words | Workers | Batch / delay ms | Serialized (4 runs) | Packed coalesced (4 runs) | Rows/native |
+|---:|---:|---:|---|---|---:|
+| 8 | 4 | 4 / 1 | 165.4, 164.8, 162.2, 164.1 | 537.9, 538.8, 523.6, 540.7 | 4.00 |
+| 8 | 4 | 8 / 5 | 163.7, 164.7, 164.8, 165.6 | 320.7, 316.5, 320.5, 318.5 | 4.00 |
+| 8 | 8 | 4 / 1 | 164.0, 165.3, 165.2, 164.2 | 587.5, 588.2, 586.2, 586.3 | 4.00 |
+| 8 | 8 | 8 / 5 | 139.4, 126.0, 128.5, 124.9 | 588.3, 588.4, 564.8, 594.2 | 8.00 |
+| 32 | 4 | 4 / 1 | 107.4, 106.5, 106.0, 107.7 | 240.4, 223.4, 234.9, 221.9 | 4.00 |
+| 32 | 4 | 8 / 5 | 109.8, 110.9, 107.4, 111.0 | 198.9, 206.8, 193.7, 189.5 | 4.00 |
+| 32 | 8 | 4 / 1 | 91.2, 79.2, 74.7, 89.0 | 165.9, 158.7, 186.6, 191.6 | 4.00 |
+| 32 | 8 | 8 / 5 | 93.3, 105.2, 106.2, 102.1 | 304.8, 284.2, 301.2, 275.0 | 8.00 |
+| 96 | 4 | 4 / 1 | 71.2, 68.8, 72.1, 68.0 | 109.8, 104.3, 109.2, 102.4 | 3.97 |
+| 96 | 4 | 8 / 5 | 68.8, 68.5, 71.9, 69.7 | 105.8, 103.1, 106.0, 101.1 | 4.00 |
+| 96 | 8 | 4 / 1 | 69.5, 66.6, 70.6, 68.3 | 104.8, 100.8, 100.0, 100.3 | 4.00 |
+| 96 | 8 | 8 / 5 | 71.9, 67.9, 63.6, 64.8 | 114.4, 115.0, 109.4, 115.2 | 7.93 |
+
+Serialized rows/native were 1.00 throughout. The 96-word/4-worker batch-4 histogram was
+`1:1,3:1,4:119`; the 96-word/8-worker batch-8 histogram was `1:1,7:1,8:119`;
+the remaining settings had full groups (4-worker/batch-8 naturally groups only 4).
+Rows/call equalled rows/native for these workloads, rather than just assuming native batching.
+Token counts for the four excerpts were 10/11/10/12, 36/37/36/38 and 104/107/108/110
+for 8/32/96 words. Metadata matched exactly before timing; minimum single-versus-packed cosine
+was respectively 0.99999631, 0.99999458 and 0.99999651. Vectors are close, not bit-identical.
+
+Independent eight-pair repeats (30 decisions/worker, 8 workers, batch 8 / 5 ms) retain a material
+gain despite shared-host rate changes. These use the final harness, additionally checking every waiter's
+answer token count and truncation flag, and a fully specified native batch-size identity:
+
+| Words | Serialized (8 runs) | Packed coalesced (8 runs) | Rows/native |
+|---:|---|---|---:|
+| 32 | 149.9, 148.0, 147.7, 146.6, 148.7, 101.4, 106.7, 101.7 | 488.9, 489.4, 476.9, 487.5, 492.5, 356.7, 302.9, 280.3 | 8.00 |
+| 96 | 67.9, 71.9, 71.8, 71.7, 69.6, 71.1, 68.3, 68.0 | 116.2, 112.7, 118.0, 114.0, 115.9, 119.2, 96.0, 111.9 | 8.00 |
+
+Median rate ratios were 3.28x and 1.63x; the smallest paired ratios were 2.76x and 1.41x.
+All native groups were 8 rows (240 evaluations across eight candidate runs). Cosines remained
+0.99999458 and 0.99999651.
+
+After adding live reader-validity forwarding through caches/coalescers **and the counting wrapper**,
+four further alternating pairs
+(30 decisions/worker) confirmed the actual production path remains faster:
+
+| Words / workers / batch / delay ms | Serialized (4 runs) | Packed coalesced (4 runs) | Rows/native |
+|---|---|---|---:|
+| 32 / 4 / 4 / 1 | 143.6, 144.3, 149.8, 143.2 | 329.7, 333.4, 329.3, 323.3 | 4.00 |
+| 96 / 8 / 8 / 5 | 87.3, 87.7, 92.1, 73.4 | 202.7, 199.5, 139.5, 122.1 | 8.00 |
+
+Every paired run won (minimum 2.20x / 1.51x). All groups were full (120 evaluations per setting);
+metadata checks and minimum cosines stayed exact / 0.99999458 and 0.99999651 respectively.
+
+CPU is not GPU parity. Four alternating pairs, 20 decisions/worker, 4 workers, batch 4 / 1 ms
+gave the following raw rates on the same BF16 model. Later 32-word pairs differ by only 3–6%;
+do not interpret these modest margins or shared-host step changes as a universal CPU speedup:
+
+| Words | Serialized (4 runs) | Packed coalesced (4 runs) | Rows/native | Minimum cosine |
+|---:|---|---|---:|---:|
+| 8 | 33.5, 33.4, 33.7, 33.0 | 45.7, 44.8, 46.7, 47.2 | 3.90 | 1.00000000 |
+| 32 | 7.4, 12.2, 12.3, 12.0 | 8.9, 12.8, 12.7, 12.7 | 4.00 | 0.99999458 |
+| 96 | 3.6, 3.2, 4.2, 3.9 | 4.4, 4.3, 4.4, 4.1 | 4.00 | 0.99999734 |
+
+No paired loss occurred in this measured CPU matrix, but the narrowest gain was only 1.03x.
+The short CPU histogram was `1:1,2:2,3:1,4:78`; other CPU groups were full (80 calls).
+Longer inputs can exhaust packing's token budget, and collection delays can erase a small gain.
+The text acceptance evidence for #33 is the repeated **Vulkan** full-decision gain, not an
+assumption about upstream Cider benchmarks or CPU/hardware generality.
+
+Reproduce the matrix (the harness explicitly restores the matching host native package):
+
+```bash
+dotnet run --project bench/DecisionThroughput -c Release -- "$HYPERPLANE_TEST_GGUF" "$HYPERPLANE_TEST_VULKAN_DEVICE" 4 30
+dotnet run --project bench/DecisionThroughput -c Release -- "$HYPERPLANE_TEST_GGUF" cpu 4 20 32 4 4:1
+dotnet run --project bench/DecisionThroughput -c Release -- "$HYPERPLANE_TEST_GGUF" "$HYPERPLANE_TEST_VULKAN_DEVICE" 8 30 32 8 8:5
+dotnet run --project bench/DecisionThroughput -c Release -- "$HYPERPLANE_TEST_GGUF" "$HYPERPLANE_TEST_VULKAN_DEVICE" 8 30 96 8 8:5
+dotnet run --project bench/DecisionThroughput -c Release -- "$HYPERPLANE_TEST_GGUF" "$HYPERPLANE_TEST_VULKAN_DEVICE" 4 30 32 4 4:1
+dotnet run --project bench/DecisionThroughput -c Release -- "$HYPERPLANE_TEST_GGUF" "$HYPERPLANE_TEST_VULKAN_DEVICE" 4 30 96 8 8:5
+```
+
+No throughput assertions are placed in unit tests. Native correctness tests cover CPU and Vulkan
+BF16 only: exact prefix/special-token counts, mixed truncation, a tokenized context-boundary input,
+ordered rows, sync/async cosine >= 0.995, cancellation and recovery. Managed contracts are tested
+with fake backends and packed-library JIT/NativeAOT parity; these do not validate native CUDA, Metal,
+other operating systems, model architectures or quantizations. Unsupported packing uses Cider's per-row
+evaluation; encoder-decoder embeddings remain unsupported. Capability drift fails closed rather than
+silently changing a cached/calibrated representation. See [opt-in safety and identity contract](../src/Hyperplane.Cider/README.md#native-packing-experimental-explicitly-opt-in).
+
+### Coalescing real text decisions (historical Cider 0.1.33)
+
+The following pre-0.1.34 investigation explains why #33 was left open after #42. Its old harness
+and aggregate-only sketch are available at commit `dbd5d17`; reproduction commands in this historical
+section require that revision, not the current production harness. The published 0.1.34 results above
+supersede its upstream blocker, without implying parity for untested hardware.
 
 On an i7-13800H and RTX 4060 Laptop GPU, Ubuntu 26.04.1, .NET 10.0.15, Cider.Native 0.1.33
 llama.cpp Vulkan (`Vulkan1`), a Release run used a BF16 EmbeddingGemma-2 GGUF, the experimental Cider
@@ -199,6 +308,15 @@ not budget cold binding, text embedding, wire parsing or other configurations. C
 linear in the question size; the small cache deliberately trades hit rate for bounded retention.
 
 ### Concurrent warm decisions
+
+The 0.1.34 follow-up reran the same d=768 prepared-question harness twice: 1 versus 4 workers
+gave **38.6k/s versus 75.7k/s**, then **39.4k/s versus 75.7k/s** (1.96x and 1.92x).
+This meets #33's vector criterion without changing the vector/scorer path. The command below
+uses 400 decisions, 3 warmups and 8 timed iterations, and includes worker creation:
+
+```bash
+dotnet run --project bench/Hyperplane.Bench -c Release -- --suite concurrency --dims 768 --hidden 1 --options 4 --rows 400 --warmup 3 --iterations 8 --seed 7
+```
 
 At issue #33's baseline `03c51b9` and with the coalescing change, the same Release harness below
 (d=768, width 1, 400 decisions, 3 warmups, 8 iterations) measured prepared Choice at 37.5k/s versus

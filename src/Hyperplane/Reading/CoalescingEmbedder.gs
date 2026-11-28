@@ -23,7 +23,11 @@ internal class CoalescingRequest {
 }
 
 // Owns a single worker, but not the wrapped reader. Use one wrapper for every concurrent user of that reader.
-public class CoalescingEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IReaderIdentity, IDisposable {
+public class CoalescingEmbedder : IEmbedderWithInfo,
+IEmbeddingInfoAvailability,
+IReaderIdentity,
+IReaderValidation,
+IDisposable {
     shared {
         private let owners ConditionalWeakTable[IEmbedder, Object] = ConditionalWeakTable[IEmbedder, Object]()
         private let ownersGate Object = Object()
@@ -84,6 +88,17 @@ public class CoalescingEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability,
 
     public prop Profile EmbedderProfile -> inner.Profile
     public prop ReaderIdentity ReaderIdentity? -> (inner as IReaderIdentity)?.ReaderIdentity
+
+    public func ValidateReader() {
+        lock gate {
+            if disposed {
+                throw ObjectDisposedException("CoalescingEmbedder")
+            }
+        }
+        if let validation = inner as IReaderValidation {
+            validation.ValidateReader()
+        }
+    }
     public prop MayProvideEmbeddingInfo bool {
         get {
             if !(inner is IEmbedderWithInfo) {
@@ -123,11 +138,7 @@ public class CoalescingEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability,
 
     private async func Submit(texts[]string, withInfo bool, token CancellationToken)[]EmbeddingRow {
         token.ThrowIfCancellationRequested()
-        lock gate {
-            if disposed {
-                throw ObjectDisposedException("CoalescingEmbedder")
-            }
-        }
+        ValidateReader()
         let input = (texts.Clone() as []string)!!
         let result = [input.Length]EmbeddingRow
         var offset = 0
@@ -139,6 +150,7 @@ public class CoalescingEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability,
             Array.Copy(rows, 0, result, offset, size)
             offset += size
         }
+        ValidateReader()
         return result
     }
 
@@ -228,6 +240,7 @@ public class CoalescingEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability,
                 continue
             }
             try {
+                ValidateReader()
                 let texts = List[string](count)
                 var withInfo = false
                 for request in batch {
@@ -242,6 +255,7 @@ public class CoalescingEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability,
                 if rows.Length != count {
                     throw ContractError("reader_rows", "The reader returned the wrong number of vectors", 500)
                 }
+                ValidateReader()
                 var offset = 0
                 for request in batch {
                     let result = [request.Texts.Length]EmbeddingRow

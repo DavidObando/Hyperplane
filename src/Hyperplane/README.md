@@ -289,6 +289,11 @@ count, dimensions, finite coordinates and nonzero norm before use or publication
 and deduplicates misses. Later batches can observe cache updates from other instances. It forwards its async
 path to the inner `EmbedAsync`; `Misses` counts unique backend rows and `Hits` includes reuse within a batch.
 
+Readers whose frozen configuration can become invalid can implement `IReaderValidation.ValidateReader`.
+`CachedEmbedder` checks validity before/after reads, including cache hits, and forwards it through nested
+caches. `CoalescingEmbedder` forwards validation through its serial worker and before returning results.
+Custom wrappers must forward this optional contract; validation must be thread-safe and must not perform embedding.
+
 ### Coalescing concurrent text reads
 
 `CoalescingEmbedder` is opt-in. A single wrapper combines concurrent reads into ordered batches on one
