@@ -43,6 +43,8 @@ public class FakeCiderBackend : IEmbeddingBackend, ITokenCountingBackend, IDispo
     public var LastOptions EmbeddingOptions? = nil
     public var LastToken CancellationToken
     public var DuringEmbed Action? = nil
+    public var RowTokens[]?EmbeddingRowTokens = nil
+    public var PromptTokens int32 = 0
     public prop ContextWindowTokens int32 -> 1000
     public func CountTokens(text string, addSpecial bool = false, parseSpecial bool = true) int32 -> text.Length
 
@@ -82,6 +84,8 @@ public class FakeCiderBackend : IEmbeddingBackend, ITokenCountingBackend, IDispo
         result.Embeddings = rows
         result.Dimensions = RowDimensions
         result.Provenance = Provenance
+        result.RowTokens = RowTokens
+        result.PromptTokens = PromptTokens
         return result
     }
 
@@ -306,7 +310,7 @@ public class CiderEmbedderTests {
     }
 
     @Fact
-    public func CachedGenericBackendDoesNotReembedForUnavailableInformation() {
+    public func CachedGenericBackendChecksUnknownInformationOncePerEntry() {
         let backend = FakeCiderBackend(Prov())
         using let reader = CiderEmbedder(backend, backend.Provenance)
         let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
@@ -316,6 +320,8 @@ public class CiderEmbedderTests {
             Assert.Equal(1, backend.Calls)
             Assert.Equal([]string{"a", "b"}, backend.LastTexts)
             Assert.Null(cache.EmbedWithInfo([]string{"b"})[0].Info)
+            Assert.Null(cache.EmbedWithInfo([]string{"b"})[0].Info)
+            Assert.Equal(2, backend.Calls)
             let second = CachedEmbedder(reader, directory: directory)
             Assert.Null(second.EmbedWithInfoAsync([]string{"a"}).GetAwaiter().GetResult()[0].Info)
             Directory.CreateDirectory(directory)
@@ -324,7 +330,7 @@ public class CiderEmbedderTests {
             Buffer.BlockCopy([]float32{1, 0, 0, 0, 0, 0, 0, 0}, 0, bytes, 0, bytes.Length)
             File.WriteAllBytes(Path.Combine(directory, EmbeddingKeys.Key(reader.Profile, legacyText) + ".f32"), bytes)
             Assert.Null(second.EmbedWithInfo([]string{legacyText})[0].Info)
-            Assert.Equal(3, backend.Calls)
+            Assert.Equal(4, backend.Calls)
         } finally {
             if Directory.Exists(directory) {
                 Directory.Delete(directory, true)
@@ -625,6 +631,161 @@ public class CiderEmbedderTests {
         embedder.Dispose()
         Assert.True(owned.Disposed)
         Assert.Throws[ObjectDisposedException](() -> embedder.Embed([]string{"a"}))
+    }
+
+    @Fact
+    public func BatchMetadataPairsExactRowsAndRejectsMalformedAccounting() {
+        let backend = FakeCiderBackend(Prov())
+        backend.RowTokens = []EmbeddingRowTokens{
+            EmbeddingRowTokens(7, 7),
+            EmbeddingRowTokens(100, 32),
+            EmbeddingRowTokens(32, 32),
+            EmbeddingRowTokens(0, 0)
+        }
+        backend.PromptTokens = 71
+        let options = EmbeddingOptions()
+        options.MaxSequencesPerBatch = 8
+        using let reader = CiderEmbedder(backend, backend.Provenance, promptPrefix: "query: ", options: options)
+        options.MaxSequencesPerBatch = 1
+        let texts = []string{"short", "overlong", "boundary", ""}
+        let rows = reader.EmbedWithInfo(texts)
+        Assert.Equal(1, backend.Calls)
+        Assert.Equal(8, backend.LastOptions!!.MaxSequencesPerBatch)
+        Assert.Equal([]string{"query: short", "query: overlong", "query: boundary", "query: "}, backend.LastTexts)
+        let asyncRows = reader.EmbedWithInfoAsync(texts).GetAwaiter().GetResult()
+        for i in 0 ... rows.Length {
+            Assert.Equal(backend.RowTokens!![i].OriginalTokens, rows[i].Info!!.TokenCount!!)
+            Assert.Equal(i == 1, rows[i].Info!!.Truncated!!)
+            Assert.Equal(rows[i].Info, asyncRows[i].Info)
+            Assert.Equal(rows[i].Vector, asyncRows[i].Vector)
+        }
+        backend.RowTokens = []EmbeddingRowTokens{EmbeddingRowTokens(1, 1)}
+        Assert.Equal("reader_tokens", Assert.Throws[ContractError](() -> reader.EmbedWithInfo(texts)).Code)
+        backend.RowTokens = []EmbeddingRowTokens{EmbeddingRowTokens(1, 2)}
+        Assert.Equal(
+            "reader_tokens",
+            Assert.Throws[ContractError](() -> reader.EmbedWithInfoAsync([]string{"a"}).GetAwaiter().GetResult()).Code
+        )
+        backend.RowTokens = []EmbeddingRowTokens{EmbeddingRowTokens(1, 1)}
+        Assert.Equal("reader_tokens", Assert.Throws[ContractError](() -> reader.EmbedWithInfo([]string{"a"})).Code)
+        backend.RowTokens = nil
+        Assert.Null(reader.EmbedWithInfo([]string{"a"})[0].Info)
+        using let cancelled = CancellationTokenSource()
+        backend.DuringEmbed = () -> cancelled.Cancel()
+        Assert.ThrowsAny[OperationCanceledException](() -> reader.EmbedWithInfo(texts, cancelled.Token))
+    }
+
+    @Fact
+    public func PackingIsExplicitBoundedAndCannotShareProfileOrCacheKeys() {
+        let backend = FakeCiderBackend(Prov(dims: 768))
+        using let baseline = CiderEmbedder(backend, backend.Provenance, profileId: "experimental:custom")
+        let options = EmbeddingOptions()
+        options.MaxSequencesPerBatch = 8
+        using let packed = CiderEmbedder(
+            backend,
+            backend.Provenance,
+            profileId: "experimental:custom",
+            options: options
+        )
+        options.MaxSequencesPerBatch = 16
+        using let other = CiderEmbedder(backend, backend.Provenance, profileId: "experimental:custom", options: options)
+        Assert.NotEqual(baseline.Profile, packed.Profile)
+        Assert.NotEqual(packed.Profile, other.Profile)
+        Assert.NotEqual(EmbeddingKeys.Key(baseline.Profile, "a"), EmbeddingKeys.Key(packed.Profile, "a"))
+        Assert.NotEqual(
+            EmbeddingKeys.ReaderKey(baseline.ReaderIdentity!!, "a"),
+            EmbeddingKeys.ReaderKey(packed.ReaderIdentity!!, "a")
+        )
+        Assert.Throws[ArgumentException](() -> CiderEmbedder(backend, assertVenn1: true, options: options))
+        for cap in[]int32{0, 65} {
+            options.MaxSequencesPerBatch = cap
+            Assert.Throws[ArgumentOutOfRangeException](() -> CiderEmbedder(backend, options: options))
+            Assert.Throws[ArgumentOutOfRangeException](
+                () -> CiderEmbedder.FromGguf("missing.gguf", maxSequencesPerBatch: cap)
+            )
+        }
+    }
+
+    @GgufFact
+    public func NativePackingPreservesOrderMetadataAndRecoversAfterCancellation() {
+        let path = Environment.GetEnvironmentVariable("HYPERPLANE_TEST_GGUF")!!
+        let devices = if let device = Environment.GetEnvironmentVariable("HYPERPLANE_TEST_VULKAN_DEVICE") {
+            []LlamaDeviceOptions{LlamaDeviceOptions.ExplicitCpu(), LlamaDeviceOptions.ExplicitGpu(device)}
+        } else {
+            []LlamaDeviceOptions{LlamaDeviceOptions.ExplicitCpu()}
+        }
+        for device in devices {
+            using let baseline = CiderEmbedder.FromGguf(path, device, promptPrefix: "query: ", nCtx: 128U)
+            using let packed = CiderEmbedder.FromGguf(
+                path,
+                device,
+                promptPrefix: "query: ",
+                nCtx: 128U,
+                maxSequencesPerBatch: 8
+            )
+            var boundary = ""
+            let native = (baseline.Backend as LlamaEmbedder)!!
+            while native.CountTokens("query: " + boundary, true, false) < 128 {
+                boundary += "word "
+            }
+            Assert.Equal(128, native.CountTokens("query: " + boundary, true, false))
+            let texts = []string{
+                "short",
+                String.Join(" ", Enumerable.Repeat("long words!", 200)),
+                boundary,
+                "",
+                "different"
+            }
+            let expected = baseline.EmbedWithInfo(texts)
+            let actual = packed.EmbedWithInfo(texts)
+            let again = packed.EmbedWithInfoAsync(texts).GetAwaiter().GetResult()
+            Assert.True(actual[1].Info!!.Truncated!!)
+            Assert.False(actual[0].Info!!.Truncated!!)
+            Assert.Equal(128, actual[2].Info!!.TokenCount!!)
+            Assert.False(actual[2].Info!!.Truncated!!)
+            for i in 0 ... texts.Length {
+                Assert.Equal(expected[i].Info, actual[i].Info)
+                Assert.Equal(actual[i].Info, again[i].Info)
+                // Packing changes floating-point reduction order; upstream's supported tolerance is cosine 0.995.
+                Assert.InRange(EmbeddingMath.CosineSimilarity(expected[i].Vector, actual[i].Vector), 0.995, 1.000001)
+                Assert.InRange(EmbeddingMath.CosineSimilarity(actual[i].Vector, again[i].Vector), 0.995, 1.000001)
+            }
+            Assert.NotEqual(baseline.Profile, packed.Profile)
+            Assert.NotEqual(baseline.ReaderIdentity, packed.ReaderIdentity)
+            using let cancelled = CancellationTokenSource()
+            cancelled.Cancel()
+            Assert.ThrowsAny[OperationCanceledException](() -> packed.EmbedWithInfo(texts, cancelled.Token))
+            Assert.ThrowsAny[OperationCanceledException](
+                () -> packed.EmbedWithInfoAsync(texts, cancelled.Token).GetAwaiter().GetResult()
+            )
+            using let inFlight = CancellationTokenSource()
+            inFlight.CancelAfter(10)
+            Assert.ThrowsAny[OperationCanceledException](
+                () -> packed
+                    .EmbedWithInfoAsync(Enumerable.Repeat(texts[1], 64).ToArray(), inFlight.Token)
+                    .GetAwaiter()
+                    .GetResult()
+            )
+            let recovered = packed.EmbedWithInfo([]string{"short"})[0]
+            Assert.Equal(actual[0].Info, recovered.Info)
+            Assert.InRange(EmbeddingMath.CosineSimilarity(expected[0].Vector, recovered.Vector), 0.995, 1.000001)
+            let before = packed.NativeEvaluations
+            packed.EmbedWithInfo([]string{"one", "two", "three", "four"})
+            if (packed.Backend as LlamaEmbedder)!!.SupportsMultiSequenceEvaluation {
+                Assert.InRange(packed.NativeEvaluations - before, 1L, 3L)
+            }
+            let strictOptions = EmbeddingOptions()
+            strictOptions.MaxSequencesPerBatch = 8
+            using let strict = CiderEmbedder(packed.Backend, options: strictOptions)
+            Assert.Equal("reader_context", Assert.Throws[ContractError](() -> strict.EmbedWithInfo(texts)).Code)
+            Assert.Equal(
+                "reader_context",
+                Assert.Throws[ContractError](() -> strict.EmbedWithInfoAsync(texts).GetAwaiter().GetResult()).Code
+            )
+            let afterError = packed.EmbedWithInfo([]string{"short"})[0]
+            Assert.Equal(expected[0].Info, afterError.Info)
+            Assert.InRange(EmbeddingMath.CosineSimilarity(expected[0].Vector, afterError.Vector), 0.995, 1.000001)
+        }
     }
 
     private func Service(f JsonObject, embedder IEmbedder)(service DecisionService, handle string) {

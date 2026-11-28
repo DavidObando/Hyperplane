@@ -100,17 +100,17 @@ truncation does not establish exact parity with SentenceTransformers. `DecisionS
 each input text to 1..32768 UTF-16 code units.
 
 `EmbedWithInfo` / `EmbedWithInfoAsync` return `EmbeddingRow` values with `Vector` and optional `Info`.
-For Cider.Native 0.1.33's `LlamaEmbedder`, `Info.TokenCount` is the original token count including the
+With published Cider 0.1.34, `Info.TokenCount` is the original token count including the
 configured prompt prefix and special tokens, before truncation; `Info.Truncated` reports whether tokens
-were actually removed. This uses the same literal tokenization options as the backend. The adapter embeds
-one row per backend call for this API, comparing the original count with that call's effective
-`PromptTokens`. This avoids guessing the effective limit, which can be smaller than the public context
-window. It costs an additional tokenization and more backend calls; plain `Embed` / `EmbedAsync` retain
-their batched behavior. Cancellation is checked between rows and forwarded to every backend call.
+were actually removed. Both information APIs make one batch request and consume ordered `RowTokens`
+from that exact evaluation. Row count, nonnegative original/effective counts, effective <= original,
+and aggregate effective token totals are validated (`reader_tokens`). No context-limit or aggregate-only
+heuristics are used. Cancellation is forwarded and checked before returning any result.
 
-Other Cider backends (even those implementing token counting) do not guarantee that their token count
-and `PromptTokens` describe the same input and truncation policy. Their `Info` is unknown (`nil`), not
-false. Strict mode still rejects oversized native inputs rather than returning a truncated row. Cider
+If `RowTokens` is nil, a native `LlamaEmbedder` falls back to literal per-row tokenization and
+single-row evaluation to recover exact truncation metadata. Other backends retain the already computed
+vectors with unknown (`nil`) information, even if they implement token counting: their aggregate totals
+do not prove per-row truncation. Strict mode rejects oversized native inputs rather than returning a truncated row. Cider
 retains the head of truncated inputs; tail-preserving policies are not provided here.
 
 `DecisionService` uses the information-aware API when available. Native answer rows include `token_count`
@@ -134,9 +134,8 @@ vector-only entries are refreshed when possible and otherwise remain unknown. Co
 this version and the same cache directory preserve distinct information categories without a shared lock,
 using atomic same-directory replacement for each file. This requires a filesystem with atomic rename
 and coherent file visibility; network filesystems and concurrent writers from older versions are not
-covered. Generic Cider backends declare that
-information is unavailable, so cached vectors do not trigger repeated refreshes. Other information-aware
-readers can return unknown for individual inputs; that result is remembered in memory, but a new cache
+covered. Generic Cider backends can now supply row metadata, so information requests check vector-only
+entries once. Unknown results are remembered in memory, but a new cache
 instance may retry it because the on-disk entry cannot establish another reader's capabilities.
 Complete reader identities use a separate, configuration-bound cache key; old profile-only entries are
 not reused. An incomplete or unavailable identity uses memory only by default. For legacy custom
@@ -146,6 +145,51 @@ profile. This opt-in never enables disk caching for an explicitly incomplete ide
 
 The native integration test is opt-in: set `HYPERPLANE_TEST_GGUF` to a local embedding GGUF and run
 `dotnet test test/Hyperplane.Tests/Hyperplane.Tests.gsproj --filter FullyQualifiedName~CiderEmbedderTests`.
+
+### Native packing (experimental, explicitly opt-in)
+
+Metadata batching does **not** enable native multi-sequence packing. The default remains
+`maxSequencesPerBatch: 1`, with the existing single-sequence representations and profiles.
+To evaluate isolated sequences together where Cider supports it:
+
+```gsharp
+import Cider.Native
+import Hyperplane
+import Hyperplane.Cider
+
+using let reader = CiderEmbedder.FromGguf(
+    "/models/embeddinggemma-2-BF16.gguf",
+    device: LlamaDeviceOptions.ExplicitGpu("Vulkan1"),
+    maxSequencesPerBatch: 8
+)
+// Dispose the wrapper before the reader; the wrapper never owns the reader.
+using let batched = CoalescingEmbedder(reader, maximumBatchSize: 8, delayMilliseconds: 1)
+let service = DecisionService(embedder: batched)
+// Route ALL access to this reader through this wrapper, including other services.
+```
+
+The constructor also accepts `EmbeddingOptions.MaxSequencesPerBatch`. Values must be 1..64; 8–16
+is a starting point, not a performance guarantee. Cider limits groups to the native context/batch/micro-batch
+token budget, preserves order and sequence isolation, and evaluates unsupported models one row at a time.
+Encoder-decoder embedding models remain unsupported, not a fallback. Consult the native backend's
+`SupportsMultiSequenceEvaluation`; `reader.NativeEvaluations` counts cumulative reported native calls
+(zero can mean unavailable), allowing rows/native-call measurements rather than assuming packing occurred.
+
+Packed vectors are numerically close, **not bit-identical**. Opt-in configurations use separate
+`experimental:cider/packed/...` profile ids, readers and revisions, binding the requested cap and actual
+reader identity (runtime, device, context, prompt, special tokens, truncation). Even custom `profileId`
+values are configuration-bound; packed/unpacked cache keys and calibrated families must not be shared.
+Packing cannot be combined with `assertVenn1`. If native capability changes after initialization (for example
+a backend rejects packing), the adapter fails closed with `reader_provenance`: recreate the reader under
+the resulting capability before using new vectors. A requested cap on an initially unsupported runtime
+remains a separate experimental profile.
+
+Hardware-backed coverage here is Linux x64 BF16 EmbeddingGemma-2 on CPU and RTX 4060 Laptop Vulkan:
+mixed short/overlong/context-boundary/empty-prefixed rows, ordered metadata, sync/async cosine >= 0.995,
+pre-cancellation, interrupted multi-row work and subsequent recovery. Fake-backend tests and packed-library
+JIT/NativeAOT parity cover managed contracts; they do **not** establish native safety on CUDA, Metal, other
+models, quantizations or operating systems. Native changes cross a process-aborting boundary: validate
+your model/runtime before opting in. See [actual end-to-end throughput measurements](../../docs/BENCHMARKS.md).
 
 ### Asserting venn-1 (opt-in)
 
@@ -162,6 +206,10 @@ measurement is not evidence that other quantizations, devices, texts or decision
 
 ## Native runtime
 
-`FromGguf` uses Cider.Native, which needs libllama. The matching `Cider.Native.Runtime.<rid>` package is restored
-automatically for supported RIDs (`linux-x64`, `linux-arm64`, `linux-musl-*`, `win-x64`, `win-arm64`, `osx-*`); see the
-Cider.Native README to supply your own build (`CiderUseBundledLlamaRuntime=false`, `CIDER_LLAMA_LIB`).
+`FromGguf` uses Cider.Native 0.1.34, which needs libllama. Explicitly reference
+`Cider.Native.Runtime.<rid>` version `0.1.34` for each deployed RID (`linux-x64`, `linux-arm64`,
+`linux-musl-*`, `win-x64`, `win-arm64`, `osx-*`): automatic transitive download can be missed on the first
+restore, and a warning is not evidence of a matching runtime. This repository's native tests and throughput
+harness explicitly download the matching host runtime. See Cider.Native's README to supply your own build
+(`CiderUseBundledLlamaRuntime=false`); explicit device configuration ignores `CIDER_LLAMA_LIB`, so set
+`LlamaDeviceOptions.NativeLibraryPath` / `ExtraBackendPaths` instead.

@@ -115,6 +115,18 @@ var cachedCider = new CachedEmbedder(cider);
 var ciderRows = cachedCider.EmbedWithInfo(new[] { "one", "two", "one" });
 Check("Cider unknown token info and cache", ciderRows.Length == 3 && ciderRows[0].Info == null &&
     ciderRows[0].Vector.SequenceEqual(ciderRows[2].Vector) && cachedCider.Hits == 1);
+var metadataBackend = new AotEmbeddingBackend(true);
+using var packedCider = new Hyperplane.Cider.CiderEmbedder(metadataBackend, metadataBackend.Provenance,
+    promptPrefix: "q: ", options: new Cider.EmbeddingOptions { MaxSequencesPerBatch = 8 });
+using (var packedBatch = new CoalescingEmbedder(packedCider, 2, 8, 1000))
+{
+    var first = packedBatch.EmbedWithInfoAsync(new[] { "one" });
+    var second = packedBatch.EmbedWithInfoAsync(new[] { "two" });
+    Check("Cider packed metadata", first.GetAwaiter().GetResult()[0].Info == new EmbeddingInfo(6, true) &&
+        second.GetAwaiter().GetResult()[0].Info == new EmbeddingInfo(6, true) &&
+        packedCider.Profile != cider.Profile &&
+        EmbeddingKeys.Key(packedCider.Profile, "one") != EmbeddingKeys.Key(cider.Profile, "one"));
+}
 var explicitPathRejected = false;
 try
 {
@@ -571,7 +583,7 @@ Line("calibration.temperature", F(TemperatureCalibration.Fit(calLogits, calTarge
 Console.WriteLine(failures == 0 ? "aot smoke passed" : $"aot smoke failed: {failures} check(s)");
 return failures == 0 ? 0 : 1;
 
-sealed class AotEmbeddingBackend : Cider.IEmbeddingBackend
+sealed class AotEmbeddingBackend(bool reportTokens = false) : Cider.IEmbeddingBackend
 {
     public Cider.EmbeddingProvenance Provenance { get; } =
         new("aot", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
@@ -585,7 +597,9 @@ sealed class AotEmbeddingBackend : Cider.IEmbeddingBackend
         {
             Embeddings = texts.Select(_ => new[] { 1f, 0f }).ToArray(),
             Dimensions = 2,
-            Provenance = Provenance
+            Provenance = Provenance,
+            RowTokens = reportTokens ? texts.Select(t => new Cider.EmbeddingRowTokens(t.Length, Math.Min(2, t.Length))).ToArray() : null,
+            PromptTokens = reportTokens ? texts.Sum(t => Math.Min(2, t.Length)) : 0
         };
     }
 }

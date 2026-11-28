@@ -14,36 +14,17 @@ int[] workerCounts = args.Length > 5 ? [int.Parse(args[5], CultureInfo.Invariant
 var settings = args.Length > 6 ? [args[6].Split(':').Select(s => int.Parse(s, CultureInfo.InvariantCulture)).ToArray()] :
     new[] { new[] { 4, 1 }, new[] { 8, 5 } };
 if (pairs < 1 || perWorker < 1 || wordSizes.Any(n => n < 1) || workerCounts.Any(n => n < 1) ||
-    settings.Any(s => s.Length != 2 || s[0] is < 1 or > 8 || s[1] is < 0 or > 1000))
+    settings.Any(s => s.Length != 2 || s[0] is < 1 or > 64 || s[1] is < 0 or > 1000))
     throw new ArgumentOutOfRangeException(nameof(args));
 
-bool truncationCheck = Environment.GetEnvironmentVariable("HYPERPLANE_BENCH_BULK_TRUNCATION_CHECK") == "1";
-using var inner = CiderEmbedder.FromGguf(args[0], LlamaDeviceOptions.ExplicitGpu(args[1]), nCtx: truncationCheck ? 128u : 2048u);
-var measured = new CountingReader(inner);
-bool tryBulkInfo = Environment.GetEnvironmentVariable("HYPERPLANE_BENCH_BULK_INFO") == "1";
-var candidate = tryBulkInfo ? new ExperimentalBulkInfo(inner) : null;
-var bulkMeasured = candidate is not null ? new CountingReader(candidate) : measured;
-if (truncationCheck)
+var device = args[1] == "cpu" ? LlamaDeviceOptions.ExplicitCpu() : LlamaDeviceOptions.ExplicitGpu(args[1]);
+using var inner = CiderEmbedder.FromGguf(args[0], device);
+using var packed = new CiderEmbedder(inner.Backend, null, false, null, null, null, new Cider.EmbeddingOptions
 {
-    if (!tryBulkInfo) throw new ArgumentException("Truncation check requires HYPERPLANE_BENCH_BULK_INFO=1");
-    string[] samples = ["short", string.Join(" ", Enumerable.Repeat("different words and punctuation!", 200)), "another short text"];
-    var expected = inner.EmbedWithInfo(samples);
-    var actual = bulkMeasured.EmbedWithInfo(samples);
-    if (candidate!.Fallbacks != 1 || candidate.Profile != inner.Profile || candidate.ReaderIdentity != inner.ReaderIdentity)
-        throw new Exception("Experimental fallback or identity mismatch");
-    if (expected[0].Info!.Truncated != false || expected[1].Info!.Truncated != true || expected[2].Info!.Truncated != false)
-        throw new Exception("Test did not exercise mixed truncation");
-    for (int i = 0; i < samples.Length; i++)
-        if (expected[i].Info != actual[i].Info ||
-            expected[i].Vector.Zip(actual[i].Vector).Any(p => Math.Abs(p.First - p.Second) > 0.0001f))
-            throw new Exception("Experimental mixed-truncation fallback differs");
-    using var cancellation = new CancellationTokenSource();
-    cancellation.Cancel();
-    try { bulkMeasured.EmbedWithInfo(samples, cancellation.Token); throw new Exception("Expected cancellation"); }
-    catch (OperationCanceledException) { }
-    Console.WriteLine("Experimental mixed-truncation fallback matches single-row metadata and vectors");
-    return;
-}
+    TruncateToContext = true, MaxSequencesPerBatch = 16
+}, false, 2048);
+var measured = new CountingReader(inner);
+var bulkMeasured = new CountingReader(packed);
 var serialized = new DecisionService(HeadBundle.Heuristic(inner.Profile.Dimensions), measured);
 int d = inner.Profile.Dimensions;
 float[] vector(int index) { var v = new float[d]; v[index] = 1; return v; }
@@ -81,26 +62,29 @@ Local officials plan to publish a detailed schedule before any lanes are closed 
 string[] textsFor(int words) => Enumerable.Range(0, 4)
     .Select(i => string.Join(" ", Enumerable.Range(0, words).Select(j => corpus[(i * 43 + j) % corpus.Length])))
     .ToArray();
-JsonObject request(string text) => new()
+JsonObject request(string text, string questionReference) => new()
 {
     ["state"] = text,
-    ["questions"] = new JsonObject { ["q"] = new JsonObject { ["question_ref"] = reference } }
+    ["questions"] = new JsonObject { ["q"] = new JsonObject { ["question_ref"] = questionReference } }
 };
 
-Measurement run(DecisionService service, CountingReader counter, string[] texts, int workers)
+Measurement run(DecisionService service, CountingReader counter, string[] texts, int workers, string questionReference,
+    int[] expectedTokens)
 {
     counter.Reset();
     using var ready = new CountdownEvent(workers);
     using var go = new ManualResetEventSlim();
     var jobs = Enumerable.Range(0, workers).Select(i => Task.Factory.StartNew(() =>
     {
-        var input = request(texts[i % texts.Length]);
+        var input = request(texts[i % texts.Length], questionReference);
         ready.Signal();
         go.Wait();
         for (int j = 0; j < perWorker; j++)
         {
             var answer = service.Decide(input)["answers"]!["q"]!;
-            if (answer["token_count"] is null) throw new Exception("Missing token metadata");
+            if (Js.Int(answer["token_count"]) != expectedTokens[i % texts.Length] ||
+                Js.Bool(answer["truncated"]) != false)
+                throw new Exception("Incorrect per-waiter token metadata");
         }
     }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
     ready.Wait();
@@ -111,56 +95,53 @@ Measurement run(DecisionService service, CountingReader counter, string[] texts,
     return counter.Snapshot(workers * perWorker, clock.Elapsed.TotalSeconds);
 }
 
-Console.WriteLine($"profile={inner.Profile.Id}; prompt={inner.Profile.Prompt}; reader={inner.ReaderIdentity?.Backend}; device={inner.ReaderIdentity?.Device}; dimensions={d}");
-Console.WriteLine($"pairs={pairs}; decisions/worker={perWorker}; four fixed synthetic prose excerpts; each run uses fresh dedicated workers; order alternates AB/BA");
-if (tryBulkInfo) Console.WriteLine("EXPERIMENTAL benchmark-only coalesced reader: aggregate token totals with per-row fallback; not a production implementation");
+Console.WriteLine($"profile={inner.Profile.Id}; packed_profile={packed.Profile.Id}; prompt={inner.Profile.Prompt}; reader={inner.ReaderIdentity?.Backend}; device={inner.ReaderIdentity?.Device}; dimensions={d}");
+Console.WriteLine($"pairs={pairs}; decisions/worker={perWorker}; four fixed prose excerpts; each run uses fresh dedicated workers; order alternates AB/BA; model load, question preparation, worker creation excluded; no cache");
+Console.WriteLine($"native packing opt-in=16; runtime supports packing={((LlamaEmbedder)inner.Backend).SupportsMultiSequenceEvaluation}; identical native backend used sequentially by both services");
 foreach (int words in wordSizes)
 {
     string[] texts = textsFor(words);
     int[] tokenCounts = texts.Select(t =>
-        Js.Int(serialized.Decide(request(t))["answers"]!["q"]!["token_count"])!.Value).ToArray();
+        Js.Int(serialized.Decide(request(t, reference))["answers"]!["q"]!["token_count"])!.Value).ToArray();
     foreach (int workers in workerCounts)
     foreach (var setting in settings)
     {
         int batchSize = setting[0], delay = setting[1];
         using var batch = new CoalescingEmbedder(bulkMeasured, batchSize, 64, delay);
         var coalesced = new DecisionService(HeadBundle.Heuristic(d), batch);
-        if (reference != coalesced.RegisterQuestion(q)) throw new Exception("Question identities differ");
-        if (tryBulkInfo)
-        {
-            var expected = inner.EmbedWithInfo(texts);
-            var actual = bulkMeasured.EmbedWithInfo(texts);
-            for (int i = 0; i < texts.Length; i++)
-                if (expected[i].Info != actual[i].Info ||
-                    expected[i].Vector.Zip(actual[i].Vector).Any(p => Math.Abs(p.First - p.Second) > 0.0001f))
-                    throw new Exception("Experimental reader differs from single-row metadata or vectors");
-        }
-        run(serialized, measured, texts, workers);
-        run(coalesced, bulkMeasured, texts, workers);
+        var packedReference = coalesced.RegisterQuestion(q);
+        var expected = inner.EmbedWithInfo(texts);
+        var actual = packed.EmbedWithInfo(texts);
+        double minimumCosine = expected.Zip(actual).Min(p => Cider.EmbeddingMath.CosineSimilarity(p.First.Vector, p.Second.Vector));
+        for (int i = 0; i < texts.Length; i++)
+            if (expected[i].Info != actual[i].Info || minimumCosine < 0.995)
+                throw new Exception("Packed metadata or vectors differ beyond the supported tolerance");
+        run(serialized, measured, texts, workers, reference, tokenCounts);
+        run(coalesced, bulkMeasured, texts, workers, packedReference, tokenCounts);
         var a = new List<Measurement>();
         var b = new List<Measurement>();
         for (int i = 0; i < pairs; i++)
         {
-            if (i % 2 == 0) { a.Add(run(serialized, measured, texts, workers)); b.Add(run(coalesced, bulkMeasured, texts, workers)); }
-            else { b.Add(run(coalesced, bulkMeasured, texts, workers)); a.Add(run(serialized, measured, texts, workers)); }
+            if (i % 2 == 0) { a.Add(run(serialized, measured, texts, workers, reference, tokenCounts)); b.Add(run(coalesced, bulkMeasured, texts, workers, packedReference, tokenCounts)); }
+            else { b.Add(run(coalesced, bulkMeasured, texts, workers, packedReference, tokenCounts)); a.Add(run(serialized, measured, texts, workers, reference, tokenCounts)); }
         }
         string rates(List<Measurement> xs) => string.Join(",", xs.Select(x => x.Rate.ToString("F1", CultureInfo.InvariantCulture)));
         double averageRows(List<Measurement> xs) => (double)xs.Sum(x => x.Rows) / xs.Sum(x => x.Calls);
         double readerMs(List<Measurement> xs) => xs.Sum(x => x.ReaderSeconds) * 1000 / xs.Sum(x => x.Rows);
+        double nativeRows(List<Measurement> xs) => (double)xs.Sum(x => x.Rows) / xs.Sum(x => x.NativeEvaluations);
         Console.WriteLine($"words={words}; tokens={string.Join(",", tokenCounts)}; workers={workers}; batch={batchSize}; delay_ms={delay}; " +
             $"serialized=[{rates(a)}]; coalesced=[{rates(b)}]; rows/call={averageRows(a):F2}/{averageRows(b):F2}; " +
+            $"rows/native={nativeRows(a):F2}/{nativeRows(b):F2}; min_cosine={minimumCosine:F8}; " +
             $"reader_ms/row={readerMs(a):F2}/{readerMs(b):F2}; coalesced_batch_hist={string.Join(",", Enumerable.Range(1, batchSize).Select(n => $"{n}:{b.Sum(x => x.Histogram[n])}"))}");
     }
 }
-if (candidate is not null) Console.WriteLine($"experimental_fallbacks={candidate.Fallbacks}");
 
-record Measurement(double Rate, long Rows, long Calls, double ReaderSeconds, long[] Histogram);
+record Measurement(double Rate, long Rows, long Calls, double ReaderSeconds, long[] Histogram, long NativeEvaluations);
 
-// Count inner reader calls, not native evaluations; experimental mode uses different adapters over the same backend.
-sealed class CountingReader(IEmbedderWithInfo inner) : IEmbedderWithInfo, IEmbeddingInfoAvailability, IReaderIdentity
+sealed class CountingReader(CiderEmbedder inner) : IEmbedderWithInfo, IEmbeddingInfoAvailability, IReaderIdentity
 {
-    long rows, calls, ticks;
-    readonly long[] histogram = new long[9];
+    long rows, calls, ticks, initialNativeEvaluations;
+    readonly long[] histogram = new long[65];
     public EmbedderProfile Profile => inner.Profile;
     public ReaderIdentity? ReaderIdentity => (inner as IReaderIdentity)?.ReaderIdentity;
     public bool MayProvideEmbeddingInfo => (inner as IEmbeddingInfoAvailability)?.MayProvideEmbeddingInfo ?? true;
@@ -183,7 +164,8 @@ sealed class CountingReader(IEmbedderWithInfo inner) : IEmbedderWithInfo, IEmbed
         Measure(texts, () => inner.EmbedWithInfo(texts, token));
     public Task<EmbeddingRow[]> EmbedWithInfoAsync(string[] texts, CancellationToken token = default) =>
         Task.Run(() => EmbedWithInfo(texts, token), token);
-    public void Reset() { rows = calls = ticks = 0; Array.Clear(histogram); }
+    public void Reset() { rows = calls = ticks = 0; initialNativeEvaluations = inner.NativeEvaluations; Array.Clear(histogram); }
     public Measurement Snapshot(int decisions, double seconds) =>
-        new(decisions / seconds, rows, calls, (double)ticks / Stopwatch.Frequency, (long[])histogram.Clone());
+        new(decisions / seconds, rows, calls, (double)ticks / Stopwatch.Frequency, (long[])histogram.Clone(),
+            inner.NativeEvaluations - initialNativeEvaluations);
 }
