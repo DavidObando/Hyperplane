@@ -44,7 +44,7 @@ public class FamilyStore {
         try {
             let manifest = family.Save(basePath)
             OperationScope.Check()
-            if family is LinearChoiceFamily || family is ResidualChoiceFamily || family is RegressionFamily {
+            if family is LinearChoiceFamily || family is ResidualChoiceFamily || family is RegressionFamily || family is PointwiseFamily {
                 if FamilyIdentity.FromManifest(manifest, family.Report) != family.Identity {
                     throw InvalidOperationException("Family changed while its weights were being staged")
                 }

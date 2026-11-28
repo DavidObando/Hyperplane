@@ -61,7 +61,7 @@ send vectors, and load the head with `--download-head`.
 
 | Package | Description |
 | --- | --- |
-| [`Hyperplane.NET`](https://www.nuget.org/packages/Hyperplane.NET/) | Core VDM library: profiles and vector tags, `IEmbedder` seam and embedding cache, safetensors reader, `venn-1` head loader and downloader, `DecisionService`, `DecisionsApi`, space operations, outcome stores and `OutcomeService`, event history, and the four family types. Pure managed code, NativeAOT compatible. |
+| [`Hyperplane.NET`](https://www.nuget.org/packages/Hyperplane.NET/) | Core VDM library: profiles and vector tags, `IEmbedder` seam and embedding cache, safetensors reader, `venn-1` head loader and downloader, `DecisionService`, `DecisionsApi`, space operations, outcome stores and `OutcomeService`, event history, and trainable families. Pure managed code, NativeAOT compatible. |
 | [`Hyperplane.Cider`](https://www.nuget.org/packages/Hyperplane.Cider/) | Optional reader adapter over [Cider](https://github.com/DavidObando/Cider) embedding backends (for example GGUF EmbeddingGemma via `Cider.Native`). |
 | [`Hyperplane.Server`](https://www.nuget.org/packages/Hyperplane.Server/) | `hyperplane-server` .NET tool: local Decisions API plus Venn-compatible routes (`/decide-batch`, `/families`, `/indexes`, `/questions`, `/index-apply`, `/calibrations`, `/health`). |
 
@@ -87,7 +87,8 @@ let answer = service.Decide(request)["answers"]!!["team"]!!
 This snippet is compiled and checked by `test/Hyperplane.Tests/ReadmeExampleTests.gs`.
 
 See [`src/Hyperplane/README.md`](src/Hyperplane/README.md) for complete examples covering decisions,
-outcome stores, family training and [ranking candidates as rows](src/Hyperplane/README.md#ranking-new-candidates-as-rows).
+outcome stores, family training, [ranking candidates as rows](src/Hyperplane/README.md#ranking-new-candidates-as-rows)
+and [pointwise ranking of unseen candidates](src/Hyperplane/README.md#pointwise-ranking-of-unseen-candidates).
 
 ## How it works
 

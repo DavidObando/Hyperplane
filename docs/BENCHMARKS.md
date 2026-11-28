@@ -31,7 +31,9 @@ synthetic data. Nothing is downloaded and no reader model is loaded, so the numb
     family identity and matching probabilities before timing, so it cannot silently measure the generic head.
     Each call uses the same prebuilt JSON DOM with one vector state and one choice question; the timing includes
     service resolution, scoring and response DOM construction, but excludes text embedding, wire parsing,
-    response serialization, networking and training. It is not a generic head or model accuracy benchmark.
+    response serialization, networking and training. The same suite also measures `Rank` over up to 512
+    candidates with a manually constructed, uncalibrated pointwise family and a prebuilt JSON request;
+    its setup is untimed. These are not model accuracy benchmarks.
   - `concurrency`: one and four workers each use their own prebuilt JSON request to score the same inline or
     prepared question on a shared service. Each timed iteration includes worker creation and synchronization.
 

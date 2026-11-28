@@ -18,6 +18,9 @@ public shared class FamilyFormats {
         if form.Length == 0 {
             throw InvalidDataException("Family manifest is missing its form")
         }
+        if objective == "pointwise" && form == "linear" {
+            return PointwiseFamily.Load(manifest, basePath)
+        }
         if objective == "regress" {
             if form != "ridge" && form != "kernel_ridge" {
                 throw FamilyCompatibilityException("No regression family loader supports form '$form'")

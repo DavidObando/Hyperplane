@@ -10,7 +10,7 @@ import System.Text.Json.Nodes
 // returns the manifest fields the family needs to reload (merged into the family manifest by `FamilyStore`).
 public interface IFamily {
     prop Name string { get }
-    // "choice" or "regress".
+    // "choice", "pointwise" or "regress".
     prop Objective string { get }
     // "linear", "residual", "ridge" or "kernel_ridge".
     prop Form string { get }

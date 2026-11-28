@@ -6,7 +6,10 @@ import System
 // describes exactly the model it scores, regardless of subsequent changes to caller-owned objects.
 internal shared class FamilySnapshot {
     public func IsBuiltin(family IFamily) bool {
-        return family is LinearChoiceFamily || family is ResidualChoiceFamily || family is RegressionFamily
+        return family is LinearChoiceFamily ||
+            family is ResidualChoiceFamily ||
+            family is RegressionFamily ||
+            family is PointwiseFamily
     }
 
     public func CopyFamily(family IFamily) IFamily {
@@ -16,6 +19,32 @@ internal shared class FamilySnapshot {
         }
         let tag = family.Tag
         let copiedTag = VectorTag(tag.Profile, tag.Revision, tag.Representation, tag.Dimensions, Copy(tag.Fields))
+        if let source = family as PointwiseFamily {
+            let result = PointwiseFamily(
+                source.Name,
+                copiedTag,
+                Copy(source.Weights),
+                source.Intercept,
+                source.Temperature,
+                source.Calibrated,
+                source.Report
+            )
+            FamilyIdentity.CopyProvenance(source.Report, result.Report)
+            if source.VerifiedIdentity != nil && source.VerifiedIdentity == result.Identity {
+                if source.Provenance == "fitted" {
+                    result.MarkFitted()
+                }
+                if source.Provenance == "legacy" {
+                    result.MarkLoaded()
+                }
+            } else {
+                result.Report.Remove("training_sha256")
+                result.Report.Remove("split_hashes")
+                result.Report.Remove("embedding_profile")
+                result.Report.Remove("reader_identity")
+            }
+            return result
+        }
         if let source = family as LinearChoiceFamily {
             let result = LinearChoiceFamily(
                 source.Name,

@@ -362,6 +362,32 @@ public shared class Benchmarks {
                 service.Decide(state, reference)
             }
         )
+        let pointWeights = [3 * d]float64
+        for i in 0 ... d {
+            pointWeights[d + i] = float64(centers[0][i])
+        }
+        let pointwise = PointwiseFamily("pointwise-bench", service.TextTag, pointWeights, 0.0, 1.0, false, JsonObject())
+        service.CommitFamily(pointwise)
+        let count = Math.Min(o.Rows, 512)
+        let rankQuestion = JsonObject()
+        rankQuestion["type"] = "Rank"
+        rankQuestion["family"] = "pointwise-bench"
+        rankQuestion["context"] = Js.FromVector(Unit(rng, d))
+        rankQuestion["ids"] = Ids(count)
+        let rankNamed = JsonObject()
+        rankNamed["q"] = rankQuestion
+        let rankRequest = JsonObject()
+        rankRequest["state"] = Js.FromMatrix(Clustered(rng, centers, count, 1.0))
+        rankRequest["questions"] = rankNamed
+        let rankAnswer = service.Decide(rankRequest)["answers"]!!["q"]!!
+        if rankAnswer["rows"]!!.AsArray().Count != count ||
+            Js.Str(rankAnswer["family_identity"]) != pointwise.Identity {
+            throw InvalidOperationException("Benchmark did not select the pointwise family")
+        }
+        Measure(rows, "family-decide", "pointwise Rank (Decide)", "$count candidates, d=$d",
+            o.Warmup, o.Iterations, float64(count), "rows", () -> {
+                service.Decide(rankRequest)
+            })
     }
 
     // Each worker owns its request; all workers score the same question on one service.

@@ -489,6 +489,69 @@ Check("edited regression loses fitted provenance",
     fittedProvenance == "fitted" && editedProvenance == "caller" &&
     Js.Str(fittedAnswer["family_identity"]) != Js.Str(editedAnswer["family_identity"]));
 
+// Pointwise fit uses disjoint mixed-label context groups, then scores a new candidate.
+var pointContexts = new List<float[]>();
+var pointCandidates = new List<float[]>();
+var pointLabels = new List<int>();
+var pointGroups = new List<string>();
+for (var g = 0; g < 24; g++)
+{
+    for (var label = 0; label < 2; label++)
+    {
+        var context = new float[Dims];
+        context[0] = 1;
+        context[1] = (g + 1) * 0.01f;
+        var candidate = new float[Dims];
+        candidate[0] = label == 1 ? 1 : -1;
+        candidate[1] = (g + 1) * 0.01f;
+        pointContexts.Add(context);
+        pointCandidates.Add(candidate);
+        pointLabels.Add(label);
+        pointGroups.Add($"group-{g}");
+    }
+}
+var pointwise = PointwiseFamily.Fit("pointwise", service.TextTag, pointContexts.ToArray(),
+    pointCandidates.ToArray(), pointLabels.ToArray(), pointGroups.ToArray());
+var newContext = (float[])pointContexts[0].Clone();
+newContext[1] = 0.25f;
+var newPositive = (float[])pointCandidates[1].Clone();
+var newNegative = (float[])pointCandidates[0].Clone();
+newPositive[1] = newNegative[1] = 0.25f;
+var positiveProbability = pointwise.Probability(newContext, newPositive);
+var negativeProbability = pointwise.Probability(newContext, newNegative);
+Check("pointwise unseen scoring", positiveProbability > negativeProbability);
+Line("pointwise.probabilities", $"{F(negativeProbability)},{F(positiveProbability)}");
+service.CommitFamily(pointwise);
+var pointQuestion = new JsonObject
+{
+    ["type"] = "Rank",
+    ["family"] = "pointwise",
+    ["context"] = Js.FromVector(newContext),
+    ["ids"] = Js.FromStrings(new[] { "negative", "positive" })
+};
+var pointRequest = new JsonObject
+{
+    ["state"] = Js.FromMatrix(new[] { newNegative, newPositive }),
+    ["questions"] = new JsonObject { ["q"] = pointQuestion }
+};
+var pointResult = service.Decide(pointRequest)["answers"]!["q"]!;
+Check("pointwise rank order", Js.Str(pointResult["rows"]![0]!["id"]) == "positive" &&
+    Js.Str(pointResult["family_identity"]) == pointwise.Identity);
+var pointDir = Path.Combine(Directory.GetCurrentDirectory(), "aot-pointwise-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(pointDir);
+try
+{
+    var path = Path.Combine(pointDir, "family");
+    var manifest = pointwise.Save(path);
+    var restored = PointwiseFamily.Load(manifest, path);
+    Check("pointwise persistence", restored.Identity == pointwise.Identity &&
+        restored.Probability(newContext, newPositive) == positiveProbability);
+}
+finally
+{
+    Directory.Delete(pointDir, true);
+}
+
 // 9. Event history/temperature calibration on synthetic logits.
 var calRng = new Rng(5);
 var calLogits = new double[200][];
