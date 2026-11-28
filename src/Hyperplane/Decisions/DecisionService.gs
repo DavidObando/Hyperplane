@@ -1099,7 +1099,7 @@ public class DecisionService {
         let distinctStates = HashSet[string]()
         for state in states.Rows {
             OperationScope.Check()
-            distinctStates.Add(FamilyIdentity.Float32Sha(VectorMath.Normalize(state)))
+            distinctStates.Add(CanonicalCalibrationState(state))
         }
         if distinctStates.Count < 200 {
             throw ContractError(
@@ -1226,11 +1226,11 @@ public class DecisionService {
             let fitRows = HashSet[string]()
             for row in states.Rows {
                 OperationScope.Check()
-                fitRows.Add(FamilyIdentity.Float32Sha(VectorMath.Normalize(row)))
+                fitRows.Add(CanonicalCalibrationState(row))
             }
             for row in heldout.Rows {
                 OperationScope.Check()
-                if fitRows.Contains(FamilyIdentity.Float32Sha(VectorMath.Normalize(row))) {
+                if fitRows.Contains(CanonicalCalibrationState(row)) {
                     throw ContractError("calibration_report", "Report states must be distinct from fitting states")
                 }
             }
@@ -1283,6 +1283,16 @@ public class DecisionService {
             )
         }
         return report.DeepClone().AsObject()
+    }
+
+    private func CanonicalCalibrationState(state[]float32) string {
+        let normalized = VectorMath.Normalize(state)
+        for i in 0 ... normalized.Length {
+            if normalized[i] == 0.0F {
+                normalized[i] = 0.0F
+            }
+        }
+        return FamilyIdentity.Float32Sha(normalized)
     }
 
     private func CalibrationTargets(node JsonNode?, count int32, width int32)[]int32 {

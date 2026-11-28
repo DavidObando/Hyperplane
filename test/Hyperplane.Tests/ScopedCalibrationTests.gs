@@ -360,6 +360,56 @@ public class ScopedCalibrationTests {
     }
 
     @Fact
+    public func SignedZeroVariantsDoNotInflateScopedCalibrationStateMinimum() {
+        let service = DecisionService(HeadBundle.Heuristic(64), DeterministicEmbedder(64))
+        let question = JsonObject()
+        question["family"] = "binary"
+        question["type"] = "Choice"
+        let instruction = [64]float32
+        instruction[0] = 1.0F
+        question["instructions_vec"] = Js.FromVector(instruction)
+        let options = JsonArray()
+        let first = JsonObject()
+        first["label"] = "a"
+        first["vector"] = Js.FromVector(instruction)
+        Js.Add(options, first)
+        let second = JsonObject()
+        second["label"] = "b"
+        let secondVector = [64]float32
+        secondVector[1] = 1.0F
+        second["vector"] = Js.FromVector(secondVector)
+        Js.Add(options, second)
+        question["options"] = options
+
+        let states = JsonArray()
+        let targets = JsonArray()
+        for i in 0 ... 256 {
+            let state = [64]float32
+            state[0] = 1.0F
+            var bitValue = 1
+            for bit in 0 ... 8 {
+                state[bit + 1] = if i / bitValue % 2 == 1 {
+                    BitConverter.Int32BitsToSingle(int32.MinValue)
+                } else {
+                    0.0F
+                }
+                bitValue *= 2
+            }
+            Js.Add(states, Js.FromVector(state))
+            Js.Add(targets, JsonValue.Create(0))
+        }
+        let body = JsonObject()
+        body["question"] = question
+        body["method"] = "none"
+        body["states"] = states
+        body["targets"] = targets
+        Assert.Equal(
+            "calibration_size",
+            Assert.Throws[ContractError](() -> service.RegisterScopedCalibration("binary", body)).Code
+        )
+    }
+
+    @Fact
     public func ReplacementDuringFittingDoesNotPublishStaleCalibration() {
         let reader = BlockingEmbedder()
         let service = DecisionService(HeadBundle.Heuristic(2), reader)
