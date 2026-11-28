@@ -117,6 +117,10 @@ internal shared class FamilyIdentity {
         }
     }
 
+    public func HasIncompleteReaderIdentity(report JsonObject) bool {
+        return !Js.IsNull(report["reader_identity"]) && !CompleteReaderIdentity(report)
+    }
+
     public func EmbeddingProfile(profile EmbedderProfile) JsonObject {
         let result = JsonObject()
         result["id"] = profile.Id

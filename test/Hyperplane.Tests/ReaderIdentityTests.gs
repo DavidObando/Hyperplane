@@ -108,8 +108,10 @@ public class ReaderIdentityTests {
         )
         let runtimeV1 = Identity("cider-native-runtime/0.1.34/llama.cpp/cpu")
         let runtimeV2 = Identity("cider-native-runtime/0.1.35/llama.cpp/cpu")
+        let legacyRuntime = Identity("cider-native-0.1.34/llama.cpp/cpu")
         Assert.NotEqual(runtimeV1, runtimeV2)
         Assert.NotEqual(EmbeddingKeys.ReaderKey(runtimeV1, "hello"), EmbeddingKeys.ReaderKey(runtimeV2, "hello"))
+        Assert.False(legacyRuntime.Complete)
         let packed8 = ReaderIdentity(
             "0123456789abcdef",
             "last",

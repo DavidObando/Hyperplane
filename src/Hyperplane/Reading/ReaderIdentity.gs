@@ -44,8 +44,29 @@ public data class ReaderIdentity(
         )
     }
 
+    private prop HasLegacyNativeBackend bool {
+        get {
+            if let backend = Backend {
+                let prefix = "cider-native-"
+                if !backend.StartsWith(prefix, StringComparison.Ordinal) {
+                    return false
+                }
+                let separator = backend.IndexOf('/')
+                if separator <= prefix.Length {
+                    return false
+                }
+                let version = backend.Substring(prefix.Length, separator - prefix.Length)
+                if Version.TryParse(version, out let parsed) {
+                    return true
+                }
+            }
+            return false
+        }
+    }
+
     public prop Complete bool -> !String.IsNullOrWhiteSpace(ModelDigest) && !String.IsNullOrWhiteSpace(Pooling) &&
         Dimensions > 0 &&
+        !HasLegacyNativeBackend &&
         !String.IsNullOrWhiteSpace(Backend) && !String.IsNullOrWhiteSpace(Device) &&
         Context > 0 &&
         BatchSize > 0 &&

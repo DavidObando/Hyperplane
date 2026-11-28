@@ -59,8 +59,9 @@ public class IncompleteFamilyIdentityTests {
             let identity = ReaderIdentity("digest", "last", 8, nil, "cpu", 2048, 2048, "truncate", "", true)
             let reader = IdentifiedReader(identity)
             let service = DecisionService(HeadBundle.Heuristic(8), reader, home)
-            let error = Assert.Throws[InvalidOperationException](() -> service.RegisterFamily("text", FamilyBody()))
-            Assert.Contains("incomplete reader identity", error.Message)
+            let error = Assert.Throws[ContractError](() -> service.RegisterFamily("text", FamilyBody()))
+            Assert.Equal("reader_identity_incomplete", error.Code)
+            Assert.Contains("complete reader provenance", error.Message)
         } finally {
             if Directory.Exists(home) {
                 Directory.Delete(home, true)
@@ -85,6 +86,48 @@ public class IncompleteFamilyIdentityTests {
             Assert.Contains("incomplete reader identity", error.Message)
         } finally {
             Directory.Delete(home, true)
+        }
+    }
+
+    @Fact
+    public func UpgradeRejectsLegacyNativeReaderManifest() {
+        let home = Path.Combine(Directory.GetCurrentDirectory(), "legacy-native-family-" + Guid.NewGuid().ToString("N"))
+        try {
+            let previousIdentity = ReaderIdentity(
+                "digest",
+                "last",
+                8,
+                "cider-native-runtime/0.1.34/llama.cpp/cpu",
+                "cpu",
+                2048,
+                2048,
+                "truncate",
+                "",
+                true
+            )
+            let previousService = DecisionService(HeadBundle.Heuristic(8), IdentifiedReader(previousIdentity), home)
+            let _ = previousService.RegisterFamily("text", FamilyBody())
+            let family = previousService.Family("text")!!
+            let readerIdentity = family.Report["reader_identity"]!!.AsObject()
+            readerIdentity["backend"] = "cider-native-0.1.34/llama.cpp/cpu"
+            readerIdentity["complete"] = true
+            let familyDirectory = Path.Combine(home, "registry", "families")
+            let metadataPath = Path.Combine(familyDirectory, FamilyStore(familyDirectory).Key("text") + ".json")
+            let manifest = Js.Obj(Js.Parse(File.ReadAllText(metadataPath))) ??
+                throw InvalidDataException("The saved family manifest is invalid")
+            manifest["reader_identity"] = Js.Clone(family.Report["reader_identity"])
+            manifest["report"]!!.AsObject()["reader_identity"] = Js.Clone(family.Report["reader_identity"])
+            manifest["identity"] = family.Identity
+            File.WriteAllText(metadataPath, CanonicalJson.Serialize(manifest))
+
+            let currentIdentity = ReaderIdentity("digest", "last", 8, nil, "cpu", 2048, 2048, "truncate", "", true)
+            let currentService = DecisionService(HeadBundle.Heuristic(8), IdentifiedReader(currentIdentity), home)
+            Assert.Empty(currentService.FamilyNames)
+            Assert.Single(Directory.GetFiles(familyDirectory, "*.invalid"))
+        } finally {
+            if Directory.Exists(home) {
+                Directory.Delete(home, true)
+            }
         }
     }
 }
