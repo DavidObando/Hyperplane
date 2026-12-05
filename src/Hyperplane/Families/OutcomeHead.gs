@@ -270,7 +270,7 @@ public class OutcomeHeadFamily {
             let tNode = tagNode else {
                 throw InvalidDataException("Incomplete outcome family manifest")
             }
-            if optArr.Count < 2 ||
+            if optArr.Count < 1 ||
                 vectors.Length != optArr.Count ||
                 (obj != "bc" && obj != "awr") ||
                 (g != "maximize" && g != "minimize") {

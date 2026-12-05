@@ -451,29 +451,35 @@ public class FamilyCompatibilityTests {
         let dir = Fixture.TempDir()
         try {
             let tag = VectorTag("experimental:test", "0123456789abcdef0123456789abcdef01234567", "unit", 2)
-            // LinearChoiceFamily.Load rejects mismatched dims, non-positive temp, duplicate labels, and NaN weights.
-            let nanWeights = []float64{Double.NaN, 0.0, 0.0, 0.0, 0.0, 0.0}
-            let basePath = Path.Combine(dir, "lin")
-            let sha = FamilyArrays.WriteFloat64(basePath + LinearChoiceFamily.WeightsSuffix, nanWeights)
-            let linManifest = Js.Parse(
-                "{\"name\":\"lin\",\"objective\":\"choice\",\"form\":\"linear\",\"labels\":[\"a\",\"b\"],\"options\":[[1,0],[0,1]],\"temperature\":1.0,\"calibrated\":false,\"report\":{},\"weights\":{\"classes\":2,\"dimensions\":2,\"sha256\":\"$sha\"}}"
+            // LinearChoiceFamily.Load rejects mismatched dims, non-positive temp, duplicate labels, and NaN weights independently.
+            let finiteWeights = []float64{1.0, 0.0, 0.0, 1.0, 0.0, 0.0}
+            let validBasePath = Path.Combine(dir, "lin-valid")
+            let validSha = FamilyArrays.WriteFloat64(validBasePath + LinearChoiceFamily.WeightsSuffix, finiteWeights)
+            let validManifest = Js.Parse(
+                "{\"name\":\"lin\",\"objective\":\"choice\",\"form\":\"linear\",\"labels\":[\"a\",\"b\"],\"options\":[[1,0],[0,1]],\"temperature\":1.0,\"calibrated\":false,\"report\":{},\"weights\":{\"classes\":2,\"dimensions\":2,\"sha256\":\"$validSha\"}}"
             )!!.AsObject()
-            linManifest["tag"] = tag.ToJson()
-            Assert.Throws[InvalidDataException](() -> LinearChoiceFamily.Load(linManifest, basePath))
+            validManifest["tag"] = tag.ToJson()
 
-            let badTemp = linManifest.DeepClone().AsObject()
+            let badTemp = validManifest.DeepClone().AsObject()
             badTemp["temperature"] = 0.0
-            Assert.Throws[InvalidDataException](() -> LinearChoiceFamily.Load(badTemp, basePath))
+            Assert.Throws[InvalidDataException](() -> LinearChoiceFamily.Load(badTemp, validBasePath))
 
-            let dupLabels = linManifest.DeepClone().AsObject()
+            let dupLabels = validManifest.DeepClone().AsObject()
             dupLabels["labels"] = Js.Parse("[\"a\",\"a\"]")
-            Assert.Throws[InvalidDataException](() -> LinearChoiceFamily.Load(dupLabels, basePath))
+            Assert.Throws[InvalidDataException](() -> LinearChoiceFamily.Load(dupLabels, validBasePath))
 
-            let badDims = linManifest.DeepClone().AsObject()
+            let badDims = validManifest.DeepClone().AsObject()
             badDims["weights"]!!["dimensions"] = 3
-            Assert.Throws[InvalidDataException](() -> LinearChoiceFamily.Load(badDims, basePath))
+            Assert.Throws[InvalidDataException](() -> LinearChoiceFamily.Load(badDims, validBasePath))
 
-            // RegressionFamily.Load rejects bad intercept shape and shape-product overflow.
+            let nanWeights = []float64{Double.NaN, 0.0, 0.0, 0.0, 0.0, 0.0}
+            let nanBasePath = Path.Combine(dir, "lin-nan")
+            let nanSha = FamilyArrays.WriteFloat64(nanBasePath + LinearChoiceFamily.WeightsSuffix, nanWeights)
+            let nanManifest = validManifest.DeepClone().AsObject()
+            nanManifest["weights"]!!["sha256"] = nanSha
+            Assert.Throws[InvalidDataException](() -> LinearChoiceFamily.Load(nanManifest, nanBasePath))
+
+            // RegressionFamily.Load rejects bad intercept shape and shape-product overflow (even when wrapped size matches file length).
             let regBase = Path.Combine(dir, "reg")
             let regSha = FamilyArrays.WriteFloat64(regBase + RegressionFamily.WeightsSuffix, []float64{1.0, 2.0})
             let badIntercept = Js.Parse(
@@ -482,11 +488,13 @@ public class FamilyCompatibilityTests {
             badIntercept["tag"] = tag.ToJson()
             Assert.Throws[InvalidDataException](() -> RegressionFamily.Load(badIntercept, regBase))
 
+            let overflowBase = Path.Combine(dir, "reg-overflow")
+            let overflowSha = FamilyArrays.WriteFloat64(overflowBase + RegressionFamily.WeightsSuffix, []float64{0.0})
             let regOverflow = Js.Parse(
-                "{\"name\":\"reg\",\"objective\":\"regress\",\"form\":\"ridge\",\"extended\":false,\"inputs\":[],\"report\":{},\"head_scalars\":{\"offsets\":[-1.0,1.0],\"calibrated\":false},\"weights\":{\"arrays\":[{\"name\":\"coef\",\"shape\":[65536,65536]}],\"sha256\":\"$regSha\"}}"
+                "{\"name\":\"reg\",\"objective\":\"regress\",\"form\":\"ridge\",\"extended\":false,\"inputs\":[],\"report\":{},\"head_scalars\":{\"offsets\":[-1.0,1.0],\"calibrated\":false},\"weights\":{\"arrays\":[{\"name\":\"coef\",\"shape\":[65536,65536]},{\"name\":\"intercept\",\"shape\":[1]}],\"sha256\":\"$overflowSha\"}}"
             )!!.AsObject()
             regOverflow["tag"] = tag.ToJson()
-            Assert.Throws[InvalidDataException](() -> RegressionFamily.Load(regOverflow, regBase))
+            Assert.Throws[InvalidDataException](() -> RegressionFamily.Load(regOverflow, overflowBase))
 
             // ResidualChoiceFamily.Load rejects missing manifest fields with InvalidDataException instead of NRE.
             let scorer = ResidualChoiceScorer(true, 2, 2, 4)

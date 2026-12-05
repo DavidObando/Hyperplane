@@ -871,6 +871,22 @@ public class OutcomeTests {
             Assert.Throws[InvalidDataException](() -> OutcomeHeadFamily.Load(dir))
             File.WriteAllText(Path.Combine(dir, "family.json"), "{bad json")
             Assert.Throws[InvalidDataException](() -> OutcomeHeadFamily.Load(dir))
+
+            // Single-option outcome families remain valid across Save/Load round-trips.
+            let singleOption = OutcomeHeadFamily(
+                head,
+                []string{"only"},
+                [][]float32{[]float32{1, 0, 0}},
+                Tag(4),
+                "bc",
+                "maximize",
+                JsonObject(),
+                JsonObject()
+            )
+            singleOption.Save(dir)
+            let reloaded = OutcomeHeadFamily.Load(dir)
+            Assert.Single(reloaded.Options)
+            Assert.Equal("only", reloaded.Options[0])
         } finally {
             Directory.Delete(dir, true)
         }
