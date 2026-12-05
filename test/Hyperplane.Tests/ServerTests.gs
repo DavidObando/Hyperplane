@@ -294,16 +294,10 @@ public class ServerTests {
 
     @Fact
     public func EmptyHeadDirFallsBackAndServerLifecycleHandlesEarlyStreamErrors() {
-        let previous = Environment.GetEnvironmentVariable("HYPERPLANE_HEAD_DIR")
-        try {
-            Environment.SetEnvironmentVariable("HYPERPLANE_HEAD_DIR", "")
-            let options = ServerOptions()
-            options.HeadDir = ""
-            let service = Launcher.Service(options, StringWriter())
-            Assert.NotNull(service)
-        } finally {
-            Environment.SetEnvironmentVariable("HYPERPLANE_HEAD_DIR", previous)
-        }
+        let options = ServerOptions()
+        Assert.NotNull(Launcher.Service(options, StringWriter(), ""))
+        options.HeadDir = ""
+        Assert.NotNull(Launcher.Service(options, StringWriter(), nil))
 
         let service = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2))
         let family = ProbeRegressionFamily(service.TextTag)

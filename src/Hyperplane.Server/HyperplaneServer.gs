@@ -104,11 +104,8 @@ public class HyperplaneServer : IDisposable {
     private let timeProvider TimeProvider
     private let allowedHosts HashSet[string]
     private let lifecycleGate Object = Object()
-    private let inFlight ConcurrentDictionary[int64, Task] = ConcurrentDictionary[int64, Task]()
     private var nextRequestId int64 = 0
-    private var listener HttpListener? = nil
-    private var cancellation CancellationTokenSource? = nil
-    private var loop Task? = nil
+    private var currentRun ServerRun? = nil
 
     public init(
         service DecisionService,
@@ -452,7 +449,7 @@ public class HyperplaneServer : IDisposable {
     // Listens on http://host:port/ (port 0 picks a free loopback port); returns the bound port.
     public func Start(host string = "127.0.0.1", port int32 = 0) int32 {
         lock lifecycleGate {
-            if listener != nil || loop != nil {
+            if currentRun != nil {
                 throw InvalidOperationException("Server is already running")
             }
         }
@@ -486,31 +483,34 @@ public class HyperplaneServer : IDisposable {
                 continue
             }
             let cts = CancellationTokenSource()
+            let run = ServerRun(l, cts)
             lock lifecycleGate {
-                if listener != nil || loop != nil {
+                if currentRun != nil {
                     cts.Dispose()
                     l.Close()
                     throw InvalidOperationException("Server is already running")
                 }
-                listener = l
-                cancellation = cts
-                loop = Task.Run(() -> AcceptLoop(l, cts.Token))
+                currentRun = run
+                run.Loop = Task.Run(() -> AcceptLoop(run))
             }
             return chosen
         }
     }
 
     public func Stop() {
+        var run ServerRun? = nil
         var activeListener HttpListener? = nil
-        var activeCancellation CancellationTokenSource? = nil
         lock lifecycleGate {
-            activeListener = listener
-            listener = nil
-            activeCancellation = cancellation
+            if let current = currentRun {
+                run = current
+                current.Stopping = true
+                activeListener = current.Listener
+                current.Listener = nil
+            }
         }
-        if let cts = activeCancellation {
+        if let active = run {
             try {
-                cts.Cancel()
+                active.Cancellation.Cancel()
             } catch (ObjectDisposedException) { }
         }
         if let l = activeListener {
@@ -528,43 +528,55 @@ public class HyperplaneServer : IDisposable {
 
     // Blocks until the listener stops and all in-flight requests finish.
     public func Wait() {
+        var run ServerRun? = nil
         var activeLoop Task? = nil
         lock lifecycleGate {
-            activeLoop = loop
+            run = currentRun
+            activeLoop = run?.Loop
+        }
+        guard let target = run else {
+            return
         }
         if let t = activeLoop {
             t.Wait()
         }
         let active = List[Task]()
-        for kv in inFlight {
+        for kv in target.InFlight {
             active.Add(kv.Value)
         }
         if active.Count > 0 {
             Task.WhenAll(active).GetAwaiter().GetResult()
         }
-        var activeCancellation CancellationTokenSource? = nil
+        var disposeCts CancellationTokenSource? = nil
         lock lifecycleGate {
-            if listener == nil {
-                loop = nil
-                activeCancellation = cancellation
-                cancellation = nil
+            if target.Stopping && !target.Disposed {
+                target.Disposed = true
+                disposeCts = target.Cancellation
+                if Object.ReferenceEquals(currentRun, target) {
+                    currentRun = nil
+                }
             }
         }
-        if let cts = activeCancellation {
+        if let cts = disposeCts {
             cts.Dispose()
         }
     }
 
-    private async func AcceptLoop(l HttpListener, token CancellationToken) {
+    private async func AcceptLoop(run ServerRun) {
+        let l = run.OriginalListener
+        let token = run.Cancellation.Token
         while !token.IsCancellationRequested && l.IsListening {
             try {
                 let ctx = await l.GetContextAsync().ConfigureAwait(false)
                 let id = Interlocked.Increment(ref nextRequestId)
-                let requestTask = Task.Run(() -> Serve(ctx, token, id))
-                inFlight[id] = requestTask
-                if requestTask.IsCompleted {
-                    inFlight.TryRemove(id, out let _)
-                }
+                let requestTask = Task.Run(() -> Serve(ctx, token))
+                run.InFlight[id] = requestTask
+                requestTask.ContinueWith(
+                    _ -> {
+                        run.InFlight.TryRemove(id, out let _)
+                    },
+                    TaskScheduler.Default
+                )
             } catch (e HttpListenerException) {
                 return
             } catch (e ObjectDisposedException) {
@@ -575,7 +587,7 @@ public class HyperplaneServer : IDisposable {
         }
     }
 
-    private async func Serve(ctx HttpListenerContext, stopping CancellationToken, requestId int64) {
+    private async func Serve(ctx HttpListenerContext, stopping CancellationToken) {
         let response = ctx.Response
         let timeout = if DefaultRequestTimeout > TimeSpan.Zero {
             DefaultRequestTimeout
@@ -681,7 +693,6 @@ public class HyperplaneServer : IDisposable {
                     response.Close()
                 } catch (e Exception) { }
             }
-            inFlight.TryRemove(requestId, out let _)
         }
     }
 
@@ -760,3 +771,13 @@ public class HyperplaneServer : IDisposable {
 }
 
 public data class OriginParts(Scheme string, Host string, Port int32)
+
+internal class ServerRun(listener HttpListener, cancellation CancellationTokenSource) {
+    public let OriginalListener HttpListener = listener
+    public var Listener HttpListener? = listener
+    public let Cancellation CancellationTokenSource = cancellation
+    public let InFlight ConcurrentDictionary[int64, Task] = ConcurrentDictionary[int64, Task]()
+    public var Loop Task? = nil
+    public var Stopping bool = false
+    public var Disposed bool = false
+}

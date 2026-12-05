@@ -143,7 +143,10 @@ public class ServerOptions {
 
 public shared class Launcher {
     // Builds the service the options describe.
-    public func Service(o ServerOptions, log TextWriter) DecisionService {
+    public func Service(o ServerOptions, log TextWriter) DecisionService ->
+    ServiceWithHeadEnv(o, log, Environment.GetEnvironmentVariable("HYPERPLANE_HEAD_DIR"))
+
+    internal func ServiceWithHeadEnv(o ServerOptions, log TextWriter, envHeadDir string?) DecisionService {
         if o.Reader == "deterministic" {
             let embedder = DeterministicEmbedder(o.Dimensions)
             log.WriteLine(
@@ -157,7 +160,7 @@ public shared class Launcher {
         } else {
             var dir = o.HeadDir
             if dir == nil || dir.Length == 0 {
-                dir = Environment.GetEnvironmentVariable("HYPERPLANE_HEAD_DIR")
+                dir = envHeadDir
             }
             if dir != nil && dir.Length == 0 {
                 dir = nil
