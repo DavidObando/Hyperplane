@@ -139,7 +139,15 @@ IDisposable {
     private async func Submit(texts[]string, withInfo bool, token CancellationToken)[]EmbeddingRow {
         token.ThrowIfCancellationRequested()
         ValidateReader()
+        if texts.Length == 0 {
+            return [0]EmbeddingRow
+        }
         let input = (texts.Clone() as []string)!!
+        if input.Length <= maximumBatchSize {
+            let single = await SubmitChunk(input, withInfo, token).ConfigureAwait(false)
+            ValidateReader()
+            return single
+        }
         let result = [input.Length]EmbeddingRow
         var offset = 0
         while offset < input.Length {
@@ -190,7 +198,7 @@ IDisposable {
                             next.Completion.TrySetCanceled(next.Token)
                         } else if count +
                             next.Texts.Length <= maximumBatchSize &&
-                            (batch.Count == 0 || batch[0].WithInfo == next.WithInfo) {
+                            (batch.Count == 0 || !MayProvideEmbeddingInfo || batch[0].WithInfo == next.WithInfo) {
                             batch.Add(pending.Dequeue())
                             slots.Release()
                             count += next.Texts.Length
@@ -241,27 +249,38 @@ IDisposable {
             }
             try {
                 ValidateReader()
-                let texts = List[string](count)
+                var batchTexts[]string
                 var withInfo = false
-                for request in batch {
-                    texts.AddRange(request.Texts)
-                    withInfo = withInfo || request.WithInfo
+                if batch.Count == 1 {
+                    batchTexts = batch[0].Texts
+                    withInfo = batch[0].WithInfo
+                } else {
+                    let texts = List[string](count)
+                    for request in batch {
+                        texts.AddRange(request.Texts)
+                        withInfo = withInfo || request.WithInfo
+                    }
+                    batchTexts = texts.ToArray()
                 }
                 let rows = if let informed = inner as IEmbedderWithInfo && withInfo {
-                    informed.EmbedWithInfo(texts.ToArray(), shutdown.Token)
+                    informed.EmbedWithInfo(batchTexts, shutdown.Token)
                 } else {
-                    EmbeddingInformation.Wrap(inner.Embed(texts.ToArray(), shutdown.Token))
+                    EmbeddingInformation.Wrap(inner.Embed(batchTexts, shutdown.Token))
                 }
                 if rows.Length != count {
                     throw ContractError("reader_rows", "The reader returned the wrong number of vectors", 500)
                 }
                 ValidateReader()
-                var offset = 0
-                for request in batch {
-                    let result = [request.Texts.Length]EmbeddingRow
-                    Array.Copy(rows, offset, result, 0, result.Length)
-                    offset += result.Length
-                    request.Completion.TrySetResult(result)
+                if batch.Count == 1 {
+                    batch[0].Completion.TrySetResult(rows)
+                } else {
+                    var offset = 0
+                    for request in batch {
+                        let result = [request.Texts.Length]EmbeddingRow
+                        Array.Copy(rows, offset, result, 0, result.Length)
+                        offset += result.Length
+                        request.Completion.TrySetResult(result)
+                    }
                 }
             } catch (e Exception) {
                 for request in batch {

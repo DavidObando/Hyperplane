@@ -608,7 +608,11 @@ public class HyperplaneServer : IDisposable {
             if req.ContentLength64 > MaxBodyBytes {
                 result = ServerResponse.Error("request_size", "Request exceeds 8MB", 413)
             } else {
-                let body = await ReadBody(req.InputStream, requestCancellation.Token).ConfigureAwait(false)
+                let body = if !req.HasEntityBody {
+                    ""
+                } else {
+                    await ReadBody(req.InputStream, requestCancellation.Token).ConfigureAwait(false)
+                }
                 if let b = body {
                     let request = ServerRequest(req.HttpMethod, req.RawUrl ?? "/", b)
                     request.Scheme = req.Url!!.Scheme
@@ -714,22 +718,40 @@ public class HyperplaneServer : IDisposable {
 
     private async func ReadBody(stream Stream, cancellationToken CancellationToken) string? {
         using let buffer = MemoryStream()
-        let chunk = [81920]byte
-        while true {
-            cancellationToken.ThrowIfCancellationRequested()
-            let n = await stream
-                .ReadAsync(chunk, 0, chunk.Length, cancellationToken)
-                .WaitAsync(cancellationToken)
-                .ConfigureAwait(false)
-            if n <= 0 {
-                break
+        let chunk = System.Buffers.ArrayPool[byte].Shared.Rent(81920)
+        var pendingRead Task[int32]? = nil
+        try {
+            while true {
+                cancellationToken.ThrowIfCancellationRequested()
+                let readTask = stream.ReadAsync(chunk, 0, chunk.Length, cancellationToken)
+                pendingRead = readTask
+                let n = await readTask.WaitAsync(cancellationToken).ConfigureAwait(false)
+                pendingRead = nil
+                if n <= 0 {
+                    break
+                }
+                if buffer.Length + int64(n) > MaxBodyBytes {
+                    return nil
+                }
+                buffer.Write(chunk, 0, n)
             }
-            if buffer.Length + int64(n) > MaxBodyBytes {
-                return nil
+            return Encoding.UTF8.GetString(buffer.GetBuffer(), 0, int32(buffer.Length))
+        } finally {
+            // Return the pooled buffer only after any abandoned ReadAsync completes.
+            if let read = pendingRead && !read.IsCompleted {
+                read.ContinueWith(
+                    t -> {
+                        let ignored = t.Exception
+                        System.Buffers.ArrayPool[byte].Shared.Return(chunk)
+                    },
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default
+                )
+            } else {
+                System.Buffers.ArrayPool[byte].Shared.Return(chunk)
             }
-            buffer.Write(chunk, 0, n)
         }
-        return Encoding.UTF8.GetString(buffer.ToArray())
     }
 
     private async func Write(

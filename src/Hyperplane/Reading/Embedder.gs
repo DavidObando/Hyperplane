@@ -135,7 +135,9 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IRe
     private let capacity int32
     private let directory string?
     private let readerIdentity ReaderIdentity?
-    private let unknownNamespace string = Guid.NewGuid().ToString("N")
+    private let diskKeyPrefix string?
+    private let diskUseCanonical bool
+    private let cachedLegacyProfile EmbedderProfile?
     private let gate Object = Object()
     private let entries Dictionary[string, LinkedListNode[KeyValuePair[string, CachedEmbedding]]] = Dictionary[
         string,
@@ -166,7 +168,49 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IRe
         }
         if let d = this.directory {
             Directory.CreateDirectory(d)
+            if let identity = readerIdentity {
+                diskUseCanonical = true
+                cachedLegacyProfile = nil
+                diskKeyPrefix = "[\"hyperplane-reader-cache-v1\"," + CanonicalJson.Serialize(identity.ToJson()) + ","
+            } else {
+                diskUseCanonical = false
+                let profile = inner.Profile
+                cachedLegacyProfile = profile
+                diskKeyPrefix = LegacyProfilePrefix(profile)
+            }
+        } else {
+            diskKeyPrefix = nil
+            diskUseCanonical = false
+            cachedLegacyProfile = nil
         }
+    }
+
+    private func LegacyProfilePrefix(profile EmbedderProfile) string {
+        let arr = JsonArray()
+        Js.Add(arr, JsonValue.Create(profile.Reader))
+        Js.Add(arr, JsonValue.Create(profile.Revision))
+        Js.Add(arr, JsonValue.Create("text-only"))
+        Js.Add(arr, JsonValue.Create(profile.Prompt))
+        Js.Add(arr, JsonValue.Create(profile.Dimensions))
+        let raw = Js.Write(arr)
+        return raw.Substring(0, raw.Length - 1) + ","
+    }
+
+    private func CacheKey(text string) string {
+        guard let prefix = diskKeyPrefix else {
+            // In-memory-only caches are scoped to a single inner embedder; text itself is an exact key.
+            return text
+        }
+        if diskUseCanonical {
+            return Hashing.Sha256Hex(prefix + CanonicalJson.Serialize(JsonValue.Create(text)) + "]")
+        }
+        let profile = inner.Profile
+        let activePrefix = if profile == cachedLegacyProfile {
+            prefix
+        } else {
+            LegacyProfilePrefix(profile)
+        }
+        return Hashing.Sha256Hex(Encoding.UTF8.GetBytes(activePrefix + Js.Write(JsonValue.Create(text)) + "]"))
     }
 
     public prop Profile EmbedderProfile -> inner.Profile
@@ -276,15 +320,7 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IRe
         let keys = [texts.Length]string
         for i in 0 ... texts.Length {
             cancellationToken.ThrowIfCancellationRequested()
-            if let identity = ReaderIdentity {
-                keys[i] = if identity.Complete {
-                    EmbeddingKeys.ReaderKey(identity, texts[i])
-                } else {
-                    Hashing.Sha256Hex(unknownNamespace + EmbeddingKeys.ReaderKey(identity, texts[i]))
-                }
-            } else {
-                keys[i] = EmbeddingKeys.Key(inner.Profile, texts[i])
-            }
+            keys[i] = CacheKey(texts[i])
             if cachedHits.TryGetValue(keys[i], out let cached) {
                 result[i] = cached.Row
                 // Restore an evicted hit without replacing a concurrently upgraded candidate.

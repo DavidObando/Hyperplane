@@ -30,14 +30,27 @@ public class EventHistory {
 
     // Appends an event and returns its content-addressed ID. `observed` separates measured outcomes from proposed or
     // simulated events. Provenance must carry nonempty string `source` and `revision`.
-    public func Append(branch string, kind string, payload JsonNode?, provenance JsonObject, observed bool, parent string? = nil) string {
+    public func Append(
+        branch string,
+        kind string,
+        payload JsonNode?,
+        provenance JsonObject,
+        observed bool,
+        parent string? = nil
+    ) string {
         if let p = parent {
-            Get(p)
+            var found = false
+            lock gate {
+                found = events.ContainsKey(p)
+            }
+            if !found {
+                throw ContractError("history", "Unknown event ID")
+            }
         }
         if branch.Length == 0 || kind.Length == 0 {
             throw ContractError("history", "Branch and event kind must be nonempty strings")
         }
-        for key in []string{"source", "revision"} {
+        for key in[]string{"source", "revision"} {
             let s = Js.Str(Js.Get(provenance, key))
             if s == nil || s.Length == 0 {
                 throw ContractError("history", "Provenance must provide nonempty source and revision")
@@ -78,7 +91,7 @@ public class EventHistory {
 
     // A detached event record with its `id`; unknown or tampered IDs are rejected.
     public func Get(id string) JsonObject {
-        var encoded []?byte = nil
+        var encoded[]?byte = nil
         lock gate {
             if events.TryGetValue(id, out let e) {
                 encoded = e
