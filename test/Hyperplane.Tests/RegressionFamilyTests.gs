@@ -220,6 +220,47 @@ public class RegressionFamilyTests {
         for i in 4 ... 8 {
             Assert.Equal(0.1, shiftedOof[i], 6)
         }
+
+        // Larger-row well-conditioned primal ridge with tiny alpha must converge without rounding-noise stalls.
+        let largeX = [512][]float64
+        let largeY = [512]float64
+        for p in 0 ... 192 {
+            largeX[2 * p] = []float64{1.0, 0.1}
+            largeX[2 * p + 1] = []float64{-1.0, -0.1}
+            largeY[2 * p] = 1.5
+            largeY[2 * p + 1] = -1.5
+        }
+        for p in 0 ... 64 {
+            let idx = 384 + 2 * p
+            largeX[idx] = []float64{1.0, -0.3}
+            largeX[idx + 1] = []float64{-1.0, 0.3}
+            largeY[idx] = 0.5
+            largeY[idx + 1] = -0.5
+        }
+        let (largeCoef, largeIntercept) = RegressionFamily.FitRidge(largeX, largeY, 1e-16)
+        Assert.Equal(1.25, largeCoef[0], 9)
+        Assert.Equal(2.5, largeCoef[1], 9)
+        Assert.Equal(0.0, largeIntercept, 9)
+
+        // Spectral FoldPredictions must divide r[j] by (eigenvalue + alpha) before multiplying by projected[t][j]
+        // so large-scale ChooseExtended inputs do not overflow intermediate products.
+        let hugeX = [][]float64{[]float64{1e110}, []float64{-1e110}, []float64{1e110}, []float64{-1e110}}
+        let hugeY = []float64{1e110, -1e110, 1e110, -1e110}
+        let (_, _, hugeTable, hugeOof) = RegressionFamily.ChooseExtended(
+            hugeX,
+            nil,
+            hugeY,
+            "ridge",
+            folds: 2,
+            repeats: 1,
+            alphas: []float64{1e220}
+        )
+        Assert.True(Double.IsFinite(hugeTable[0]))
+        Assert.True(VectorMath.IsFinite64(hugeOof))
+        for i in 0 ... 4 {
+            let expected = (2.0 / 3.0) * hugeY[i]
+            Assert.True(Math.Abs(hugeOof[i] - expected) <= 1e-12 * Math.Abs(expected))
+        }
     }
 
     @Fact

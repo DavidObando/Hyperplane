@@ -724,8 +724,9 @@ public class RegressionFamily : IRegressionFamily {
                         if aa <= scaleSq[p] * tolSq || bb <= scaleSq[q] * tolSq {
                             continue
                         }
-                        let ab = VectorMath.Dot64(cols[p], cols[q])
-                        if Math.Abs(ab) <= 8 * eps * Math.Sqrt(aa) * Math.Sqrt(bb) {
+                        let ab = CompensatedDot64(cols[p], cols[q])
+                        if Math.Abs(ab) <= 8.0 * Math.Max(1.0, Math.Sqrt(float64(n))) * eps * Math.Sqrt(aa) *
+                        Math.Sqrt(bb) {
                             continue
                         }
                         let tau = (bb - aa) / (2 * ab)
@@ -769,6 +770,22 @@ public class RegressionFamily : IRegressionFamily {
                 colRankSq[j] = scaleSq[j] * tolSq
             }
             return (cols, v, yc, colRankSq)
+        }
+
+        private func CompensatedDot64(a[]float64, b[]float64) float64 {
+            var sum = 0.0
+            var comp = 0.0
+            for i in 0 ... a.Length {
+                let prod = a[i] * b[i]
+                let t = sum + prod
+                if Math.Abs(sum) >= Math.Abs(prod) {
+                    comp += (sum - t) + prod
+                } else {
+                    comp += (prod - t) + sum
+                }
+                sum = t
+            }
+            return sum + comp
         }
 
         private func SolveOrthogonalRidgeColumns(
@@ -1370,12 +1387,16 @@ public class RegressionFamily : IRegressionFamily {
                 }
             }
             let result = [alphas.Length][]float64
+            let weights = [size]float64
             for a in 0 ... alphas.Length {
+                for j in 0 ... size {
+                    weights[j] = r[j] / (Math.Max(values[j], 0.0) + alphas[a])
+                }
                 result[a] = [test.Length]float64
                 for t in 0 ... test.Length {
                     var s = 0.0
                     for j in 0 ... size {
-                        s += projected[t][j] * r[j] / (Math.Max(values[j], 0.0) + alphas[a])
+                        s += projected[t][j] * weights[j]
                     }
                     result[a][t] = s + yMean
                 }
