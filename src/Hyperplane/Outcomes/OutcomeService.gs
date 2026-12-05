@@ -1,18 +1,21 @@
 package Hyperplane
 
 import System
-import System.Threading
 import System.Collections.Concurrent
 import System.Collections.Generic
 import System.Diagnostics
 import System.Text.Json
 import System.Text.Json.Nodes
+import System.Threading
 
 // Answers `nearest_outcome` questions by comparing option outcomes among a state's nearest stored cases, and
 // compiles stores into small heads (Venn `OutcomeService`). Errors are ContractError("outcome_request", ...).
 public class OutcomeService {
     private let stores ConcurrentDictionary[string, IOutcomeStore] = ConcurrentDictionary[string, IOutcomeStore]()
-    private let families ConcurrentDictionary[string, OutcomeHeadFamily] = ConcurrentDictionary[string, OutcomeHeadFamily]()
+    private let families ConcurrentDictionary[string, OutcomeHeadFamily] = ConcurrentDictionary[
+        string,
+        OutcomeHeadFamily
+    ]()
     private let rngGate Object = Object()
     private let defaultRng Rng
 
@@ -63,8 +66,14 @@ public class OutcomeService {
 
     private func CopyFamilyTag(family OutcomeHeadFamily) OutcomeHeadFamily {
         return OutcomeHeadFamily(
-            family.Head, family.Options, family.OptionVectors, family.Tag.Copy(),
-            family.Objective, family.Goal, family.MemoryQuestion, family.Report
+            family.Head,
+            family.Options,
+            family.OptionVectors,
+            family.Tag.Copy(),
+            family.Objective,
+            family.Goal,
+            family.MemoryQuestion,
+            family.Report
         )
     }
 
@@ -80,18 +89,41 @@ public class OutcomeService {
         return f.Sha256
     }
 
-    public func HeadValues(name string, vectors [][]float32) [][]float64 -> Family(name).Predict(vectors)
+    public func HeadValues(name string, vectors[][]float32)[][]float64 -> Family(name).Predict(vectors)
 
     // Compiles the store `fromStore` into a bilinear head. `objective` is "bc" (imitate the store's greedy answer)
     // or "awr" (imitate the stored option with advantage weights). Option vectors default to one-hot rows.
-    public func RegisterFamily(name string, fromStore string, options []string, optionVectors []?[]float32 = nil, objective string = "awr",
-        k int32 = 11, exactMatch bool = false, unsupportedValue float64? = nil, goal string = "maximize", seed int64 = 0,
-        warmStart string? = nil, rank int32 = 16, maxEpochs int32 = 20, patience int32 = 3, batch int32 = 4096, lr float64 = 1e-3, weightDecay float64 = 0.01, cancellationToken CancellationToken = default(CancellationToken)) JsonObject {
+    public func RegisterFamily(
+        name string,
+        fromStore string,
+        options[]string,
+        optionVectors[]?[]float32 = nil,
+        objective string = "awr",
+        k int32 = 11,
+        exactMatch bool = false,
+        unsupportedValue float64? = nil,
+        goal string = "maximize",
+        seed int64 = 0,
+        warmStart string? = nil,
+        rank int32 = 16,
+        maxEpochs int32 = 20,
+        patience int32 = 3,
+        batch int32 = 4096,
+        lr float64 = 1e-3,
+        weightDecay float64 = 0.01,
+        cancellationToken CancellationToken = default(CancellationToken)
+    ) JsonObject {
         using let operation = OperationScope.Enter(cancellationToken)
         let watch = Stopwatch.StartNew()
         let store = Store(fromStore)
         ValidateOptions(options)
-        if name.Length == 0 || (objective != "bc" && objective != "awr") || k < 1 || k > 1024 || (goal != "maximize" && goal != "minimize") || rank < 1 || rank > 256 {
+        if name.Length == 0 ||
+            (objective != "bc" && objective != "awr") ||
+            k < 1 ||
+            k > 1024 ||
+            (goal != "maximize" && goal != "minimize") ||
+            rank < 1 ||
+            rank > 256 {
             throw Fail("Invalid family name, options, objective, k, exact_match, goal or rank")
         }
         if let u = unsupportedValue {
@@ -99,7 +131,7 @@ public class OutcomeService {
                 throw Fail("Unsupported utility prior must be finite")
             }
         }
-        var vectors [][]float32
+        var vectors[][]float32
         if let ov = optionVectors {
             vectors = ov
         } else {
@@ -109,7 +141,10 @@ public class OutcomeService {
                 vectors[i][i] = 1
             }
         }
-        if vectors.Length != options.Length || vectors.Length == 0 || !VectorMath.CheckRows(vectors, vectors[0].Length) {
+        if vectors.Length != options.Length || vectors.Length == 0 || !VectorMath.CheckRows(
+            vectors,
+            vectors[0].Length
+        ) {
             throw Fail("Provide one finite option vector per option")
         }
         for v in vectors {
@@ -131,7 +166,7 @@ public class OutcomeService {
                 }
             }
             if !SameStrings(previous.Options, options) || previous.OptionVectors.Length != vectors.Length
-                || previous.OptionVectors[0].Length != vectors[0].Length || previous.Head.Rank != rank {
+            || previous.OptionVectors[0].Length != vectors[0].Length || previous.Head.Rank != rank {
                 throw Fail("warm_start must name a registered family with the same options, option vectors and rank")
             }
             warm = previous.Head
@@ -143,7 +178,7 @@ public class OutcomeService {
         let policy = OutcomeHeads.ComputeMemoryPolicy(store, records.X, options, k, exactMatch, unsupportedValue, goal)
         let labelsSeconds = watch.Elapsed.TotalSeconds
         var labels = policy.Greedy
-        var weights []?float64 = nil
+        var weights[]?float64 = nil
         var tau float64? = nil
         if objective == "awr" {
             labels = records.Action
@@ -151,7 +186,22 @@ public class OutcomeService {
             weights = w
             tau = t
         }
-        let (head, report) = OutcomeHeads.FitWithFeatures(records, labels, vectors, weights, seed, rank, maxEpochs, patience, batch, lr, weightDecay, warm, OperationScope.Token, store.Tag.Representation == "features")
+        let (head, report) = OutcomeHeads.FitWithFeatures(
+            records,
+            labels,
+            vectors,
+            weights,
+            seed,
+            rank,
+            maxEpochs,
+            patience,
+            batch,
+            lr,
+            weightDecay,
+            warm,
+            OperationScope.Token,
+            store.Tag.Representation == "features"
+        )
         var agree = 0
         let counts = [options.Length]int32
         for i in 0 ... policy.Greedy.Length {
@@ -200,7 +250,7 @@ public class OutcomeService {
         return summary
     }
 
-    private func SameStrings(a []string, b []string) bool {
+    private func SameStrings(a[]string, b[]string) bool {
         if a.Length != b.Length {
             return false
         }
@@ -212,7 +262,7 @@ public class OutcomeService {
         return true
     }
 
-    private func ValidateOptions(options []string) {
+    private func ValidateOptions(options[]string) {
         if options.Length < 1 || options.Length > 256 {
             throw Fail("Invalid options, k, min_support or goal")
         }
@@ -224,7 +274,7 @@ public class OutcomeService {
         }
     }
 
-    private func StringList(node JsonNode?) []?string {
+    private func StringList(node JsonNode?)[]?string {
         guard let a = Js.Arr(node) else {
             return nil
         }
@@ -240,7 +290,13 @@ public class OutcomeService {
 
     // Answers 1..32 named nearest_outcome questions for 1..128 tagged states (`[{vector, tag}]`).
     // `epsilon` gives one exploration probability per state (default 0).
-    public func DecideBatch(states JsonNode?, questions JsonNode?, epsilon []?float64 = nil, rng Rng? = nil, cancellationToken CancellationToken = default(CancellationToken)) JsonObject {
+    public func DecideBatch(
+        states JsonNode?,
+        questions JsonNode?,
+        epsilon[]?float64 = nil,
+        rng Rng? = nil,
+        cancellationToken CancellationToken = default(CancellationToken)
+    ) JsonObject {
         using let operation = OperationScope.Enter(cancellationToken)
         guard let qs = Js.Obj(questions) else {
             throw Fail("Provide 1..32 named nearest_outcome questions")
@@ -350,7 +406,15 @@ public class OutcomeService {
         return Js.Int(node)
     }
 
-    private func AnswerFromStore(name string, question JsonObject, values [][]float32, tag VectorTag, results []JsonObject, rng Rng?, eps []float64) {
+    private func AnswerFromStore(
+        name string,
+        question JsonObject,
+        values[][]float32,
+        tag VectorTag,
+        results[]JsonObject,
+        rng Rng?,
+        eps[]float64
+    ) {
         let handle = Js.Str(Js.Get(question, "store"))
         let store = stores.GetValueOrDefault(handle ?? "")
         if store == nil {
@@ -370,7 +434,14 @@ public class OutcomeService {
         } else {
             Js.Str(goalNode) ?? ""
         }
-        if options == nil || k == nil || minimum == nil || k < 1 || k > 1024 || minimum < 1 || minimum > k || (goal != "maximize" && goal != "minimize") {
+        if options == nil ||
+            k == nil ||
+            minimum == nil ||
+            k < 1 ||
+            k > 1024 ||
+            minimum < 1 ||
+            minimum > k ||
+            (goal != "maximize" && goal != "minimize") {
             throw Fail("Invalid options, k, min_support or goal")
         }
         ValidateOptions(options)
@@ -418,7 +489,7 @@ public class OutcomeService {
         }
         let neighbors = store.SearchWithCancellation(values, opts, kk, filters, exact, OperationScope.Token)
         for option in opts {
-            let rows []?[]Evidence = neighbors.GetValueOrDefault(option)
+            let rows[]?[]Evidence = neighbors.GetValueOrDefault(option)
             if rows == nil || rows.Length != values.Length {
                 throw Fail("Outcome adapter returned incomplete rows")
             }
@@ -480,7 +551,7 @@ public class OutcomeService {
             var best = Double.NegativeInfinity
             var winner = -1
             for oi in 0 ... opts.Length {
-                if supported[oi] && sign * means[oi]!! > best {
+                if supported[oi] && sign * means[oi]!!> best {
                     best = sign * means[oi]!!
                     winner = oi
                 }
@@ -518,11 +589,14 @@ public class OutcomeService {
             a["answer"] = answer
             a["action"] = opts[action]
             a["options"] = stats
-            a["action_probability"] = eps[row] / float64(opts.Length) + (if greedy.Contains(action) {
-                (1.0 - eps[row]) / float64(greedy.Count)
-            } else {
-                0.0
-            })
+            a["action_probability"] = eps[row] / float64(opts.Length) +
+                (
+                if greedy.Contains(action) {
+                    (1.0 - eps[row]) / float64(greedy.Count)
+                } else {
+                    0.0
+                }
+            )
             a["probabilities"] = nil
             a["confidence"] = nil
             a["calibrated"] = false
@@ -534,7 +608,15 @@ public class OutcomeService {
         }
     }
 
-    private func AnswerFromFamily(name string, question JsonObject, values [][]float32, tag VectorTag, results []JsonObject, rng Rng?, eps []float64) {
+    private func AnswerFromFamily(
+        name string,
+        question JsonObject,
+        values[][]float32,
+        tag VectorTag,
+        results[]JsonObject,
+        rng Rng?,
+        eps[]float64
+    ) {
         let familyName = Js.Str(Js.Get(question, "family")) ?? ""
         let family = families.GetValueOrDefault(familyName)
         if family == nil {
@@ -561,6 +643,9 @@ public class OutcomeService {
         for row in 0 ... values.Length {
             OperationScope.Check()
             let preference = scores[row]
+            if preference.Length != options.Length || !VectorMath.IsFinite64(preference) {
+                throw Fail("Outcome head produced nonfinite scores")
+            }
             let best = Prob.ArgMax(preference)
             let greedy = List[int32]()
             for i in 0 ... preference.Length {
@@ -578,11 +663,14 @@ public class OutcomeService {
             a["answer"] = options[best]
             a["action"] = options[action]
             a["options"] = nil
-            a["action_probability"] = eps[row] / float64(options.Length) + (if greedy.Contains(action) {
-                (1.0 - eps[row]) / float64(greedy.Count)
-            } else {
-                0.0
-            })
+            a["action_probability"] = eps[row] / float64(options.Length) +
+                (
+                if greedy.Contains(action) {
+                    (1.0 - eps[row]) / float64(greedy.Count)
+                } else {
+                    0.0
+                }
+            )
             a["family"] = familyName
             a["objective"] = family.Objective
             a["head"] = Js.FromVector64(preference)
