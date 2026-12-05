@@ -728,9 +728,6 @@ public class RegressionFamily : IRegressionFamily {
                         if Math.Abs(ab) <= 8 * eps * Math.Sqrt(aa) * Math.Sqrt(bb) {
                             continue
                         }
-                        let combined = Math.Max(scaleSq[p], scaleSq[q])
-                        scaleSq[p] = combined
-                        scaleSq[q] = combined
                         let tau = (bb - aa) / (2 * ab)
                         let magnitude = Math.Abs(tau)
                         let t = if magnitude > 1 {
@@ -740,6 +737,10 @@ public class RegressionFamily : IRegressionFamily {
                         }
                         let c = 1 / Math.Sqrt(1 + t * t)
                         let s = c * t
+                        let sp = scaleSq[p]
+                        let sq = scaleSq[q]
+                        scaleSq[p] = c * c * sp + s * s * sq
+                        scaleSq[q] = s * s * sp + c * c * sq
                         for i in 0 ... n {
                             let a = cols[p][i]
                             let b = cols[q][i]

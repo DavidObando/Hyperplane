@@ -198,6 +198,16 @@ public class RegressionFamilyTests {
         let smallRmse = RegressionFamily.Rmse(smallColY, RegressionFamily.Predict(smallCoef, smallIntercept, smallColX))
         Assert.True(smallRmse < 1e-4, "Small orthogonal column was dropped: RMSE=$smallRmse")
 
+        // Correlated small-scale second feature must also be preserved via rotation-weighted error scales.
+        let corrX = [128][]float64
+        for i in 0 ... 128 {
+            let x0 = pattern[i % 4][0]
+            corrX[i] = []float64{x0, 1e-14 * (targetPattern[i % 4] + 0.1 * x0)}
+        }
+        let (corrCoef, corrIntercept) = RegressionFamily.FitRidge(corrX, smallColY, 1e-30)
+        let corrRmse = RegressionFamily.Rmse(smallColY, RegressionFamily.Predict(corrCoef, corrIntercept, corrX))
+        Assert.True(corrRmse < 1e-3, "Small correlated column was dropped: RMSE=$corrRmse")
+
         // FoldPredictions must predict from centered test rows tc + yMean so shifted inputs near 1e16 avoid cancellation.
         let shiftedX = [12][]float64
         let shiftedY = [12]float64
