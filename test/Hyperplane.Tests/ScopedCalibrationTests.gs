@@ -651,13 +651,13 @@ public class ScopedCalibrationTests {
         )!!.AsObject()
         body["question"] = Js.Clone(question)
         service.RegisterScopedCalibration("binary", body)
-        Assert.Equal(3, reader.SyncCalls)
+        Assert.Equal(1, reader.SyncCalls)
         let reference = service.RegisterQuestion(question)
-        Assert.Equal(6, reader.SyncCalls)
+        Assert.Equal(2, reader.SyncCalls)
         let definition = service.Question(reference)!!.Definition
         Assert.Equal("instruction", Js.Str(definition["instructions"]))
         Assert.Equal(reference, service.RegisterQuestion(definition))
-        Assert.Equal(6, reader.SyncCalls)
+        Assert.Equal(2, reader.SyncCalls)
         let byReference = JsonObject()
         byReference["question_ref"] = reference
         Assert.Equal("none", Js.Str(Answer(service, byReference, Js.Parse("[1,0]"))["calibration_method"]))
@@ -666,13 +666,13 @@ public class ScopedCalibrationTests {
         byReference["type"] = "IndexApply"
         let row = Js.Parse(List[string](service.StreamIndex(index, byReference))[0])!!["rows"]!![0]!!
         Assert.Equal("none", Js.Str(row["calibration_method"]))
-        Assert.Equal(6, reader.SyncCalls)
+        Assert.Equal(2, reader.SyncCalls)
         definition["instructions"] = "different instruction"
         Assert.Null(Answer(service, definition, Js.Parse("[1,0]"))["calibration_method"])
-        Assert.Equal(6, reader.SyncCalls)
+        Assert.Equal(2, reader.SyncCalls)
         Assert.Equal("none", Js.Str(Answer(service, question, Js.Parse("[1,0]"))["calibration_method"]))
         Assert.Equal("none", Js.Str(Answer(service, question, Js.Parse("[1,0]"))["calibration_method"]))
-        Assert.Equal(12, reader.SyncCalls)
+        Assert.Equal(4, reader.SyncCalls)
         let vectors = [][]float32{
             Js.Vector(definition["options"]!![0]!!["vector"])!!,
             Js.Vector(definition["options"]!![1]!!["vector"])!!
@@ -690,7 +690,7 @@ public class ScopedCalibrationTests {
                 JsonObject()
             )
         )
-        Assert.Equal(12, reader.SyncCalls)
+        Assert.Equal(4, reader.SyncCalls)
     }
 
     @Fact
