@@ -218,13 +218,10 @@ public class PreparedQuestion : IChoiceScorer {
         QuestionBias = [head.Hidden]float64
         if mlp {
             let width = 2 * d
+            let qSpan = p.Question.AsSpan()
             for j in 0 ... head.Hidden {
-                var acc = float64(head.B1[j])
                 let row = j * width + d
-                for i in 0 ... d {
-                    acc += float64(head.W1[row + i]) * float64(p.Question[i])
-                }
-                QuestionBias[j] = acc
+                QuestionBias[j] = VectorMath.DotSpan(head.W1.AsSpan(row, d), qSpan, float64(head.B1[j]))
             }
         }
     }
@@ -257,13 +254,10 @@ public class PreparedQuestion : IChoiceScorer {
         if mlp {
             let d = Head.Dimensions
             let width = 2 * d
+            let stateSpan = state.AsSpan()
             var acc = float64(Head.B2)
             for j in 0 ... Head.Hidden {
-                let row = j * width
-                var h = QuestionBias[j]
-                for i in 0 ... d {
-                    h += float64(Head.W1[row + i]) * float64(state[i])
-                }
+                let h = VectorMath.DotSpan(Head.W1.AsSpan(j * width, d), stateSpan, QuestionBias[j])
                 acc += float64(Head.W2[j]) * Prob.Gelu(h)
             }
             none += acc

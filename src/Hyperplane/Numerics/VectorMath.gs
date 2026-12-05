@@ -1,18 +1,64 @@
 package Hyperplane
 
 import System
+import System.Runtime.InteropServices
+import System.Runtime.Intrinsics
 
 // Dense vector helpers. Vectors are float32 at the API boundary; reductions accumulate in float64.
 public shared class VectorMath {
-    public func Dot(a []float32, b []float32) float64 {
-        var s = 0.0
-        for i in 0 ... a.Length {
-            s += float64(a[i]) * float64(b[i])
+    public func Dot(a[]float32, b[]float32) float64 {
+        return DotSpan(a.AsSpan(), b.AsSpan(), 0.0)
+    }
+
+    internal func DotSpan(a ReadOnlySpan[float32], b ReadOnlySpan[float32], initial float64 = 0.0) float64 {
+        let n = a.Length
+        if n == 0 {
+            return initial
+        }
+        let sb = b.Slice(0, n)
+        var i = 0
+        var s = initial
+        // Use fixed-width Vector128 so JIT and NativeAOT share identical reduction order and bit-exact results.
+        if Vector128.IsHardwareAccelerated && n >= Vector128[float32].Count {
+            let va = MemoryMarshal.Cast[float32, Vector128[float32]](a)
+            let vb = MemoryMarshal.Cast[float32, Vector128[float32]](sb)
+            let vecCount = va.Length
+            var accLo0 = Vector128.Create(initial, 0.0)
+            var accHi0 = Vector128[float64].Zero
+            var accLo1 = Vector128[float64].Zero
+            var accHi1 = Vector128[float64].Zero
+            var v = 0
+            let limit2 = vecCount - 2
+            while v <= limit2 {
+                let (aLo0, aHi0) = Vector128.Widen(va[v])
+                let (bLo0, bHi0) = Vector128.Widen(vb[v])
+                accLo0 += aLo0 * bLo0
+                accHi0 += aHi0 * bHi0
+                let (aLo1, aHi1) = Vector128.Widen(va[v + 1])
+                let (bLo1, bHi1) = Vector128.Widen(vb[v + 1])
+                accLo1 += aLo1 * bLo1
+                accHi1 += aHi1 * bHi1
+                v += 2
+            }
+            while v < vecCount {
+                let (aLo, aHi) = Vector128.Widen(va[v])
+                let (bLo, bHi) = Vector128.Widen(vb[v])
+                accLo0 += aLo * bLo
+                accHi0 += aHi * bHi
+                v += 1
+            }
+            let sum = (accLo0 + accHi0) + (accLo1 + accHi1)
+            s = sum.GetElement(0) + sum.GetElement(1)
+            i = vecCount * Vector128[float32].Count
+        }
+        while i < n {
+            s += float64(a[i]) * float64(sb[i])
+            i += 1
         }
         return s
     }
 
-    public func Dot64(a []float64, b []float64) float64 {
+    public func Dot64(a[]float64, b[]float64) float64 {
         var s = 0.0
         for i in 0 ... a.Length {
             s += a[i] * b[i]
@@ -20,12 +66,12 @@ public shared class VectorMath {
         return s
     }
 
-    public func Norm(a []float32) float64 {
+    public func Norm(a[]float32) float64 {
         return Math.Sqrt(Dot(a, a))
     }
 
     // Returns a unit-norm copy; vectors with norm below 1e-12 are divided by 1e-12 (torch F.normalize semantics).
-    public func Normalize(a []float32) []float32 {
+    public func Normalize(a[]float32)[]float32 {
         let n = Math.Max(Norm(a), 1e-12)
         let r = [a.Length]float32
         for i in 0 ... a.Length {
@@ -34,7 +80,7 @@ public shared class VectorMath {
         return r
     }
 
-    public func Normalize64(a []float64) []float64 {
+    public func Normalize64(a[]float64)[]float64 {
         let n = Math.Max(Math.Sqrt(Dot64(a, a)), 1e-12)
         let r = [a.Length]float64
         for i in 0 ... a.Length {
@@ -43,7 +89,7 @@ public shared class VectorMath {
         return r
     }
 
-    public func NormalizeRows(rows [][]float32) [][]float32 {
+    public func NormalizeRows(rows[][]float32)[][]float32 {
         let r = [rows.Length][]float32
         for i in 0 ... rows.Length {
             r[i] = Normalize(rows[i])
@@ -51,7 +97,7 @@ public shared class VectorMath {
         return r
     }
 
-    public func Cosine(a []float32, b []float32) float64 {
+    public func Cosine(a[]float32, b[]float32) float64 {
         let d = Norm(a) * Norm(b)
         return if d <= 1e-24 {
             0.0
@@ -60,7 +106,7 @@ public shared class VectorMath {
         }
     }
 
-    public func SquaredDistance(a []float32, b []float32) float64 {
+    public func SquaredDistance(a[]float32, b[]float32) float64 {
         var s = 0.0
         for i in 0 ... a.Length {
             let d = float64(a[i]) - float64(b[i])
@@ -69,7 +115,7 @@ public shared class VectorMath {
         return s
     }
 
-    public func Centroid(rows [][]float32) []float64 {
+    public func Centroid(rows[][]float32)[]float64 {
         let dim = rows[0].Length
         let c = [dim]float64
         for row in rows {
@@ -83,7 +129,7 @@ public shared class VectorMath {
         return c
     }
 
-    public func ToFloat64(a []float32) []float64 {
+    public func ToFloat64(a[]float32)[]float64 {
         let r = [a.Length]float64
         for i in 0 ... a.Length {
             r[i] = float64(a[i])
@@ -91,7 +137,7 @@ public shared class VectorMath {
         return r
     }
 
-    public func ToFloat32(a []float64) []float32 {
+    public func ToFloat32(a[]float64)[]float32 {
         let r = [a.Length]float32
         for i in 0 ... a.Length {
             r[i] = float32(a[i])
@@ -99,7 +145,7 @@ public shared class VectorMath {
         return r
     }
 
-    public func IsFinite(a []float32) bool {
+    public func IsFinite(a[]float32) bool {
         for v in a {
             if !Single.IsFinite(v) {
                 return false
@@ -108,7 +154,7 @@ public shared class VectorMath {
         return true
     }
 
-    public func IsFinite64(a []float64) bool {
+    public func IsFinite64(a[]float64) bool {
         for v in a {
             if !Double.IsFinite(v) {
                 return false
@@ -118,7 +164,7 @@ public shared class VectorMath {
     }
 
     // Validates a rectangular, finite, nonzero set of vectors with the given width (width <= 0 accepts any).
-    public func CheckRows(rows [][]float32, width int32) bool {
+    public func CheckRows(rows[][]float32, width int32) bool {
         if rows.Length == 0 {
             return false
         }
@@ -135,11 +181,15 @@ public shared class VectorMath {
         return true
     }
 
-    internal func CheckFeatureRows(rows [][]float32, width int32) bool {
-        if rows.Length == 0 { return false }
+    internal func CheckFeatureRows(rows[][]float32, width int32) bool {
+        if rows.Length == 0 {
+            return false
+        }
         for row in rows {
             OperationScope.Check()
-            if row.Length != width || !IsFinite(row) { return false }
+            if row.Length != width || !IsFinite(row) {
+                return false
+            }
         }
         return true
     }
