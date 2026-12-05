@@ -4034,24 +4034,6 @@ public class DecisionService {
                 revision = Js.Str(m["revision"]) ?? ""
             }
         }
-        for kv in named {
-            if let q = Js.Obj(kv.Value) {
-                if Js.Str(Js.Get(q, "type")) == "nearest_outcome" {
-                    if revision != Revision {
-                        throw ContractError("embedder_revision", "Outcome stores require the pinned reader revision")
-                    }
-                    let states = JsonArray()
-                    states.Add(Js.Clone(Js.Get(body, "state")))
-                    let batch = Outcomes.DecideBatch(states, named)
-                    guard let first = Js.Clone(Js.Arr(batch["results"])!![0]) as JsonObject else {
-                        throw ContractError("outcome_request", "Outcome service returned no result")
-                    }
-                    first["model"] = Model()
-                    first["index_ref"] = nil
-                    return first
-                }
-            }
-        }
         let state = Js.Get(body, "state")
         let stateObject = Js.Obj(state)
         if let so = stateObject {
@@ -4061,6 +4043,24 @@ public class DecisionService {
                 throw ContractError("media_unsupported", "This service embeds text only; send vectors for media")
             }
             CheckExclusiveStateKeys(so)
+        }
+        for kv in named {
+            if let q = Js.Obj(kv.Value) {
+                if Js.Str(Js.Get(q, "type")) == "nearest_outcome" {
+                    if revision != Revision {
+                        throw ContractError("embedder_revision", "Outcome stores require the pinned reader revision")
+                    }
+                    let states = JsonArray()
+                    Js.Add(states, Js.Clone(state))
+                    let batch = Outcomes.DecideBatch(states, named)
+                    guard let first = Js.Clone(Js.Arr(batch["results"])!![0]) as JsonObject else {
+                        throw ContractError("outcome_request", "Outcome service returned no result")
+                    }
+                    first["model"] = Model()
+                    first["index_ref"] = nil
+                    return first
+                }
+            }
         }
         var index IndexEntry? = nil
         if let so = stateObject {

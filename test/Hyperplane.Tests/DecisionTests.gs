@@ -676,6 +676,35 @@ public class DecisionTests {
             () -> service.Decide(Js.Parse("{\"state\": {\"index_ref\": \"$handle\", \"image\": \"x\"}, $question}"))
         )
         Assert.Equal("media_unsupported", media.Code)
+        let direct = Assert.Throws[ContractError](
+            () -> service.Vector(Js.Parse("{\"text\": \"a\", \"vector\": [1,0,0,0,0,0,0,0]}"))
+        )
+        Assert.Equal("state_shape", direct.Code)
+
+        // nearest_outcome dispatch must also reject mixed state keys and media keys.
+        let store = InMemoryOutcomeStore(service.TextTag)
+        store.Add("c1", "a", []float32{1, 0, 0, 0, 0, 0, 0, 0}, 1.0)
+        store.Add("c2", "b", []float32{0, 1, 0, 0, 0, 0, 0, 0}, 0.5)
+        let storeHandle = service.Outcomes.RegisterStore(store)
+        let outcomeQuestion = "\"questions\": {\"team\": {\"type\": \"nearest_outcome\", \"store\": \"$storeHandle\", \"options\": [\"a\", \"b\"], \"k\": 1, \"min_support\": 1}}"
+        let tagJson = Js.Write(service.TextTag.ToJson())
+        for stateJson in[]string{
+            "{\"vector\": [1,0,0,0,0,0,0,0], \"tag\": $tagJson, \"text\": \"extra\"}",
+            "{\"vector\": [1,0,0,0,0,0,0,0], \"tag\": $tagJson, \"index_ref\": \"$handle\"}"
+        } {
+            let err = Assert.Throws[ContractError](
+                () -> service.Decide(Js.Parse("{\"state\": $stateJson, $outcomeQuestion}"))
+            )
+            Assert.Equal("state_shape", err.Code)
+        }
+        let outcomeMedia = Assert.Throws[ContractError](
+            () -> service.Decide(
+                Js.Parse(
+                    "{\"state\": {\"vector\": [1,0,0,0,0,0,0,0], \"tag\": $tagJson, \"image\": \"x\"}, $outcomeQuestion}"
+                )
+            )
+        )
+        Assert.Equal("media_unsupported", outcomeMedia.Code)
     }
 
     @Fact
