@@ -374,6 +374,44 @@ public class DecisionTests {
             "{\"state\":[[1,0],[0,1]],\"questions\":{\"q\":{\"type\":\"PopulationShift\",\"batch_b\":[[1,0],[0,1]],\"bandwidth\":1e400}}}"
         )
         Assert.Equal("population_input", Assert.Throws[ContractError](() -> service.Decide(request)).Code)
+
+        // PopulationShift rejects NaN/Inf/mismatched/empty vectors instead of falsely reporting Shifted = true.
+        let badNan = [][]float32{[]float32{Single.NaN, 0}, []float32{0, 1}}
+        let badWidth = [][]float32{[]float32{1, 0, 0}, []float32{0, 1, 0}}
+        Assert.Throws[ArgumentException](() -> SpaceOps.PopulationShift(badNan, small))
+        Assert.Throws[ArgumentException](() -> SpaceOps.PopulationShift(small, badWidth))
+        Assert.Throws[ArgumentException](() -> SpaceOps.PopulationShift([][]float32{[0]float32, [0]float32}, small))
+
+        // Membership clamps float32 rounding so Distance >= 0 and rejects NaN, zero, and mismatched vectors.
+        let ones = []float32{1, 1, 1}
+        let membership = SpaceOps.Membership(ones, [][]float32{ones, ones, ones})
+        Assert.True(membership.Distance >= 0.0)
+        Assert.True(membership.IsMember)
+        Assert.Throws[ContractError](() -> SpaceOps.Membership([]float32{0, 0, 0}, [][]float32{ones, ones}))
+        Assert.Throws[ContractError](() -> SpaceOps.Membership([]float32{Single.NaN, 1, 1}, [][]float32{ones, ones}))
+        Assert.Throws[ContractError](() -> SpaceOps.Membership([]float32{1, 1}, [][]float32{ones, ones}))
+
+        // LeaveOneOutDistances and KnnOutlierScores reject degenerate, nonfinite, and mismatched inputs.
+        Assert.Throws[ContractError](() -> SpaceOps.LeaveOneOutDistances([0][]float32))
+        Assert.Throws[ContractError](() -> SpaceOps.LeaveOneOutDistances([][]float32{[]float32{1, 0}}))
+        Assert.Throws[ContractError](
+            () -> SpaceOps.LeaveOneOutDistances([][]float32{[]float32{1, Single.NaN}, []float32{0, 1}})
+        )
+        Assert.Throws[ContractError](
+            () -> SpaceOps.LeaveOneOutDistances([][]float32{[]float32{1, 0}, []float32{0, 1, 0}})
+        )
+        Assert.Throws[ContractError](
+            () -> SpaceOps.KnnOutlierScores([][]float32{[]float32{1, 0}, []float32{0, 1, 0}}, 1)
+        )
+
+        // Nearest rejects empty scores, single-scored labels, NaN scores, length mismatch, and out-of-range indices.
+        Assert.Throws[ContractError](() -> SpaceOps.Nearest([0]float64, [0]int32, []string{"a", "b"}))
+        Assert.Throws[ContractError](() -> SpaceOps.Nearest([]float64{0.5}, []int32{0}, []string{"a", "b"}))
+        Assert.Throws[ContractError](
+            () -> SpaceOps.Nearest([]float64{Double.NaN, 0.5}, []int32{0, 1}, []string{"a", "b"})
+        )
+        Assert.Throws[ContractError](() -> SpaceOps.Nearest([]float64{0.5, 0.4}, []int32{0}, []string{"a", "b"}))
+        Assert.Throws[ContractError](() -> SpaceOps.Nearest([]float64{0.5, 0.4}, []int32{0, 2}, []string{"a", "b"}))
     }
 
     @Fact

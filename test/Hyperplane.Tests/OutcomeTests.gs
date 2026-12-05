@@ -84,8 +84,21 @@ public class OutcomeTests {
         Assert.Equal("flag", store.Tag.Fields[0])
         let expected = store.Tag
         for i in 0 ... 320 {
-            let row = if i == 0 { []float32{0, 0} } else { []float32{float32(i % 2), float32(i)} }
-            store.Add("r$i", if i % 2 == 0 { "a" } else { "b" }, row, float64(i % 2))
+            let row = if i == 0 {
+                []float32{0, 0}
+            } else {
+                []float32{float32(i % 2), float32(i)}
+            }
+            store.Add(
+                "r$i",
+                if i % 2 == 0 {
+                    "a"
+                } else {
+                    "b"
+                },
+                row,
+                float64(i % 2)
+            )
         }
         let service = OutcomeService()
         let handle = service.RegisterStore(store)
@@ -104,8 +117,11 @@ public class OutcomeTests {
             let question = Js.Parse("{\"q\":{\"type\":\"nearest_outcome\",\"family\":\"features\"}}")
             let before = service.DecideBatch(State(expected, []float32{0, 0}), question, rng: Rng(7))
             let after = loaded.DecideBatch(State(expected, []float32{0, 0}), question, rng: Rng(7))
-            Fixture.Close(Js.Vector64(before["results"]!![0]!!["answers"]!!["q"]!!["head"])!!,
-                Js.Vector64(after["results"]!![0]!!["answers"]!!["q"]!!["head"])!!, 1e-8)
+            Fixture.Close(
+                Js.Vector64(before["results"]!![0]!!["answers"]!!["q"]!!["head"])!!,
+                Js.Vector64(after["results"]!![0]!!["answers"]!!["q"]!!["head"])!!,
+                1e-8
+            )
             Assert.Throws[ContractError](() -> loaded.DecideBatch(State(tag, []float32{0, 0}), question))
             Assert.Throws[ContractError](() -> loaded.DecideBatch(State(Tag(2), []float32{1, 0}), question))
         } finally {
@@ -138,7 +154,13 @@ public class OutcomeTests {
         store.Add("dev", "a", []float32{1, 0}, 1, Js.Parse("{\"env\":\"dev\"}")!!.AsObject())
         store.Add("prod", "a", []float32{1, 0}, 2, Js.Parse("{\"env\":\"prod\"}")!!.AsObject())
         store.Add("far", "a", []float32{0, 1}, 3, Js.Parse("{\"env\":\"prod\"}")!!.AsObject())
-        let result = store.Search([][]float32{[]float32{1, 0}}, []string{"a"}, 2, Js.Parse("{\"env\":\"prod\"}")!!.AsObject(), true)
+        let result = store.Search(
+            [][]float32{[]float32{1, 0}},
+            []string{"a"},
+            2,
+            Js.Parse("{\"env\":\"prod\"}")!!.AsObject(),
+            true
+        )
         Assert.Single(result["a"][0])
         Assert.Equal("prod", result["a"][0][0].Id)
     }
@@ -211,17 +233,27 @@ public class OutcomeTests {
 
     @Fact
     public func OutcomeTrainingRejectsNonfiniteDataAndReportsNumericalFailureClearly() {
-        let states = [][]float32{[]float32{1,0}, []float32{0,1}, []float32{1,1}}
-        let options = [][]float32{[]float32{1,0}, []float32{0,1}}
-        let records = OutcomeRecords(states, []int32{0,1,0}, []float64{1,2,3}, []int32{0,1,2})
-        let labels = []int32{0,1,0}
+        let states = [][]float32{[]float32{1, 0}, []float32{0, 1}, []float32{1, 1}}
+        let options = [][]float32{[]float32{1, 0}, []float32{0, 1}}
+        let records = OutcomeRecords(states, []int32{0, 1, 0}, []float64{1, 2, 3}, []int32{0, 1, 2})
+        let labels = []int32{0, 1, 0}
         states[0][0] = Single.NaN
-        Assert.Equal("outcome_request", Assert.Throws[ContractError](() -> OutcomeHeads.Fit(records, labels, options)).Code)
+        Assert.Equal(
+            "outcome_request",
+            Assert.Throws[ContractError](() -> OutcomeHeads.Fit(records, labels, options)).Code
+        )
         states[0][0] = 1
-        Assert.Equal("outcome_request", Assert.Throws[ContractError](
-            () -> OutcomeHeads.Fit(records, labels, [][]float32{})).Code)
-        Assert.Equal("outcome_request", Assert.Throws[ContractError](
-            () -> OutcomeHeads.Fit(records, labels, options, []float64{1,Double.PositiveInfinity,1})).Code)
+        Assert.Equal(
+            "outcome_request",
+            Assert.Throws[ContractError](() -> OutcomeHeads.Fit(records, labels, [][]float32{})).Code
+        )
+        Assert.Equal(
+            "outcome_request",
+            Assert.Throws[ContractError](
+                () -> OutcomeHeads.Fit(records, labels, options, []float64{1, Double.PositiveInfinity, 1})
+            )
+                .Code
+        )
         let initial = BilinearHead(2, 2, 2)
         Array.Fill(initial.Left, Double.MaxValue)
         Array.Fill(initial.Right, Double.MaxValue)
@@ -250,7 +282,7 @@ public class OutcomeTests {
 
     @Fact
     public func HealthyFileStoresOpenWithoutWritesOrFileMutation() {
-        for populated in []bool{false, true} {
+        for populated in[]bool{false, true} {
             let dir = Fixture.TempDir()
             let store = FileOutcomeStore.Open(dir, Tag(2))
             if populated {
@@ -283,7 +315,14 @@ public class OutcomeTests {
             }
             try {
                 let reopened = FileOutcomeStore.Open(dir)
-                Assert.Equal(if populated { 1 } else { 0 }, reopened.Count)
+                Assert.Equal(
+                    if populated {
+                        1
+                    } else {
+                        0
+                    },
+                    reopened.Count
+                )
                 let found = reopened.Search([][]float32{[]float32{1, 0}}, []string{"a"}, 1, nil, false)
                 if populated {
                     Assert.Equal("café", found["a"][0][0].Id)
@@ -361,7 +400,10 @@ public class OutcomeTests {
             Assert.Equal(1, reopened.Count)
             Assert.Equal(vectors, File.ReadAllBytes(vectorsPath))
             Assert.Equal(cases, File.ReadAllText(casesPath))
-            Assert.Equal("café", reopened.Search([][]float32{[]float32{1, 0}}, []string{"a"}, 1, nil, false)["a"][0][0].Id)
+            Assert.Equal(
+                "café",
+                reopened.Search([][]float32{[]float32{1, 0}}, []string{"a"}, 1, nil, false)["a"][0][0].Id
+            )
         } finally {
             File.SetAttributes(vectorsPath, FileAttributes.Normal)
         }
@@ -410,8 +452,8 @@ public class OutcomeTests {
 
     @Fact
     public func FileStoreRollsBackPartialWritesAndFlushFailuresInAppendMode() {
-        for file in []string{"vectors.f32", "cases.jsonl"} {
-            for flush in []bool{false, true} {
+        for file in[]string{"vectors.f32", "cases.jsonl"} {
+            for flush in[]bool{false, true} {
                 let dir = Fixture.TempDir()
                 let store = FileOutcomeStore.Open(dir, Tag(2))
                 store.Add("first", "a", []float32{1, 0}, 2.0)
@@ -420,14 +462,21 @@ public class OutcomeTests {
                 let beforeVectors = File.ReadAllBytes(vectorsPath)
                 let beforeCases = File.ReadAllBytes(casesPath)
                 let failure = IOException("injected append failure")
-                let error = Assert.Throws[IOException](() -> store.AddWithStreams(
-                    "failed", "b", []float32{0, 1}, 4.0, nil,
-                    path -> {
-                        if Path.GetFileName(path) == file {
-                            return FaultingAppendStream(path, failure, flush)
+                let error = Assert.Throws[IOException](
+                    () -> store.AddWithStreams(
+                        "failed",
+                        "b",
+                        []float32{0, 1},
+                        4.0,
+                        nil,
+                        path -> {
+                            if Path.GetFileName(path) == file {
+                                return FaultingAppendStream(path, failure, flush)
+                            }
+                            return FileStream(path, FileMode.Append, FileAccess.Write)
                         }
-                        return FileStream(path, FileMode.Append, FileAccess.Write)
-                    }))
+                    )
+                )
                 Assert.Same(failure, error)
                 Assert.Equal(1, store.Count)
                 Assert.Equal(beforeVectors, File.ReadAllBytes(vectorsPath))
@@ -513,7 +562,7 @@ public class OutcomeTests {
         dims
     )
 
-    private func State(tag VectorTag, v []float32) JsonArray {
+    private func State(tag VectorTag, v[]float32) JsonArray {
         let s = JsonObject()
         s["vector"] = Js.FromVector(v)
         s["tag"] = tag.ToJson()
@@ -534,7 +583,7 @@ public class OutcomeTests {
         return qs
     }
 
-    private func Seeded() (InMemoryOutcomeStore, VectorTag) {
+    private func Seeded()(InMemoryOutcomeStore, VectorTag) {
         let tag = Tag(2)
         let store = InMemoryOutcomeStore(tag)
         store.Add("a1", "a", []float32{1, 0}, 1.0)
@@ -603,7 +652,9 @@ public class OutcomeTests {
         let service = OutcomeService(1)
         let handle = service.RegisterStore(store)
         let other = VectorTag("experimental:other", "0123456789abcdef0123456789abcdef01234567", "unit", 2)
-        let e = Assert.Throws[ContractError](() -> service.DecideBatch(State(other, []float32{1, 0}), Question(handle, 2)))
+        let e = Assert.Throws[ContractError](
+            () -> service.DecideBatch(State(other, []float32{1, 0}), Question(handle, 2))
+        )
         Assert.Equal("outcome_request", e.Code)
         Assert.Throws[ContractError](() -> service.DecideBatch(State(Tag(2), []float32{0, 0}), Question(handle, 2)))
         Assert.Throws[ContractError](() -> service.DecideBatch(State(Tag(2), []float32{1, 0}), Question(handle, 0)))
@@ -663,11 +714,17 @@ public class OutcomeTests {
         }
         let service = OutcomeService(1)
         let handle = service.RegisterStore(store)
-        for objective in []string{"bc", "awr"} {
-            let summary = service.RegisterFamily(objective, handle, []string{"only"}, objective: objective,
-                rank: 2, maxEpochs: 1)
+        for objective in[]string{"bc", "awr"} {
+            let summary = service.RegisterFamily(
+                objective,
+                handle,
+                []string{"only"},
+                objective: objective,
+                rank: 2,
+                maxEpochs: 1
+            )
             let losses = summary["report"]!!["losses"]!!
-            for split in []string{"train", "early_stop", "report"} {
+            for split in[]string{"train", "early_stop", "report"} {
                 Assert.Equal(0.0, Js.Num(losses[split])!!)
             }
             let questions = Js.Parse("{\"p\":{\"type\":\"nearest_outcome\",\"family\":\"$objective\"}}")!!.AsObject()
@@ -693,15 +750,38 @@ public class OutcomeTests {
             }
             // "left" pays when v[0] > 0, "right" pays otherwise.
             let good = (v[0] > 0) == (option == "left")
-            store.Add("c$i", option, v, if good {
-                1.0
-            } else {
-                0.0
-            })
+            store.Add(
+                "c$i",
+                option,
+                v,
+                if good {
+                    1.0
+                } else {
+                    0.0
+                }
+            )
         }
         let service = OutcomeService(1)
         let handle = service.RegisterStore(store)
-        let summary = service.RegisterFamily("policy", handle, []string{"left", "right"}, nil, "bc", 7, false, nil, "maximize", 0, nil, 4, 60, 10, 32, 0.02, 0.0)
+        let summary = service.RegisterFamily(
+            "policy",
+            handle,
+            []string{"left", "right"},
+            nil,
+            "bc",
+            7,
+            false,
+            nil,
+            "maximize",
+            0,
+            nil,
+            4,
+            60,
+            10,
+            32,
+            0.02,
+            0.0
+        )
         Assert.Equal(480, Js.Int(summary["cases"])!!)
         let agreement = Js.Num(summary["report"]!!["losses"]!!["report_agreement_with_labels"])!!
         Assert.True(agreement > 0.8, "agreement $agreement")
@@ -719,8 +799,48 @@ public class OutcomeTests {
         let sha = service.SaveFamily("policy", dir)
         let other = OutcomeService(2)
         Assert.Equal(sha, other.LoadFamily("copy", dir))
-        Fixture.Close(service.HeadValues("policy", [][]float32{[]float32{1, 2, 3, 4}})[0], other.HeadValues("copy", [][]float32{[]float32{1, 2, 3, 4}})[0], 1e-6)
+        Fixture.Close(
+            service.HeadValues("policy", [][]float32{[]float32{1, 2, 3, 4}})[0],
+            other.HeadValues("copy", [][]float32{[]float32{1, 2, 3, 4}})[0],
+            1e-6
+        )
 
-        Assert.Throws[ContractError](() -> service.RegisterFamily("tiny", service.RegisterStore(InMemoryOutcomeStore(tag)), []string{"left", "right"}))
+        Assert.Throws[ContractError](
+            () -> service.RegisterFamily(
+                "tiny",
+                service.RegisterStore(InMemoryOutcomeStore(tag)),
+                []string{"left", "right"}
+            )
+        )
+    }
+
+    @Fact
+    public func AnswerFromFamilyRejectsNonfiniteHeadScores() {
+        let tag = Tag(4)
+        let service = OutcomeService(1)
+        for badBias in[]float64{Double.NaN, Double.PositiveInfinity} {
+            let head = BilinearHead(4, 4, 2)
+            head.Bias[0] = badBias
+            let family = OutcomeHeadFamily(
+                head,
+                []string{"left", "right"},
+                [][]float32{[]float32{1, 0, 0, 0}, []float32{0, 1, 0, 0}},
+                tag,
+                "bc",
+                "maximize",
+                JsonObject(),
+                JsonObject()
+            )
+            service.AddFamily("bad", family)
+            let qs = JsonObject()
+            let q = JsonObject()
+            q["type"] = "nearest_outcome"
+            q["family"] = "bad"
+            qs["p"] = q
+            let err = Assert.Throws[ContractError](
+                () -> service.DecideBatch(State(tag, []float32{1, 0, 0, 0}), qs, nil, Rng(1))
+            )
+            Assert.Equal("outcome_request", err.Code)
+        }
     }
 }

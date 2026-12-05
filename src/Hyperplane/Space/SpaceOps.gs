@@ -1,8 +1,8 @@
 package Hyperplane
 
 import System
-import System.Threading
 import System.Collections.Generic
+import System.Threading
 
 public data class NearestResult(Label string, Margin float64, LabelIndex int32)
 
@@ -15,22 +15,36 @@ public data class CounterfactualRow(
     VariantChoice string,
     ChoiceChanged bool,
     AbstentionChanged bool,
-    BaseTies []string,
-    VariantTies []string,
+    BaseTies[]string,
+    VariantTies[]string,
     MaxSharedLogitDelta float64,
     SharedScoresUnchanged bool
 )
 
-public data class CounterfactualResult(SameOptionSet bool, Added []string, Removed []string, ComparedOptions []string, Rows []CounterfactualRow)
+public data class CounterfactualResult(
+    SameOptionSet bool,
+    Added[]string,
+    Removed[]string,
+    ComparedOptions[]string,
+    Rows[]CounterfactualRow
+)
 
 // Geometric operations over a vector space (Venn `venn/index`). None of these return posteriors.
 public shared class SpaceOps {
     // Label of the best-scoring reference, and the margin between the best and second-best per-label maxima.
     // `labels` are the distinct reference labels in sorted order; `referenceLabel[i]` indexes into them.
-    public func Nearest(scores []float64, referenceLabel []int32, labels []string, cancellationToken CancellationToken = default(CancellationToken)) NearestResult {
+    public func Nearest(
+        scores[]float64,
+        referenceLabel[]int32,
+        labels[]string,
+        cancellationToken CancellationToken = default(CancellationToken)
+    ) NearestResult {
         using let operation = OperationScope.Enter(cancellationToken)
         if labels.Length < 2 {
             throw ContractError("nearest_labels", "Need at least two reference outcomes")
+        }
+        if scores.Length != referenceLabel.Length {
+            throw ContractError("nearest_input", "Scores and reference labels must have equal length")
         }
         let best = [labels.Length]float64
         for i in 0 ... best.Length {
@@ -38,9 +52,16 @@ public shared class SpaceOps {
         }
         for r in 0 ... scores.Length {
             OperationScope.Check()
+            let score = scores[r]
+            if !Double.IsFinite(score) {
+                throw ContractError("nearest_input", "Reference scores must be finite")
+            }
             let l = referenceLabel[r]
-            if scores[r] > best[l] {
-                best[l] = scores[r]
+            if l < 0 || l >= labels.Length {
+                throw ContractError("nearest_input", "Reference label index is out of range")
+            }
+            if score > best[l] {
+                best[l] = score
             }
         }
         // Stable ascending argsort: the last of tied maxima wins, as with numpy on ties.
@@ -49,27 +70,44 @@ public shared class SpaceOps {
             order[i] = i
         }
         let sorted = List[int32](order)
-        sorted.Sort((a, b) -> {
-            let c = best[a].CompareTo(best[b])
-            return if c != 0 {
-                c
-            } else {
-                a.CompareTo(b)
+        sorted.Sort(
+            (a, b) -> {
+                let c = best[a].CompareTo(best[b])
+                return if c != 0 {
+                    c
+                } else {
+                    a.CompareTo(b)
+                }
             }
-        })
+        )
         let top = sorted[sorted.Count - 1]
         let second = sorted[sorted.Count - 2]
+        if !Double.IsFinite(best[top]) || !Double.IsFinite(best[second]) {
+            throw ContractError("nearest_labels", "Need at least two scored reference outcomes")
+        }
         return NearestResult(labels[top], best[top] - best[second], top)
     }
 
     // Each row's squared distance to the centroid of the other rows.
-    public func LeaveOneOutDistances(values [][]float32, cancellationToken CancellationToken = default(CancellationToken)) []float64 {
+    public func LeaveOneOutDistances(
+        values[][]float32,
+        cancellationToken CancellationToken = default(CancellationToken)
+    )[]float64 {
         using let operation = OperationScope.Enter(cancellationToken)
         let n = values.Length
+        if n < 2 {
+            throw ContractError("set_input", "Leave-one-out distances need at least two rows")
+        }
         let d = values[0].Length
+        if d < 1 {
+            throw ContractError("set_input", "Provide nonempty finite vectors with matching dimensions")
+        }
         let sum = [d]float64
         for row in values {
             OperationScope.Check()
+            if row.Length != d || !VectorMath.IsFinite(row) {
+                throw ContractError("set_input", "Provide finite vectors with matching dimensions")
+            }
             for j in 0 ... d {
                 sum[j] += float64(row[j])
             }
@@ -89,15 +127,23 @@ public shared class SpaceOps {
     }
 
     // Each row's squared distance to its k-th nearest other row; larger means more isolated.
-    public func KnnOutlierScores(values [][]float32, k int32 = 5, cancellationToken CancellationToken = default(CancellationToken)) []float64 {
+    public func KnnOutlierScores(
+        values[][]float32,
+        k int32 = 5,
+        cancellationToken CancellationToken = default(CancellationToken)
+    )[]float64 {
         using let operation = OperationScope.Enter(cancellationToken)
         let n = values.Length
         if k < 1 || k >= n {
             throw ContractError("set_input", "Provide finite vectors and 1 <= k < row count")
         }
+        let d = values[0].Length
+        if d < 1 {
+            throw ContractError("set_input", "Provide nonempty finite vectors with matching dimensions")
+        }
         for row in values {
             OperationScope.Check()
-            if !VectorMath.IsFinite(row) {
+            if row.Length != d || !VectorMath.IsFinite(row) {
                 throw ContractError("set_input", "Provide finite vectors and 1 <= k < row count")
             }
         }
@@ -119,17 +165,31 @@ public shared class SpaceOps {
     }
 
     // ‖a‖² + ‖b‖² − 2a·b clamped at zero, the Gram form used by the reference implementation.
-    private func SquaredDistanceGram(a []float32, b []float32) float64 {
+    private func SquaredDistanceGram(a[]float32, b[]float32) float64 {
         return Math.Max(0.0, VectorMath.Dot(a, a) + VectorMath.Dot(b, b) - 2.0 * VectorMath.Dot(a, b))
     }
 
     // Candidate-vs-members k-NN density test (k = min(10, members − 1)); member iff the candidate's k-th cosine
     // distance is within the 95th percentile of the members' own k-th distances.
-    public func Membership(candidate []float32, members [][]float32, cancellationToken CancellationToken = default(CancellationToken)) MembershipResult {
+    public func Membership(
+        candidate[]float32,
+        members[][]float32,
+        cancellationToken CancellationToken = default(CancellationToken)
+    ) MembershipResult {
         using let operation = OperationScope.Enter(cancellationToken)
         let k = Math.Min(10, members.Length - 1)
         if k < 1 {
             throw ContractError("set_input", "Membership needs at least two members")
+        }
+        let d = candidate.Length
+        if d < 1 || !VectorMath.IsFinite(candidate) || VectorMath.Norm(candidate) <= 1e-12 {
+            throw ContractError("set_input", "Membership requires finite nonzero vectors with matching dimensions")
+        }
+        for member in members {
+            OperationScope.Check()
+            if member.Length != d || !VectorMath.IsFinite(member) || VectorMath.Norm(member) <= 1e-12 {
+                throw ContractError("set_input", "Membership requires finite nonzero vectors with matching dimensions")
+            }
         }
         let c = VectorMath.Normalize(candidate)
         let m = VectorMath.NormalizeRows(members)
@@ -151,7 +211,7 @@ public shared class SpaceOps {
         }
         let toCandidate = [n]float64
         for j in 0 ... n {
-            toCandidate[j] = 1.0 - VectorMath.Dot(m[j], c)
+            toCandidate[j] = Math.Max(0.0, 1.0 - VectorMath.Dot(m[j], c))
         }
         Array.Sort(toCandidate)
         let distance = toCandidate[k - 1]
@@ -160,7 +220,15 @@ public shared class SpaceOps {
     }
 
     // Permutation-calibrated RBF MMD test between two populations. The p-value is not P(shifted).
-    public func PopulationShift(a [][]float32, b [][]float32, bandwidth float64 = 1.0, permutations int32 = 199, seed int64 = 42, alpha float64 = 0.05, cancellationToken CancellationToken = default(CancellationToken)) ShiftResult {
+    public func PopulationShift(
+        a[][]float32,
+        b[][]float32,
+        bandwidth float64 = 1.0,
+        permutations int32 = 199,
+        seed int64 = 42,
+        alpha float64 = 0.05,
+        cancellationToken CancellationToken = default(CancellationToken)
+    ) ShiftResult {
         using let operation = OperationScope.Enter(cancellationToken)
         if a.Length < 2 || b.Length < 2 || permutations < 19 {
             throw ArgumentException("Need two nonempty populations and at least 19 permutations")
@@ -190,9 +258,16 @@ public shared class SpaceOps {
         let all = [n][]float32
         Array.Copy(a, 0, all, 0, a.Length)
         Array.Copy(b, 0, all, a.Length, b.Length)
+        let d = all[0].Length
+        if d < 1 {
+            throw ArgumentException("Population vectors must be nonempty and finite")
+        }
         let norms = [n]float64
         for i in 0 ... n {
             OperationScope.Check()
+            if all[i].Length != d || !VectorMath.IsFinite(all[i]) {
+                throw ArgumentException("Population vectors must be finite with matching dimensions")
+            }
             norms[i] = VectorMath.Dot(all[i], all[i])
         }
         let kernel = [int32(cells)]float64
@@ -232,10 +307,15 @@ public shared class SpaceOps {
             }
         }
         let p = float64(1 + exceed) / float64(permutations + 1)
-        return ShiftResult(p <= alpha, p, Math.Sqrt(Math.Max(observed, 0.0)), "permutation-calibrated RBF MMD; p-value is not P(shifted)")
+        return ShiftResult(
+            p <= alpha,
+            p,
+            Math.Sqrt(Math.Max(observed, 0.0)),
+            "permutation-calibrated RBF MMD; p-value is not P(shifted)"
+        )
     }
 
-    private func Quadratic(kernel []float64, w []float64, n int32) float64 {
+    private func Quadratic(kernel[]float64, w[]float64, n int32) float64 {
         var total = 0.0
         for i in 0 ... n {
             OperationScope.Check()
@@ -250,7 +330,14 @@ public shared class SpaceOps {
     }
 
     // Compares Choice logits (options then a final "none" column) across two candidate frames by option identity.
-    public func CompareChoiceLogits(baseOptions []string, baseLogits [][]float64, variantOptions []string, variantLogits [][]float64, atol float64 = 1e-6, cancellationToken CancellationToken = default(CancellationToken)) CounterfactualResult {
+    public func CompareChoiceLogits(
+        baseOptions[]string,
+        baseLogits[][]float64,
+        variantOptions[]string,
+        variantLogits[][]float64,
+        atol float64 = 1e-6,
+        cancellationToken CancellationToken = default(CancellationToken)
+    ) CounterfactualResult {
         using let operation = OperationScope.Enter(cancellationToken)
         if !(atol >= 0) || !Double.IsFinite(atol) {
             throw ArgumentException("atol must be finite and nonnegative")
@@ -295,8 +382,18 @@ public shared class SpaceOps {
             }
             let leftChoice = original[leftBest]
             let rightChoice = changed[rightBest]
-            rows.Add(CounterfactualRow(leftChoice, rightChoice, leftChoice != rightChoice,
-                (leftChoice == "none") != (rightChoice == "none"), Ties(left, original, atol), Ties(right, changed, atol), maxDelta, unchanged))
+            rows.Add(
+                CounterfactualRow(
+                    leftChoice,
+                    rightChoice,
+                    leftChoice != rightChoice,
+                    (leftChoice == "none") != (rightChoice == "none"),
+                    Ties(left, original, atol),
+                    Ties(right, changed, atol),
+                    maxDelta,
+                    unchanged
+                )
+            )
         }
         let added = List[string]()
         for name in variantOptions {
@@ -314,7 +411,7 @@ public shared class SpaceOps {
         return CounterfactualResult(same, added.ToArray(), removed.ToArray(), common.ToArray(), rows.ToArray())
     }
 
-    private func Ties(row []float64, names List[string], atol float64) []string {
+    private func Ties(row[]float64, names List[string], atol float64)[]string {
         var maximum = Double.NegativeInfinity
         for v in row {
             maximum = Math.Max(maximum, v)
@@ -328,7 +425,7 @@ public shared class SpaceOps {
         return ties.ToArray()
     }
 
-    private func ValidateFrame(options []string, logits [][]float64) {
+    private func ValidateFrame(options[]string, logits[][]float64) {
         let seen = HashSet[string]()
         if options.Length == 0 {
             throw ArgumentException("Options must be unique nonempty identities other than 'none'")
