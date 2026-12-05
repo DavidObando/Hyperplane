@@ -21,7 +21,7 @@ public class TableEmbedder : IEmbedder {
 
     public prop Profile EmbedderProfile -> profile
 
-    public func Embed(texts []string, cancellationToken CancellationToken = default(CancellationToken)) [][]float32 {
+    public func Embed(texts[]string, cancellationToken CancellationToken = default(CancellationToken))[][]float32 {
         let rows = [texts.Length][]float32
         for i in 0 ... texts.Length {
             guard let v = Js.Vector(Js.Get(table, texts[i])) else {
@@ -461,7 +461,10 @@ public class DecisionTests {
             let saved = Js.Parse(File.ReadAllText(path))!!
             Assert.Equal(2, Js.Int(saved["version"])!!)
             Assert.Equal(2.0, Js.Num(saved["records"]!!["old/Choice"])!!)
-            Assert.Equal(3.0, DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2), home).Calibration("new")!!)
+            Assert.Equal(
+                3.0,
+                DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2), home).Calibration("new")!!
+            )
             let future = "{\"version\":3,\"records\":{}}"
             File.WriteAllText(path, future)
             Assert.Null(DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2), home).Calibration("new"))
@@ -475,8 +478,20 @@ public class DecisionTests {
 
     private func Service(f JsonObject, home string? = nil) DecisionService {
         let head = CosineAbstentionHead.FromTensors(SafeTensors.Read(Fixture.Path("tiny_head.safetensors")))
-        let bundle = HeadBundle(nil, head, Js.Num(f["generic_temperature"])!!, head.Temperature, head.NoneIntercept, false)
-        let service = DecisionService(bundle, TableEmbedder(f["table"]!!.AsObject(), Js.Int(f["dimensions"])!!), home, allowUnboundCalibration: true)
+        let bundle = HeadBundle(
+            nil,
+            head,
+            Js.Num(f["generic_temperature"])!!,
+            head.Temperature,
+            head.NoneIntercept,
+            false
+        )
+        let service = DecisionService(
+            bundle,
+            TableEmbedder(f["table"]!!.AsObject(), Js.Int(f["dimensions"])!!),
+            home,
+            allowUnboundCalibration: true
+        )
         for kv in f["calibrations"]!!.AsObject() {
             let parts = kv.Key.Split('/')
             SetCalibration(service, parts[0], parts[1], Js.Num(kv.Value)!!)
@@ -604,19 +619,63 @@ public class DecisionTests {
         check("request_shape", "{}")
         check("question_limit", "{\"state\": \"x\", \"questions\": {}}")
         check("embedder_revision", "{\"state\": [1,2,3,4,5,6,7,8], \"model\": \"other\", \"questions\": {\"a\": {}}}")
-        check("embedder_revision", "{\"state\": {\"vector\": [1,2,3,4,5,6,7,8], \"revision\": \"old\"}, \"questions\": {\"a\": {}}}")
+        check(
+            "embedder_revision",
+            "{\"state\": {\"vector\": [1,2,3,4,5,6,7,8], \"revision\": \"old\"}, \"questions\": {\"a\": {}}}"
+        )
         check("invalid_vector", "{\"state\": [1,2,3], \"questions\": {\"a\": {}}}")
         check("zero_vector", "{\"state\": [0,0,0,0,0,0,0,0], \"questions\": {\"a\": {}}}")
-        check("threshold", "{\"state\": [1,2,3,4,5,6,7,8], \"questions\": {\"a\": {\"options\": [[1,0,0,0,0,0,0,0]], \"threshold\": 2}}}")
-        check("option_labels", "{\"state\": [1,2,3,4,5,6,7,8], \"questions\": {\"a\": {\"instructions_vec\": [1,1,1,1,1,1,1,1], \"options\": [{\"label\": \"none\", \"vector\": [1,0,0,0,0,0,0,0]}]}}}")
+        check(
+            "threshold",
+            "{\"state\": [1,2,3,4,5,6,7,8], \"questions\": {\"a\": {\"options\": [[1,0,0,0,0,0,0,0]], \"threshold\": 2}}}"
+        )
+        check(
+            "option_labels",
+            "{\"state\": [1,2,3,4,5,6,7,8], \"questions\": {\"a\": {\"instructions_vec\": [1,1,1,1,1,1,1,1], \"options\": [{\"label\": \"none\", \"vector\": [1,0,0,0,0,0,0,0]}]}}}"
+        )
         check("question_type", "{\"state\": [1,2,3,4,5,6,7,8], \"questions\": {\"a\": {\"type\": \"Bogus\"}}}")
-        check("unsupported_input", "{\"state\": [[1,2,3,4,5,6,7,8],[1,1,1,1,1,1,1,1]], \"questions\": {\"a\": {\"instructions_vec\": [1,1,1,1,1,1,1,1], \"options\": [[1,0,0,0,0,0,0,0]]}}}")
+        check(
+            "unsupported_input",
+            "{\"state\": [[1,2,3,4,5,6,7,8],[1,1,1,1,1,1,1,1]], \"questions\": {\"a\": {\"instructions_vec\": [1,1,1,1,1,1,1,1], \"options\": [[1,0,0,0,0,0,0,0]]}}}"
+        )
         check("index_handle", "{\"state\": {\"index_ref\": \"missing\"}, \"questions\": {\"a\": {}}}")
-        let e = Assert.Throws[ContractError](() -> DecisionsApi.Decide(service, Js.Parse("{\"model\": \"gpt\", \"state\": \"x\", \"questions\": {\"a\": {}}}")))
+        let e = Assert.Throws[ContractError](
+            () -> DecisionsApi.Decide(
+                service,
+                Js.Parse("{\"model\": \"gpt\", \"state\": \"x\", \"questions\": {\"a\": {}}}")
+            )
+        )
         Assert.Equal("decision_model", e.Code)
         Assert.Equal(400, e.Status)
-        let nulls = Assert.Throws[ContractError](() -> DecisionsApi.TranslateQuestion(Js.Parse("{\"type\": \"score\", \"instructions\": \"x\", \"criteria\": [\"a\", null]}")))
+        let nulls = Assert.Throws[ContractError](
+            () -> DecisionsApi.TranslateQuestion(
+                Js.Parse("{\"type\": \"score\", \"instructions\": \"x\", \"criteria\": [\"a\", null]}")
+            )
+        )
         Assert.Equal("criteria", nulls.Code)
+    }
+
+    @Fact
+    public func DecideRejectsMixedStateKeys() {
+        let f = Fixture.Load("decisions.json")
+        let service = Service(f)
+        let handle = service.RegisterIndex(Js.Parse("[[1,0,0,0,0,0,0,0]]"), Js.Parse("[\"a\"]"))
+        let question = "\"questions\": {\"a\": {\"type\": \"IndexApply\", \"instructions_vec\": [1,1,1,1,1,1,1,1], \"options\": [[1,0,0,0,0,0,0,0],[0,1,0,0,0,0,0,0]]}}"
+        for stateJson in[]string{
+            "{\"index_ref\": \"$handle\", \"text\": \"a\", \"texts\": [1]}",
+            "{\"index_ref\": \"$handle\", \"texts\": [\"fake\"]}",
+            "{\"index_ref\": \"$handle\", \"vector\": [1,0,0,0,0,0,0,0]}",
+            "{\"text\": \"a\", \"vector\": [1,0,0,0,0,0,0,0]}",
+            "{\"text\": \"a\", \"vectors\": [[1,0,0,0,0,0,0,0]]}",
+            "{\"vector\": [1,0,0,0,0,0,0,0], \"vectors\": [[1,0,0,0,0,0,0,0]]}"
+        } {
+            let e = Assert.Throws[ContractError](() -> service.Decide(Js.Parse("{\"state\": $stateJson, $question}")))
+            Assert.Equal("state_shape", e.Code)
+        }
+        let media = Assert.Throws[ContractError](
+            () -> service.Decide(Js.Parse("{\"state\": {\"index_ref\": \"$handle\", \"image\": \"x\"}, $question}"))
+        )
+        Assert.Equal("media_unsupported", media.Code)
     }
 
     @Fact
@@ -632,11 +691,13 @@ public class DecisionTests {
                 let row = JsonArray()
                 let target = rng.NextInt(3)
                 for j in 0 ... 3 {
-                    row.Add(rng.NextNormal() + if j == target {
-                        2.0
-                    } else {
-                        0.0
-                    })
+                    row.Add(
+                        rng.NextNormal() + if j == target {
+                            2.0
+                        } else {
+                            0.0
+                        }
+                    )
                 }
                 logits.Add(row)
                 targets.Add(target)
