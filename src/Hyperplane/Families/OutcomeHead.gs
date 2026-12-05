@@ -498,6 +498,9 @@ public shared class OutcomeHeads {
                     // Extract in ascending (distance, index) order so summation order matches stable selection.
                     var end = heapSize - 1
                     while end > 0 {
+                        if (end & 255) == 0 {
+                            OperationScope.Check()
+                        }
                         let td = heapDist[0]
                         heapDist[0] = heapDist[end]
                         heapDist[end] = td
@@ -512,6 +515,9 @@ public shared class OutcomeHeads {
                     }
                     var acc = 0.0
                     for i in 0 ... heapSize {
+                        if (i & 255) == 0 {
+                            OperationScope.Check()
+                        }
                         acc += heapVal[i]
                     }
                     baseline[begin + row] = acc / float64(take)

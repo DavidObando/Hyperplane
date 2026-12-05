@@ -223,9 +223,18 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
                 snapshots[oi] = p.GetSnapshot()
                 if let fps = queryFingerprints, let exactTable = exactMatches {
                     let rowBase = oi * queries.Length
+                    let copied = Dictionary[string, []int32](StringComparer.Ordinal)
                     for r in 0 ... queries.Length {
-                        if p.Exact.TryGetValue(fps[r], out let exactRows) {
-                            exactTable[rowBase + r] = exactRows.ToArray()
+                        if (r & 255) == 0 {
+                            OperationScope.Check()
+                        }
+                        let fp = fps[r]
+                        if copied.TryGetValue(fp, out let cachedRows) {
+                            exactTable[rowBase + r] = cachedRows
+                        } else if p.Exact.TryGetValue(fp, out let exactRows) {
+                            let arr = exactRows.ToArray()
+                            copied[fp] = arr
+                            exactTable[rowBase + r] = arr
                         }
                     }
                 }
