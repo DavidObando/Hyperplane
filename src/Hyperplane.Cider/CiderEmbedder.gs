@@ -31,6 +31,7 @@ IDisposable {
     private let ownsBackend bool
     private let packingCapability bool?
     private let capacity EmbeddingCapacity?
+    private let admissionGate object = Object()
     private var activeEmbeds int32 = 0
     private var capacityDrifted int32 = 0
     private var disposed int32 = 0
@@ -823,24 +824,32 @@ IDisposable {
     }
 
     private func InvokeEmbed(inputs[]string, cancellationToken CancellationToken) EmbeddingBatchResult {
-        Interlocked.Increment(ref activeEmbeds)
+        lock admissionGate {
+            activeEmbeds += 1
+        }
         try {
             return backend.Embed(inputs, options.Clone(), cancellationToken)
         } catch (e StateTooLargeException) {
             throw ContractError("reader_context", "Text exceeds the reader context; enable truncation or shorten it")
         } finally {
-            Interlocked.Decrement(ref activeEmbeds)
+            lock admissionGate {
+                activeEmbeds -= 1
+            }
         }
     }
 
     private async func InvokeEmbedAsync(inputs[]string, cancellationToken CancellationToken) EmbeddingBatchResult {
-        Interlocked.Increment(ref activeEmbeds)
+        lock admissionGate {
+            activeEmbeds += 1
+        }
         try {
             return await backend.EmbedAsync(inputs, options.Clone(), cancellationToken).ConfigureAwait(false)
         } catch (e StateTooLargeException) {
             throw ContractError("reader_context", "Text exceeds the reader context; enable truncation or shorten it")
         } finally {
-            Interlocked.Decrement(ref activeEmbeds)
+            lock admissionGate {
+                activeEmbeds -= 1
+            }
         }
     }
 
@@ -916,11 +925,19 @@ IDisposable {
                 throw ContractError("reader_provenance", "The reader context changed after initialization", 500)
             }
         }
-        // Only read live llama.Capacity while idle (activeEmbeds == 0) so CoalescingEmbedder.Submit
-        // never blocks on Cider's embed semaphore during an in-flight evaluation; Finish validates
-        // result.Capacity directly when active evaluations complete.
+        // Coordinate idle live-capacity checks with embedding admission under admissionGate so no worker
+        // can start native evaluation between the idle check and llama.Capacity, and so Submit never
+        // blocks on Cider's embed semaphore during an active evaluation; Finish validates result.Capacity.
         if let llama = backend as LlamaEmbedder, let expected = capacity {
-            if Volatile.Read(in activeEmbeds) == 0 && llama.Capacity != expected {
+            var checkedLive = false
+            var liveCapacity EmbeddingCapacity? = nil
+            lock admissionGate {
+                if activeEmbeds == 0 {
+                    liveCapacity = llama.Capacity
+                    checkedLive = true
+                }
+            }
+            if checkedLive && liveCapacity != expected {
                 Volatile.Write(ref capacityDrifted, 1)
                 throw ContractError(
                     "reader_provenance",
