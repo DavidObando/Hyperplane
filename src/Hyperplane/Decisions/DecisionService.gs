@@ -734,12 +734,10 @@ public class DecisionService {
             if o.ContainsKey("images") || o.ContainsKey("audios") || o.ContainsKey("image") || o.ContainsKey("audio") {
                 throw ContractError("media_unsupported", "This service embeds text only; send vectors for media")
             }
+            CheckExclusiveStateKeys(o)
             if o.ContainsKey("texts") {
                 if tag != nil {
                     throw ContractError("vector_tag", "Features must be numeric vectors")
-                }
-                if o.ContainsKey("text") || o.ContainsKey("vector") || o.ContainsKey("vectors") {
-                    throw ContractError("state_shape", "Provide one kind of state")
                 }
                 if rev != Revision {
                     throw ContractError("embedder_revision", "Raw text and media use only the pinned model")
@@ -3998,6 +3996,18 @@ public class DecisionService {
         return true
     }
 
+    private func CheckExclusiveStateKeys(o JsonObject) {
+        var kinds = 0
+        for key in[]string{"text", "texts", "vector", "vectors", "index_ref"} {
+            if o.ContainsKey(key) {
+                kinds += 1
+            }
+        }
+        if kinds > 1 {
+            throw ContractError("state_shape", "Provide one kind of state")
+        }
+    }
+
     private func DecideCore(request JsonNode?, typedState[]?float32, cancellationToken CancellationToken) JsonObject {
         using let operation = OperationScope.Enter(cancellationToken)
         let snapshot = Registry()
@@ -4024,6 +4034,16 @@ public class DecisionService {
                 revision = Js.Str(m["revision"]) ?? ""
             }
         }
+        let state = Js.Get(body, "state")
+        let stateObject = Js.Obj(state)
+        if let so = stateObject {
+            if so.ContainsKey("images") || so.ContainsKey("audios") || so.ContainsKey("image") || so.ContainsKey(
+                "audio"
+            ) {
+                throw ContractError("media_unsupported", "This service embeds text only; send vectors for media")
+            }
+            CheckExclusiveStateKeys(so)
+        }
         for kv in named {
             if let q = Js.Obj(kv.Value) {
                 if Js.Str(Js.Get(q, "type")) == "nearest_outcome" {
@@ -4031,7 +4051,7 @@ public class DecisionService {
                         throw ContractError("embedder_revision", "Outcome stores require the pinned reader revision")
                     }
                     let states = JsonArray()
-                    states.Add(Js.Clone(Js.Get(body, "state")))
+                    Js.Add(states, Js.Clone(state))
                     let batch = Outcomes.DecideBatch(states, named)
                     guard let first = Js.Clone(Js.Arr(batch["results"])!![0]) as JsonObject else {
                         throw ContractError("outcome_request", "Outcome service returned no result")
@@ -4042,8 +4062,6 @@ public class DecisionService {
                 }
             }
         }
-        let state = Js.Get(body, "state")
-        let stateObject = Js.Obj(state)
         var index IndexEntry? = nil
         if let so = stateObject {
             if so.ContainsKey("index_ref") {
@@ -4051,14 +4069,24 @@ public class DecisionService {
             }
         }
         var texts[]?string = nil
-        if let s = Js.Str(state) {
-            texts = []string{s}
-        } else if let so = stateObject {
-            if let t = Js.Str(Js.Get(so, "text")) {
-                texts = []string{t}
-            } else if let list = Js.Arr(Js.Get(so, "texts")) {
-                if list.Count < 1 || list.Count > 512 || list.Any(x -> Js.Str(x) == nil) {
-                    throw ContractError("state_texts", "Provide 1..512 texts")
+        if index == nil {
+            if let s = Js.Str(state) {
+                texts = []string{s}
+            } else if let so = stateObject {
+                if let t = Js.Str(Js.Get(so, "text")) {
+                    texts = []string{t}
+                } else if let list = Js.Arr(Js.Get(so, "texts")) {
+                    if list.Count < 1 || list.Count > 512 {
+                        throw ContractError("state_texts", "Provide 1..512 texts")
+                    }
+                    let parsed = [list.Count]string
+                    for i in 0 ... list.Count {
+                        guard let item = Js.Str(list[i]) else {
+                            throw ContractError("state_texts", "Provide 1..512 texts")
+                        }
+                        parsed[i] = item
+                    }
+                    texts = parsed
                 }
             }
         }
@@ -4071,11 +4099,6 @@ public class DecisionService {
             stateValue
         } else {
             VectorForFeatures(state, revision, 512, OperationScope.Token, nil, true)
-        }
-        if let so = stateObject {
-            if let list = Js.Arr(Js.Get(so, "texts")) {
-                texts = list.Select(x -> Js.Str(x)!!).ToArray()
-            }
         }
         let family = Js.Str(Js.Get(body, "family"))
         let answers = JsonObject()
@@ -4192,8 +4215,11 @@ public class DecisionService {
             }
             answers[kv.Key] = answer
         }
-        let onDemand = Js.Str(state) != nil ||
-            (stateObject != nil && (stateObject.ContainsKey("text") || stateObject.ContainsKey("texts")))
+        let onDemand = index == nil &&
+            (
+            Js.Str(state) != nil ||
+                (stateObject != nil && (stateObject.ContainsKey("text") || stateObject.ContainsKey("texts")))
+        )
         let tag = if let featureTag = values.Tag {
             featureTag
         } else if onDemand {
