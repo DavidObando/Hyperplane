@@ -352,19 +352,25 @@ public shared class TemperatureCalibration {
                 for r in 0 ... logits.Length {
                     OperationScope.Check()
                     let row = logits[r]
-                    let scaled = [row.Length]float64
+                    var m = Double.NegativeInfinity
                     for i in 0 ... row.Length {
-                        scaled[i] = row[i] / t
-                    }
-                    let lse = Prob.LogSumExp(scaled)
-                    loss += lse - scaled[targets[r]]
-                    var expected = 0.0
-                    for i in 0 ... row.Length {
-                        let probability = Math.Exp(scaled[i] - lse)
-                        if probability > 0 {
-                            expected += probability * row[i]
+                        let s = row[i] / t
+                        if s > m {
+                            m = s
                         }
                     }
+                    var sumExp = 0.0
+                    var weighted = 0.0
+                    for i in 0 ... row.Length {
+                        let e = Math.Exp(row[i] / t - m)
+                        sumExp += e
+                        if e > 0 {
+                            weighted += e * row[i]
+                        }
+                    }
+                    let lse = m + Math.Log(sumExp)
+                    loss += lse - row[targets[r]] / t
+                    let expected = weighted / sumExp
                     dLossDInvT += expected - row[targets[r]]
                 }
                 let n = float64(logits.Length)

@@ -1097,6 +1097,33 @@ public class RegressionFamily : IRegressionFamily {
 
         // exp(-gamma · max(|a|² + |b|² - 2a·b, 0)).
         public func Rbf(a[][]float64, b[][]float64, gamma float64)[][]float64 {
+            if Object.ReferenceEquals(a, b) {
+                let n = a.Length
+                let norms = [n]float64
+                for i in 0 ... n {
+                    norms[i] = VectorMath.Dot64(a[i], a[i])
+                }
+                let r = [n][]float64
+                for i in 0 ... n {
+                    r[i] = [n]float64
+                }
+                for i in 0 ... n {
+                    if i == 1 {
+                        OperationProbe.Reach("kernel")
+                    }
+                    OperationScope.Check()
+                    let aa = norms[i]
+                    let rowI = r[i]
+                    rowI[i] = 1.0
+                    for j in i + 1 ... n {
+                        let d2 = Math.Max(aa + norms[j] - 2.0 * VectorMath.Dot64(a[i], a[j]), 0.0)
+                        let v = Math.Exp(-gamma * d2)
+                        rowI[j] = v
+                        r[j][i] = v
+                    }
+                }
+                return r
+            }
             let bb = [b.Length]float64
             for j in 0 ... b.Length {
                 bb[j] = VectorMath.Dot64(b[j], b[j])
@@ -1108,10 +1135,73 @@ public class RegressionFamily : IRegressionFamily {
                 }
                 OperationScope.Check()
                 let aa = VectorMath.Dot64(a[i], a[i])
-                r[i] = [b.Length]float64
+                let row = [b.Length]float64
                 for j in 0 ... b.Length {
-                    r[i][j] = Math.Exp(-gamma * Math.Max(aa + bb[j] - 2.0 * VectorMath.Dot64(a[i], b[j]), 0.0))
+                    row[j] = Math.Exp(-gamma * Math.Max(aa + bb[j] - 2.0 * VectorMath.Dot64(a[i], b[j]), 0.0))
                 }
+                r[i] = row
+            }
+            return r
+        }
+
+        private func SquaredDistancesSelf(a[][]float64)[][]float64 {
+            let n = a.Length
+            let norms = [n]float64
+            for i in 0 ... n {
+                norms[i] = VectorMath.Dot64(a[i], a[i])
+            }
+            let dist = [n][]float64
+            for i in 0 ... n {
+                dist[i] = [n]float64
+            }
+            for i in 0 ... n {
+                if i == 1 {
+                    OperationProbe.Reach("kernel")
+                }
+                OperationScope.Check()
+                let aa = norms[i]
+                let rowI = dist[i]
+                rowI[i] = 0.0
+                for j in i + 1 ... n {
+                    let d2 = Math.Max(aa + norms[j] - 2.0 * VectorMath.Dot64(a[i], a[j]), 0.0)
+                    rowI[j] = d2
+                    dist[j][i] = d2
+                }
+            }
+            return dist
+        }
+
+        private func SquaredDistances(a[][]float64, b[][]float64)[][]float64 {
+            let bb = [b.Length]float64
+            for j in 0 ... b.Length {
+                bb[j] = VectorMath.Dot64(b[j], b[j])
+            }
+            let dist = [a.Length][]float64
+            for i in 0 ... a.Length {
+                if i == 1 {
+                    OperationProbe.Reach("kernel")
+                }
+                OperationScope.Check()
+                let aa = VectorMath.Dot64(a[i], a[i])
+                let row = [b.Length]float64
+                for j in 0 ... b.Length {
+                    row[j] = Math.Max(aa + bb[j] - 2.0 * VectorMath.Dot64(a[i], b[j]), 0.0)
+                }
+                dist[i] = row
+            }
+            return dist
+        }
+
+        private func RbfFromDistances(dist[][]float64, gamma float64)[][]float64 {
+            let r = [dist.Length][]float64
+            for i in 0 ... dist.Length {
+                OperationScope.Check()
+                let src = dist[i]
+                let row = [src.Length]float64
+                for j in 0 ... src.Length {
+                    row[j] = Math.Exp(-gamma * src[j])
+                }
+                r[i] = row
             }
             return r
         }
@@ -1557,11 +1647,13 @@ public class RegressionFamily : IRegressionFamily {
                             xtr = Design(xtr, FamilyArrays.Rows(e, train), mean, sd, scale)
                             xte = Design(xte, FamilyArrays.Rows(e, fold), mean, sd, scale)
                         }
-                        for gi in 0 ... gammaGrid.Length {
-                            if kernel {
+                        if kernel {
+                            let dTrain = SquaredDistancesSelf(xtr)
+                            let dTest = SquaredDistances(xte, xtr)
+                            for gi in 0 ... gammaGrid.Length {
                                 let gamma = gammaGrid[gi] ?? 1.0
-                                let kTrain = Rbf(xtr, xtr, gamma)
-                                let kTest = Rbf(xte, xtr, gamma)
+                                let kTrain = RbfFromDistances(dTrain, gamma)
+                                let kTest = RbfFromDistances(dTest, gamma)
                                 for ai in 0 ... alphaGrid.Length {
                                     let (dual, mu) = SolveKernel(kTrain, yTrain, alphaGrid[ai])
                                     let target = oof[(si * alphaGrid.Length + ai) * gammaGrid.Length + gi][repeat]
@@ -1569,14 +1661,14 @@ public class RegressionFamily : IRegressionFamily {
                                         target[fold[i]] = VectorMath.Dot64(kTest[i], dual) + mu
                                     }
                                 }
-                            } else {
-                                let predicted = FoldPredictions(xtr, yTrain, xte, alphaGrid)
-                                for ai in 0 ... alphaGrid.Length {
-                                    let target = oof[(si * alphaGrid.Length + ai) * gammaGrid.Length + gi][repeat]
-                                    let row = predicted[ai]
-                                    for i in 0 ... fold.Length {
-                                        target[fold[i]] = row[i]
-                                    }
+                            }
+                        } else {
+                            let predicted = FoldPredictions(xtr, yTrain, xte, alphaGrid)
+                            for ai in 0 ... alphaGrid.Length {
+                                let target = oof[(si * alphaGrid.Length + ai) * gammaGrid.Length][repeat]
+                                let row = predicted[ai]
+                                for i in 0 ... fold.Length {
+                                    target[fold[i]] = row[i]
                                 }
                             }
                         }
