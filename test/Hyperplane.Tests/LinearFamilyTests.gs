@@ -14,14 +14,28 @@ public class LinearFamilyTests {
         let dir = Path.Combine(Environment.CurrentDirectory, "fit-parallel-" + Guid.NewGuid().ToString("N"))
         Directory.CreateDirectory(dir)
         try {
-            var expected []?byte = nil
-            for degree in []int32{1, 2, Math.Max(3, Environment.ProcessorCount)} {
-                let family = LinearChoiceFamily.Fit("same", Tag(8), x, y, Names(), options, 3,
-                    folds: 3, cs: Cs(), fitOptions: FitOptions(degree))
+            var expected[]?byte = nil
+            for degree in[]int32{1, 2, Math.Max(3, Environment.ProcessorCount)} {
+                let family = LinearChoiceFamily.Fit(
+                    "same",
+                    Tag(8),
+                    x,
+                    y,
+                    Names(),
+                    options,
+                    3,
+                    folds: 3,
+                    cs: Cs(),
+                    fitOptions: FitOptions(degree)
+                )
                 let path = Path.Combine(dir, "$degree")
                 family.Save(path)
                 let bytes = File.ReadAllBytes(path + LinearChoiceFamily.WeightsSuffix)
-                if let baseline = expected { Assert.Equal(baseline, bytes) } else { expected = bytes }
+                if let baseline = expected {
+                    Assert.Equal(baseline, bytes)
+                } else {
+                    expected = bytes
+                }
             }
         } finally {
             Directory.Delete(dir, true)
@@ -30,8 +44,18 @@ public class LinearFamilyTests {
         Assert.Throws[ArgumentOutOfRangeException](() -> FitOptions(-2))
         using let cancelled = CancellationTokenSource()
         cancelled.Cancel()
-        Assert.Throws[OperationCanceledException](() -> LinearChoiceFamily.Fit("cancelled", Tag(8), x, y,
-            Names(), options, cancellationToken: cancelled.Token, fitOptions: FitOptions(1)))
+        Assert.Throws[OperationCanceledException](
+            () -> LinearChoiceFamily.Fit(
+                "cancelled",
+                Tag(8),
+                x,
+                y,
+                Names(),
+                options,
+                cancellationToken: cancelled.Token,
+                fitOptions: FitOptions(1)
+            )
+        )
         let body = JsonObject()
         body["max_degree_of_parallelism"] = 0
         let service = DecisionService()
@@ -149,9 +173,14 @@ public class LinearFamilyTests {
         Assert.NotEqual(prior, changedOption.Identity)
     }
 
-    private func Tag(dims int32) VectorTag -> VectorTag("experimental:test", "0123456789abcdef0123456789abcdef01234567", "unit", dims)
+    private func Tag(dims int32) VectorTag -> VectorTag(
+        "experimental:test",
+        "0123456789abcdef0123456789abcdef01234567",
+        "unit",
+        dims
+    )
 
-    private func Labels(node JsonNode?) []int32 {
+    private func Labels(node JsonNode?)[]int32 {
         let v = Fixture.Vec64(node)
         let r = [v.Length]int32
         for i in 0 ... r.Length {
@@ -161,7 +190,7 @@ public class LinearFamilyTests {
     }
 
     // Three well-separated clusters in 8 dimensions, `perClass` rows each.
-    private func Clusters(perClass int32, seed int64) ([][]float64, []int32, [][]float32) {
+    private func Clusters(perClass int32, seed int64)([][]float64, []int32, [][]float32) {
         let rng = Rng(seed)
         let d = 8
         let options = [3][]float32
@@ -184,9 +213,9 @@ public class LinearFamilyTests {
         return (x, y, options)
     }
 
-    private func Names() []string -> []string{"a", "b", "c"}
+    private func Names()[]string -> []string{"a", "b", "c"}
 
-    private func Cs() []float64 -> []float64{0.1, 1.0, 10.0}
+    private func Cs()[]float64 -> []float64{0.1, 1.0, 10.0}
 
     @Fact
     public func ScorerNormalizesWithoutMutatingAndPreservesShapeValidation() {
@@ -199,6 +228,38 @@ public class LinearFamilyTests {
         let tiny = []float32{1e-13f, 0.0f}
         Assert.Equal(0.7, scorer.Logits(tiny)[0], 6)
         Assert.Equal("family_state", Assert.Throws[ContractError](() -> scorer.Logits([]float32{1.0f})).Code)
+    }
+
+    @Fact
+    public func FitValidatesCsGridAndClampsUngroupedFolds() {
+        let (x, y, options) = Clusters(6, 7)
+        for badCs in[][]float64{
+            [0]float64,
+            []float64{0.0},
+            []float64{-1.0},
+            []float64{Double.NaN},
+            []float64{Double.PositiveInfinity}
+        } {
+            let err = Assert.Throws[ContractError](
+                () -> LinearChoiceFamily.Fit("bad", Tag(8), x, y, Names(), options, cs: badCs)
+            )
+            Assert.Equal("family_grid", err.Code)
+        }
+        // With 6 ungrouped train rows (2 per class across 3 classes) and folds=10, k clamps cleanly to 6.
+        let split = FamilySplit([]int32{0, 1, 2, 3, 4, 5}, []int32{6, 7, 8, 9, 10, 11}, []int32{12, 13, 14, 15, 16, 17})
+        let fitted = LinearChoiceFamily.Fit(
+            "clamped",
+            Tag(8),
+            x,
+            y,
+            Names(),
+            options,
+            split: split,
+            folds: 10,
+            cs: []float64{1.0}
+        )
+        Assert.Equal("linear", fitted.Form)
+        Assert.StartsWith("6-fold", Js.Str(fitted.Report["settings"]!!["chosen_by"])!!)
     }
 
     @Fact
@@ -237,8 +298,8 @@ public class LinearFamilyTests {
         let split = FamilyMath.SplitLabels(y, 2)
         let family = LinearChoiceFamily.Fit("topics", Tag(8), x, y, Names(), options, 0, split, nil, 5, nil, nil, Cs())
         let report = family.Report
-        Assert.True(Js.Num(report["cv_accuracy"])!! > 0.95)
-        Assert.True(Js.Num(report["report_accuracy"])!! > 0.95)
+        Assert.True(Js.Num(report["cv_accuracy"])!!> 0.95)
+        Assert.True(Js.Num(report["report_accuracy"])!!> 0.95)
         Assert.Equal("selection slice", Js.Str(report["temperature_source"]))
         Assert.Equal("5-fold cross-validation log loss", Js.Str(report["settings"]!!["chosen_by"]))
         Assert.Equal(3, report["cv_log_loss_by_C"]!!.AsObject().Count)
@@ -270,9 +331,26 @@ public class LinearFamilyTests {
         for i in 0 ... x.Length {
             groups[i] = "g${i / 2}"
         }
-        let family = LinearChoiceFamily.Fit("grouped", Tag(8), x, y, Names(), options, 3, nil, groups, 4, FamilyMath.RowWeights(y, true), JsonValue.Create("balanced"), Cs())
+        let family = LinearChoiceFamily.Fit(
+            "grouped",
+            Tag(8),
+            x,
+            y,
+            Names(),
+            options,
+            3,
+            nil,
+            groups,
+            4,
+            FamilyMath.RowWeights(y, true),
+            JsonValue.Create("balanced"),
+            Cs()
+        )
         Assert.Equal("out-of-fold logits", Js.Str(family.Report["temperature_source"]))
-        Assert.Equal("4-fold cross-validation log loss grouped by group_id", Js.Str(family.Report["settings"]!!["chosen_by"]))
+        Assert.Equal(
+            "4-fold cross-validation log loss grouped by group_id",
+            Js.Str(family.Report["settings"]!!["chosen_by"])
+        )
         Assert.Equal("balanced", Js.Str(family.Report["class_weight"]))
         Assert.True(Js.IsNull(family.Report["report_accuracy"]))
     }
@@ -280,7 +358,21 @@ public class LinearFamilyTests {
     @Fact
     public func BindSelectsRowsByLabel() {
         let (x, y, options) = Clusters(10, 7)
-        let family = LinearChoiceFamily.Fit("bind", Tag(8), x, y, Names(), options, 0, nil, nil, 3, nil, nil, []float64{1.0})
+        let family = LinearChoiceFamily.Fit(
+            "bind",
+            Tag(8),
+            x,
+            y,
+            Names(),
+            options,
+            0,
+            nil,
+            nil,
+            3,
+            nil,
+            nil,
+            []float64{1.0}
+        )
         let state = VectorMath.ToFloat32(x[0])
         let full = family.Bind([]float32{}, Names(), options).Logits(state)
         // Identical option vectors still bind by label.
@@ -289,14 +381,30 @@ public class LinearFamilyTests {
         Assert.Equal(full[2], subset[0], 9)
         Assert.Equal(full[0], subset[1], 9)
         Assert.Equal(LinearChoiceFamily.NoneLogit, subset[2])
-        let e = Assert.Throws[ContractError](() -> family.Bind([]float32{}, []string{"a", "zzz"}, []([]float32){options[0], options[1]}))
+        let e = Assert.Throws[ContractError](
+            () -> family.Bind([]float32{}, []string{"a", "zzz"}, []([]float32){options[0], options[1]})
+        )
         Assert.Equal("family_options", e.Code)
     }
 
     @Fact
     public func SaveLoadRoundTripsAndRejectsTampering() {
         let (x, y, options) = Clusters(10, 9)
-        let family = LinearChoiceFamily.Fit("saved", Tag(8), x, y, Names(), options, 0, nil, nil, 3, nil, nil, []float64{1.0})
+        let family = LinearChoiceFamily.Fit(
+            "saved",
+            Tag(8),
+            x,
+            y,
+            Names(),
+            options,
+            0,
+            nil,
+            nil,
+            3,
+            nil,
+            nil,
+            []float64{1.0}
+        )
         let dir = Fixture.TempDir()
         let basePath = Path.Combine(dir, "saved")
         let manifest = family.Save(basePath)
@@ -310,7 +418,10 @@ public class LinearFamilyTests {
         }
         Assert.Equal(family.B, loaded.B)
         let state = VectorMath.ToFloat32(x[3])
-        Assert.Equal(family.Bind([]float32{}, Names(), options).Logits(state), loaded.Bind([]float32{}, Names(), options).Logits(state))
+        Assert.Equal(
+            family.Bind([]float32{}, Names(), options).Logits(state),
+            loaded.Bind([]float32{}, Names(), options).Logits(state)
+        )
         let bytes = File.ReadAllBytes(basePath + LinearChoiceFamily.WeightsSuffix)
         bytes[5] ^= 1
         File.WriteAllBytes(basePath + LinearChoiceFamily.WeightsSuffix, bytes)
@@ -322,14 +433,21 @@ public class LinearFamilyTests {
     public func FitRejectsInvalidRegistrations() {
         let (x, y, options) = Clusters(10, 11)
         let tag = Tag(8)
-        let few = Assert.Throws[ContractError](() -> LinearChoiceFamily.Fit("f", tag, x[..9], y[..9], Names(), options))
+        let few = Assert.Throws[ContractError](
+            () -> LinearChoiceFamily.Fit("f", tag, x[.. 9], y[.. 9], Names(), options)
+        )
         Assert.Equal("family_examples", few.Code)
-        let thin = Assert.Throws[ContractError](() -> LinearChoiceFamily.Fit("f", tag, x[..12], y[..12], Names(), options))
+        let thin = Assert.Throws[ContractError](
+            () -> LinearChoiceFamily.Fit("f", tag, x[.. 12], y[.. 12], Names(), options)
+        )
         Assert.Equal("family_examples", thin.Code)
         let repeated = [x.Length][]float64
         Array.Copy(x, repeated, x.Length)
         repeated[3] = repeated[0]
-        Assert.Equal("family_examples", Assert.Throws[ContractError](() -> LinearChoiceFamily.Fit("f", tag, repeated, y, Names(), options)).Code)
+        Assert.Equal(
+            "family_examples",
+            Assert.Throws[ContractError](() -> LinearChoiceFamily.Fit("f", tag, repeated, y, Names(), options)).Code
+        )
         let invalidWeights = [x.Length]float64
         Array.Fill(invalidWeights, 1.0)
         invalidWeights[0] = Double.NaN
@@ -340,15 +458,43 @@ public class LinearFamilyTests {
             )
                 .Code
         )
-        Assert.Equal("family_examples", Assert.Throws[ContractError](() -> LinearChoiceFamily.Fit("f", tag, x, y, []string{"a", "none", "c"}, options)).Code)
-        Assert.Equal("family_options", Assert.Throws[ContractError](() -> LinearChoiceFamily.Fit("f", tag, x, y, []string{"a"}, options[..1])).Code)
-        Assert.Equal("family_cv", Assert.Throws[ContractError](() -> LinearChoiceFamily.Fit("f", tag, x, y, Names(), options, 0, nil, nil, 1)).Code)
-        Assert.Equal("family_examples", Assert.Throws[ContractError](() -> LinearChoiceFamily.Fit("f", Tag(4), x, y, Names(), options)).Code)
+        Assert.Equal(
+            "family_examples",
+            Assert.Throws[ContractError](
+                () -> LinearChoiceFamily.Fit("f", tag, x, y, []string{"a", "none", "c"}, options)
+            )
+                .Code
+        )
+        Assert.Equal(
+            "family_options",
+            Assert.Throws[ContractError](() -> LinearChoiceFamily.Fit("f", tag, x, y, []string{"a"}, options[.. 1]))
+                .Code
+        )
+        Assert.Equal(
+            "family_cv",
+            Assert.Throws[ContractError](() -> LinearChoiceFamily.Fit("f", tag, x, y, Names(), options, 0, nil, nil, 1))
+                .Code
+        )
+        Assert.Equal(
+            "family_examples",
+            Assert.Throws[ContractError](() -> LinearChoiceFamily.Fit("f", Tag(4), x, y, Names(), options)).Code
+        )
         let overlap = FamilySplit([]int32{0, 1, 2}, []int32{2}, []int32{})
-        Assert.Equal("family_split", Assert.Throws[ContractError](() -> LinearChoiceFamily.Fit("f", tag, x, y, Names(), options, 0, overlap)).Code)
+        Assert.Equal(
+            "family_split",
+            Assert.Throws[ContractError](() -> LinearChoiceFamily.Fit("f", tag, x, y, Names(), options, 0, overlap))
+                .Code
+        )
         let outOfRange = FamilySplit([]int32{0, 99}, []int32{}, []int32{})
-        Assert.Equal("family_split", Assert.Throws[ContractError](() -> LinearChoiceFamily.Fit("f", tag, x, y, Names(), options, 0, outOfRange)).Code)
+        Assert.Equal(
+            "family_split",
+            Assert.Throws[ContractError](() -> LinearChoiceFamily.Fit("f", tag, x, y, Names(), options, 0, outOfRange))
+                .Code
+        )
         let small = FamilySplit([]int32{0, 1, 2, 3}, []int32{}, []int32{})
-        Assert.Equal("family_examples", Assert.Throws[ContractError](() -> LinearChoiceFamily.Fit("f", tag, x, y, Names(), options, 0, small)).Code)
+        Assert.Equal(
+            "family_examples",
+            Assert.Throws[ContractError](() -> LinearChoiceFamily.Fit("f", tag, x, y, Names(), options, 0, small)).Code
+        )
     }
 }
