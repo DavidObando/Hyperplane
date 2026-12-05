@@ -1,8 +1,8 @@
 package Hyperplane
 
 import System
-import System.Threading
 import System.Collections.Generic
+import System.Threading
 
 // Result of an L-BFGS minimization.
 public data class LbfgsResult(Value float64, Iterations int32, Evaluations int32)
@@ -16,18 +16,24 @@ public class Lbfgs {
     public var ToleranceChange float64 = 1e-12
     public var MaxEvaluations int32 = 0
 
-    private var evaluations int32 = 0
-
     // Minimizes `objective(x, gradOut)` in place starting from `x`. The objective writes the gradient into gradOut.
-    public func Minimize(x []float64, objective Func[[]float64, []float64, float64], cancellationToken CancellationToken = default(CancellationToken)) LbfgsResult {
+    public func Minimize(
+        x[]float64,
+        objective Func[[]float64, []float64, float64],
+        cancellationToken CancellationToken = default(CancellationToken)
+    ) LbfgsResult {
         using let operation = OperationScope.Enter(cancellationToken)
+        if History < 0 {
+            throw ArgumentOutOfRangeException("History", "History must be non-negative")
+        }
         let n = x.Length
+        let history = History
         let maxEval = if MaxEvaluations > 0 {
             MaxEvaluations
         } else {
             MaxIterations * 5 / 4
         }
-        evaluations = 0
+        var evaluations = 0
         var g = [n]float64
         var fx = objective(x, g)
         OperationScope.Check()
@@ -43,7 +49,7 @@ public class Lbfgs {
         let rhoList = List[float64]()
         var iter = 0
         let d = [n]float64
-        let alpha = [History]float64
+        let alpha = [history]float64
         while iter < MaxIterations {
             OperationScope.Check()
             iter += 1
@@ -91,7 +97,10 @@ public class Lbfgs {
                 }
                 t = Math.Min(1.0, 1.0 / l1)
             }
-            let (step, fNew, gNew) = StrongWolfe(objective, x, t, d, fx, g, gtd)
+            let (step, fNew, gNew) = StrongWolfe(objective, x, t, d, fx, g, gtd, ref evaluations)
+            if !Double.IsFinite(step) || !Double.IsFinite(fNew) || !VectorMath.IsFinite64(gNew) {
+                break
+            }
             let s = [n]float64
             let y = [n]float64
             for i in 0 ... n {
@@ -101,8 +110,8 @@ public class Lbfgs {
             }
             let ys = VectorMath.Dot64(y, s)
             let yy = VectorMath.Dot64(y, y)
-            if ys > 1e-10 && Double.IsFinite(ys) && yy > 1e-30 && Double.IsFinite(yy) {
-                if sList.Count == History {
+            if history > 0 && ys > 1e-10 && Double.IsFinite(ys) && yy > 1e-30 && Double.IsFinite(yy) {
+                if sList.Count == history {
                     sList.RemoveAt(0)
                     yList.RemoveAt(0)
                     rhoList.RemoveAt(0)
@@ -132,7 +141,7 @@ public class Lbfgs {
     }
 
     shared {
-        public func MaxAbs(v []float64) float64 {
+        public func MaxAbs(v[]float64) float64 {
             var m = 0.0
             for x in v {
                 let a = Math.Abs(x)
@@ -143,7 +152,16 @@ public class Lbfgs {
             return m
         }
 
-        private func Cubic(x1 float64, f1 float64, g1 float64, x2 float64, f2 float64, g2 float64, lo float64, hi float64) float64 {
+        private func Cubic(
+            x1 float64,
+            f1 float64,
+            g1 float64,
+            x2 float64,
+            f2 float64,
+            g2 float64,
+            lo float64,
+            hi float64
+        ) float64 {
             if !Double.IsFinite(f1) || !Double.IsFinite(f2) || !Double.IsFinite(g1) || !Double.IsFinite(g2) {
                 return (lo + hi) / 2.0
             }
@@ -167,11 +185,20 @@ public class Lbfgs {
         }
     }
 
-    private func Eval(objective Func[[]float64, []float64, float64], x []float64, t float64, d []float64) (float64, []float64) {
+    private func Eval(
+        objective Func[[]float64, []float64, float64],
+        x[]float64,
+        t float64,
+        d[]float64,
+        ref evaluations int32
+    )(float64, []float64) {
         let n = x.Length
         let xt = [n]float64
         for i in 0 ... n {
             xt[i] = x[i] + t * d[i]
+            if !Double.IsFinite(xt[i]) {
+                return (Double.PositiveInfinity, [n]float64)
+            }
         }
         let gt = [n]float64
         let f = objective(xt, gt)
@@ -185,18 +212,19 @@ public class Lbfgs {
 
     private func StrongWolfe(
         objective Func[[]float64, []float64, float64],
-        x []float64,
+        x[]float64,
         t0 float64,
-        d []float64,
+        d[]float64,
         f0 float64,
-        g0 []float64,
-        gtd0 float64
-    ) (float64, float64, []float64) {
+        g0[]float64,
+        gtd0 float64,
+        ref evaluations int32
+    )(float64, float64, []float64) {
         let c1 = 1e-4
         let c2 = 0.9
         let dNorm = MaxAbsOf(d)
         var t = t0
-        var (fNew, gNew) = Eval(objective, x, t, d)
+        var (fNew, gNew) = Eval(objective, x, t, d, ref evaluations)
         var gtdNew = VectorMath.Dot64(gNew, d)
         var tPrev = 0.0
         var fPrev = f0
@@ -252,13 +280,19 @@ public class Lbfgs {
             gPrev = gNew
             gtdPrev = gtdNew
             t = next
-            let (f2, g2) = Eval(objective, x, t, d)
+            let (f2, g2) = Eval(objective, x, t, d, ref evaluations)
             fNew = f2
             gNew = g2
             gtdNew = VectorMath.Dot64(gNew, d)
             lsIter += 1
         }
-        if done || !bracketed {
+        if done {
+            return (t, fNew, gNew)
+        }
+        if !bracketed {
+            if !Double.IsFinite(fNew) || fNew > f0 + c1 * t * gtd0 || fNew >= fPrev {
+                return (tPrev, fPrev, gPrev)
+            }
             return (t, fNew, gNew)
         }
         // Zoom phase.
@@ -276,7 +310,7 @@ public class Lbfgs {
             if Math.Min(hi - tz, tz - lo) < 0.1 * width {
                 tz = (lo + hi) / 2.0
             }
-            let (fz, gz) = Eval(objective, x, tz, d)
+            let (fz, gz) = Eval(objective, x, tz, d, ref evaluations)
             let gtdz = VectorMath.Dot64(gz, d)
             if fz > f0 + c1 * tz * gtd0 || fz >= fLo {
                 bHi = tz
@@ -309,7 +343,7 @@ public class Lbfgs {
         return (bLo, fLo, gLo)
     }
 
-    private func MaxAbsOf(v []float64) float64 -> Lbfgs.MaxAbs(v)
+    private func MaxAbsOf(v[]float64) float64 -> Lbfgs.MaxAbs(v)
 }
 
 // AdamW (decoupled weight decay) matching torch.optim.AdamW defaults (betas 0.9/0.999, eps 1e-8).
@@ -319,11 +353,11 @@ public class AdamW {
     public var Beta1 float64 = 0.9
     public var Beta2 float64 = 0.999
     public var Epsilon float64 = 1e-8
-    private let m [][]float64
-    private let v [][]float64
+    private let m[][]float64
+    private let v[][]float64
     private var step int32 = 0
 
-    public init(parameters [][]float64, learningRate float64 = 1e-3, weightDecay float64 = 0.01) {
+    public init(parameters[][]float64, learningRate float64 = 1e-3, weightDecay float64 = 0.01) {
         LearningRate = learningRate
         WeightDecay = weightDecay
         m = [parameters.Length][]float64
@@ -334,7 +368,11 @@ public class AdamW {
         }
     }
 
-    public func Step(parameters [][]float64, gradients [][]float64, cancellationToken CancellationToken = default(CancellationToken)) {
+    public func Step(
+        parameters[][]float64,
+        gradients[][]float64,
+        cancellationToken CancellationToken = default(CancellationToken)
+    ) {
         using let operation = OperationScope.Enter(cancellationToken)
         step += 1
         let bc1 = 1.0 - Math.Pow(Beta1, float64(step))

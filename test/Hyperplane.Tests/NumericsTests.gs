@@ -38,50 +38,161 @@ public class NumericsTests {
         Assert.Null(unattainable.Threshold)
         Assert.Equal(0.0, unattainable.Coverage)
         Assert.Throws[ArgumentException](() -> ThresholdCalibration.Search(p, y, Double.NaN))
-        Assert.Throws[ArgumentException](() -> ThresholdCalibration.Search([][]float64{[]float64{0.4, 0.4}}, []int32{0}, 0.5))
-        Assert.ThrowsAny[OperationCanceledException](() -> ThresholdCalibration.Search(p, y, 0.5, CancellationToken(true)))
+        Assert.Throws[ArgumentException](
+            () -> ThresholdCalibration.Search([][]float64{[]float64{0.4, 0.4}}, []int32{0}, 0.5)
+        )
+        Assert.ThrowsAny[OperationCanceledException](
+            () -> ThresholdCalibration.Search(p, y, 0.5, CancellationToken(true))
+        )
         let tie = ThresholdCalibration.Search(
             [][]float64{[]float64{0.5, 0, 0.5}, []float64{0, 0, 1}},
-            []int32{0, 2}, 1.0
+            []int32{0, 2},
+            1.0
         )
         Assert.Equal(0.5, tie.Threshold!!)
         Assert.Equal(0.5, tie.Coverage, 12)
-        let cannotRejectCertain = ThresholdCalibration.Search(
-            [][]float64{[]float64{1, 0, 0}}, []int32{1}, 1.0
-        )
+        let cannotRejectCertain = ThresholdCalibration.Search([][]float64{[]float64{1, 0, 0}}, []int32{1}, 1.0)
         Assert.Null(cannotRejectCertain.Threshold)
     }
 
     @Fact
     public func LbfgsRejectsNonfiniteInitialValuesAndBacktracksInvalidTrials() {
-        for bad in []float64{Double.NaN, Double.PositiveInfinity} {
-            Assert.Equal("optimizer_nonfinite", Assert.Throws[ContractError](
-                () -> Lbfgs().Minimize([]float64{0}, (x, g) -> bad)).Code)
-            Assert.Equal("optimizer_nonfinite", Assert.Throws[ContractError](
-                () -> Lbfgs().Minimize([]float64{0}, (x, g) -> {
-                    g[0] = bad
-                    return 0.0
-                })).Code)
+        for bad in[]float64{Double.NaN, Double.PositiveInfinity} {
+            Assert.Equal(
+                "optimizer_nonfinite",
+                Assert.Throws[ContractError](() -> Lbfgs().Minimize([]float64{0}, (x, g) -> bad)).Code
+            )
+            Assert.Equal(
+                "optimizer_nonfinite",
+                Assert.Throws[ContractError](
+                    () -> Lbfgs().Minimize(
+                        []float64{0},
+                        (x, g) -> {
+                            g[0] = bad
+                            return 0.0
+                        }
+                    )
+                )
+                    .Code
+            )
         }
-        for gradientBad in []bool{false, true} {
+        for gradientBad in[]bool{false, true} {
             let x = []float64{0}
-            let result = Lbfgs().Minimize(x, (p, g) -> {
-                if p[0] > 5 {
-                    g[0] = if gradientBad { Double.NaN } else { 1.0 }
-                    return if gradientBad { 1.0 } else { Double.NaN }
+            let result = Lbfgs().Minimize(
+                x,
+                (p, g) -> {
+                    if p[0] > 5 {
+                        g[0] = if gradientBad {
+                            Double.NaN
+                        } else {
+                            1.0
+                        }
+                        return if gradientBad {
+                            1.0
+                        } else {
+                            Double.NaN
+                        }
+                    }
+                    g[0] = 2.0 * (p[0] - 10.0)
+                    return (p[0] - 10.0) * (p[0] - 10.0)
                 }
-                g[0] = 2.0 * (p[0] - 10.0)
-                return (p[0] - 10.0) * (p[0] - 10.0)
-            })
+            )
             Assert.True(Double.IsFinite(x[0]) && x[0] > 0 && x[0] <= 5)
             Assert.True(Double.IsFinite(result.Value))
+        }
+        // Exhausting all 25 StrongWolfe expansion iterations must fall back to the last valid trial
+        // when the 25th trial is non-finite, fails Armijo, or fails monotonic decrease relative to fPrev.
+        for mode in[]string{"nonfinite", "armijo", "monotonic"} {
+            var calls = 0
+            var lastValidX = 0.0
+            let expanded = []float64{0}
+            let expandedResult = Lbfgs(){MaxIterations = 1}.Minimize(
+                expanded,
+                (p, g) -> {
+                    calls += 1
+                    if calls == 26 {
+                        lastValidX = p[0]
+                    }
+                    if calls == 27 {
+                        if mode == "nonfinite" {
+                            g[0] = Double.NaN
+                            return Double.PositiveInfinity
+                        }
+                        if mode == "armijo" {
+                            g[0] = -1.0
+                            return 100.0
+                        }
+                        // Satisfies Armijo (-lastValidX + 1.0 < -1e-4 * p[0] for p[0] <= 10 * lastValidX)
+                        // while failing monotonicity (fNew >= fPrev = -lastValidX).
+                        g[0] = -1.0
+                        return -lastValidX + 1.0
+                    }
+                    g[0] = -1.0
+                    return -p[0]
+                }
+            )
+            Assert.Equal(27, calls)
+            Assert.Equal(lastValidX, expanded[0], 12)
+            Assert.Equal(-lastValidX, expandedResult.Value, 12)
+        }
+
+        // History == 0 works (steepest descent with strong Wolfe) and negative History is rejected.
+        let x0 = []float64{5.0}
+        let zeroHist = Lbfgs(){History = 0}.Minimize(
+            x0,
+            (p, g) -> {
+                g[0] = 2.0 * (p[0] - 1.0)
+                return (p[0] - 1.0) * (p[0] - 1.0)
+            }
+        )
+        Assert.Equal(1.0, x0[0], 6)
+        Assert.True(zeroHist.Value < 1e-10)
+        Assert.Throws[ArgumentOutOfRangeException](() -> Lbfgs(){History = -1}.Minimize([]float64{0}, (p, g) -> 0.0))
+
+        // A single Lbfgs instance can be reused safely across concurrent Minimize calls.
+        let reused = Lbfgs()
+        let single = reused.Minimize(
+            []float64{5.0, -3.0},
+            (p, g) -> {
+                g[0] = 2.0 * (p[0] - 1.0)
+                g[1] = 20.0 * (p[1] + 2.0)
+                return (p[0] - 1.0) * (p[0] - 1.0) + 10.0 * (p[1] + 2.0) * (p[1] + 2.0)
+            }
+        )
+        let counts = [16]int32
+        System
+            .Threading
+            .Tasks
+            .Parallel
+            .For(
+            0,
+            counts.Length,
+            idx -> {
+                let v = []float64{5.0, -3.0}
+                let r = reused.Minimize(
+                    v,
+                    (p, g) -> {
+                        g[0] = 2.0 * (p[0] - 1.0)
+                        g[1] = 20.0 * (p[1] + 2.0)
+                        return (p[0] - 1.0) * (p[0] - 1.0) + 10.0 * (p[1] + 2.0) * (p[1] + 2.0)
+                    }
+                )
+                counts[idx] = r.Evaluations
+            }
+        )
+        for c in counts {
+            Assert.Equal(single.Evaluations, c)
         }
     }
 
     @Fact
     public func TemperatureMasksRemainFiniteAndMatchEquivalentTwoClassRows() {
-        let masked = [][]float64{[]float64{2, -1, Double.NegativeInfinity}, []float64{-1, 2, Double.NegativeInfinity},
-            []float64{1, 0, Double.NegativeInfinity}, []float64{0, 1, Double.NegativeInfinity}}
+        let masked = [][]float64{
+            []float64{2, -1, Double.NegativeInfinity},
+            []float64{-1, 2, Double.NegativeInfinity},
+            []float64{1, 0, Double.NegativeInfinity},
+            []float64{0, 1, Double.NegativeInfinity}
+        }
         let plain = [][]float64{[]float64{2, -1}, []float64{-1, 2}, []float64{1, 0}, []float64{0, 1}}
         let targets = []int32{0, 1, 1, 0}
         let actual = TemperatureCalibration.Fit(masked, targets)
@@ -102,7 +213,11 @@ public class NumericsTests {
         Assert.Equal(Js.Num(f["logsumexp"])!!, Prob.LogSumExp(x), 12)
         let q = f["quantiles"]!!.AsObject()
         for kv in q {
-            Assert.Equal(Js.Num(kv.Value)!!, Prob.Quantile(x, Double.Parse(kv.Key, System.Globalization.CultureInfo.InvariantCulture)), 12)
+            Assert.Equal(
+                Js.Num(kv.Value)!!,
+                Prob.Quantile(x, Double.Parse(kv.Key, System.Globalization.CultureInfo.InvariantCulture)),
+                12
+            )
         }
     }
 
@@ -116,11 +231,14 @@ public class NumericsTests {
     @Fact
     public func LbfgsSolvesQuadratic() {
         let x = []float64{5.0, -3.0}
-        let result = Lbfgs().Minimize(x, (p, g) -> {
-            g[0] = 2.0 * (p[0] - 1.0)
-            g[1] = 20.0 * (p[1] + 2.0)
-            return (p[0] - 1.0) * (p[0] - 1.0) + 10.0 * (p[1] + 2.0) * (p[1] + 2.0)
-        })
+        let result = Lbfgs().Minimize(
+            x,
+            (p, g) -> {
+                g[0] = 2.0 * (p[0] - 1.0)
+                g[1] = 20.0 * (p[1] + 2.0)
+                return (p[0] - 1.0) * (p[0] - 1.0) + 10.0 * (p[1] + 2.0) * (p[1] + 2.0)
+            }
+        )
         Assert.Equal(1.0, x[0], 6)
         Assert.Equal(-2.0, x[1], 6)
         Assert.True(result.Value < 1e-10)
