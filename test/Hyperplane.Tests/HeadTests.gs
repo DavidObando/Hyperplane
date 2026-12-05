@@ -310,6 +310,8 @@ public class HeadTests {
                 var h = float64(head.B1[j])
                 for i in 0 ... dims {
                     h += float64(head.W1[j * width + dims + i]) * float64(prepared.Question[i])
+                }
+                for i in 0 ... dims {
                     h += float64(head.W1[j * width + i]) * float64(unitState[i])
                 }
                 expectedNone += float64(head.W2[j]) * Prob.Gelu(h)
