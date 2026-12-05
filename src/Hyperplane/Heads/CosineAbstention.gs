@@ -242,10 +242,9 @@ public class PreparedQuestion : IChoiceScorer {
             )
         }
         let k = Options.Length
-        let invTemp = 1.0 / Head.Temperature
         let stateSpan = state.AsSpan()
         for i in 0 ... k {
-            dest[i] = VectorMath.DotSpan(stateSpan, Options[i].AsSpan()) * invTemp
+            dest[i] = VectorMath.DotSpan(stateSpan, Options[i].AsSpan()) / Head.Temperature
         }
         dest[k] = NoneLogit(state)
     }

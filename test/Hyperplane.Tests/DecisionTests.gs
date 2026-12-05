@@ -141,6 +141,30 @@ public class DecisionTests {
         let r2 = doubleService.Decide(typed)
         Assert.NotNull(r2["answers"]!!["q"]!!["probabilities"]!!["9007199254740993"])
         Assert.Null(r2["answers"]!!["q"]!!["probabilities"]!!["9007199254740992"])
+
+        // Parsed JsonElement numbers must not round to float32 during inline-plan cache comparisons.
+        let parsedService = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2))
+        let validThreshold = Js.Parse(
+            "{\"state\":[1,0],\"questions\":{\"q\":{\"threshold\":1.0,\"instructions_vec\":[1.0000000596046448,0.0],\"options\":[{\"label\":\"a\",\"vector\":[1,0]},{\"label\":\"b\",\"vector\":[0,1]}]}}}"
+        )!!
+        parsedService.Decide(validThreshold)
+        let beforeVectorChange = parsedService.PrewarmCount
+        let invalidThreshold = Js.Parse(
+            "{\"state\":[1,0],\"questions\":{\"q\":{\"threshold\":1.000000001,\"instructions_vec\":[1.0000000596046448,0.0],\"options\":[{\"label\":\"a\",\"vector\":[1,0]},{\"label\":\"b\",\"vector\":[0,1]}]}}}"
+        )!!
+        Assert.Equal("threshold", Assert.Throws[ContractError](() -> parsedService.Decide(invalidThreshold)).Code)
+        let subtleVector = Js.Parse(
+            "{\"state\":[1,0],\"questions\":{\"q\":{\"threshold\":1.0,\"instructions_vec\":[1.0000000596046449,0.0],\"options\":[{\"label\":\"a\",\"vector\":[1,0]},{\"label\":\"b\",\"vector\":[0,1]}]}}}"
+        )!!
+        parsedService.Decide(subtleVector)
+        Assert.True(parsedService.PrewarmCount > beforeVectorChange)
+
+        // Subnormal positive head temperature must not turn orthogonal zero option dots into NaN via reciprocal overflow.
+        let tinyTempHead = CosineAbstentionHead(1e-309, 0.0, 2, 1)
+        let tinyPrepared = tinyTempHead.Prepare([]float32{1, 0}, []([]float32){[]float32{1, 0}, []float32{0, 1}})
+        let tinyLogits = tinyPrepared.Logits([]float32{1, 1})
+        Assert.Equal(0.0, tinyLogits[0])
+        Assert.Equal(0.0, tinyLogits[1])
     }
 
     @Fact

@@ -4104,23 +4104,27 @@ public class DecisionService {
                     let itemA = arrA[j]
                     let itemB = arrB[j]
                     if let va = itemA as JsonValue, let vb = itemB as JsonValue {
-                        visited += 1
-                        if (visited & 127) == 0 {
-                            OperationScope.Check()
-                        }
-                        if va.TryGetValue[float32](out let fa) && vb.TryGetValue[float32](out let fb) {
-                            if Single.IsFinite(fa) && Single.IsFinite(fb) {
-                                if BitConverter.SingleToInt32Bits(fa) != BitConverter.SingleToInt32Bits(fb) {
-                                    return false
-                                }
-                                continue
+                        // Only fast-path typed CLR float32/float64 JsonValues; JsonElement-backed values
+                        // coerce via TryGetSingle/TryGetDouble and could round distinct parsed numbers.
+                        if !va.TryGetValue[JsonElement](out let ea) && !vb.TryGetValue[JsonElement](out let eb) {
+                            visited += 1
+                            if (visited & 127) == 0 {
+                                OperationScope.Check()
                             }
-                        } else if va.TryGetValue[float64](out let da) && vb.TryGetValue[float64](out let db) {
-                            if Double.IsFinite(da) && Double.IsFinite(db) {
-                                if BitConverter.DoubleToInt64Bits(da) != BitConverter.DoubleToInt64Bits(db) {
-                                    return false
+                            if va.TryGetValue[float32](out let fa) && vb.TryGetValue[float32](out let fb) {
+                                if Single.IsFinite(fa) && Single.IsFinite(fb) {
+                                    if BitConverter.SingleToInt32Bits(fa) != BitConverter.SingleToInt32Bits(fb) {
+                                        return false
+                                    }
+                                    continue
                                 }
-                                continue
+                            } else if va.TryGetValue[float64](out let da) && vb.TryGetValue[float64](out let db) {
+                                if Double.IsFinite(da) && Double.IsFinite(db) {
+                                    if BitConverter.DoubleToInt64Bits(da) != BitConverter.DoubleToInt64Bits(db) {
+                                        return false
+                                    }
+                                    continue
+                                }
                             }
                         }
                     }
@@ -4164,21 +4168,23 @@ public class DecisionService {
     }
 
     private func SameNumber(va JsonValue, vb JsonValue) bool {
-        if va.TryGetValue[float32](out let fa) && vb.TryGetValue[float32](out let fb) {
-            if Single.IsFinite(fa) && Single.IsFinite(fb) {
-                return BitConverter.SingleToInt32Bits(fa) == BitConverter.SingleToInt32Bits(fb)
+        if !va.TryGetValue[JsonElement](out let ea) && !vb.TryGetValue[JsonElement](out let eb) {
+            if va.TryGetValue[float32](out let fa) && vb.TryGetValue[float32](out let fb) {
+                if Single.IsFinite(fa) && Single.IsFinite(fb) {
+                    return BitConverter.SingleToInt32Bits(fa) == BitConverter.SingleToInt32Bits(fb)
+                }
             }
-        }
-        if va.TryGetValue[float64](out let da) && vb.TryGetValue[float64](out let db) {
-            if Double.IsFinite(da) && Double.IsFinite(db) {
-                return BitConverter.DoubleToInt64Bits(da) == BitConverter.DoubleToInt64Bits(db)
+            if va.TryGetValue[float64](out let da) && vb.TryGetValue[float64](out let db) {
+                if Double.IsFinite(da) && Double.IsFinite(db) {
+                    return BitConverter.DoubleToInt64Bits(da) == BitConverter.DoubleToInt64Bits(db)
+                }
             }
-        }
-        if va.TryGetValue[int32](out let ia) && vb.TryGetValue[int32](out let ib) {
-            return ia == ib
-        }
-        if va.TryGetValue[int64](out let la) && vb.TryGetValue[int64](out let lb) {
-            return la == lb
+            if va.TryGetValue[int32](out let ia) && vb.TryGetValue[int32](out let ib) {
+                return ia == ib
+            }
+            if va.TryGetValue[int64](out let la) && vb.TryGetValue[int64](out let lb) {
+                return la == lb
+            }
         }
         try {
             if !JsonNode.DeepEquals(va, vb) {
