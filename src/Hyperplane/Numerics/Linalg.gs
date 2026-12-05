@@ -6,8 +6,19 @@ import System.Threading
 // Dense linear algebra on row-major float64 arrays.
 public shared class Linalg {
     // Solves A x = b for symmetric positive-definite A (n x n, row-major) by Cholesky factorization.
-    public func CholeskySolve(a []float64, b []float64, n int32, cancellationToken CancellationToken = default(CancellationToken)) []float64 {
+    public func CholeskySolve(
+        a[]float64,
+        b[]float64,
+        n int32,
+        cancellationToken CancellationToken = default(CancellationToken)
+    )[]float64 {
         using let operation = OperationScope.Enter(cancellationToken)
+        if n < 0 {
+            throw ArgumentOutOfRangeException("n", "Matrix dimension must be non-negative")
+        }
+        if n == 0 {
+            return [0]float64
+        }
         let l = [n * n]float64
         for i in 0 ... n {
             OperationScope.Check()
@@ -17,7 +28,7 @@ public shared class Linalg {
                     s -= l[i * n + k] * l[j * n + k]
                 }
                 if i == j {
-                    if s <= 0.0 {
+                    if !(s > 0.0) || !Double.IsFinite(s) {
                         throw InvalidOperationException("Matrix is not positive definite")
                     }
                     l[i * n + i] = Math.Sqrt(s)
@@ -50,8 +61,17 @@ public shared class Linalg {
 
     // Eigen-decomposition of a symmetric matrix: A = V diag(values) V^T, with eigenvectors in the columns of V
     // (row-major n x n). Householder tridiagonalization followed by the implicit QL algorithm (JAMA tred2/tql2).
-    public func SymmetricEigen(a []float64, n int32, cancellationToken CancellationToken = default(CancellationToken)) ([]float64, []float64) {
+    public func SymmetricEigen(a[]float64, n int32, cancellationToken CancellationToken = default(CancellationToken))(
+        []float64,
+        []float64
+    ) {
         using let operation = OperationScope.Enter(cancellationToken)
+        if n < 0 {
+            throw ArgumentOutOfRangeException("n", "Matrix dimension must be non-negative")
+        }
+        if n == 0 {
+            return ([0]float64, [0]float64)
+        }
         let v = [n * n]float64
         Array.Copy(a, v, n * n)
         let d = [n]float64
@@ -61,7 +81,7 @@ public shared class Linalg {
         return (d, v)
     }
 
-    private func Tred2(v []float64, d []float64, e []float64, n int32) {
+    private func Tred2(v[]float64, d[]float64, e[]float64, n int32) {
         for j in 0 ... n {
             OperationScope.Check()
             d[j] = v[(n - 1) * n + j]
@@ -160,7 +180,7 @@ public shared class Linalg {
         e[0] = 0.0
     }
 
-    private func Tql2(v []float64, d []float64, e []float64, n int32) {
+    private func Tql2(v[]float64, d[]float64, e[]float64, n int32) {
         for i in 1 ... n {
             e[i - 1] = e[i]
         }
@@ -255,7 +275,7 @@ public shared class Linalg {
     }
 
     // C = A (m x k) * B^T where B is (n x k); result is m x n row-major.
-    public func MulTransposed(a []float64, m int32, k int32, b []float64, n int32) []float64 {
+    public func MulTransposed(a[]float64, m int32, k int32, b[]float64, n int32)[]float64 {
         let c = [m * n]float64
         for i in 0 ... m {
             OperationScope.Check()

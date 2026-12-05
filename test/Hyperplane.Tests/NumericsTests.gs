@@ -13,6 +13,11 @@ public class NumericsTests {
         let model = PlattCalibration.Fit(scores, targets)
         Assert.Equal(0.25, model.Probability(-2), 5)
         Assert.Equal(0.75, model.Probability(2), 5)
+        // Shifted scores must be centered before optimization so L-BFGS converges instead of returning a flat model.
+        let shifted = []float64{999998.0, 999998.0, 999998.0, 999998.0, 1000002.0, 1000002.0, 1000002.0, 1000002.0}
+        let shiftedModel = PlattCalibration.Fit(shifted, targets)
+        Assert.Equal(0.25, shiftedModel.Probability(999998.0), 5)
+        Assert.Equal(0.75, shiftedModel.Probability(1000002.0), 5)
         Assert.Throws[ArgumentException](() -> PlattCalibration.Fit([]float64{1, 1}, []int32{0, 1}))
         Assert.Throws[ArgumentException](() -> PlattCalibration.Fit([]float64{1, 2}, []int32{1, 1}))
         Assert.Throws[ArgumentException](() -> PlattCalibration.Fit([]float64{1, 2}, []int32{0, 1}))
@@ -226,6 +231,16 @@ public class NumericsTests {
         let p = Prob.Softmax([]float64{1000.0, 1000.0, -1000.0})
         Assert.Equal(0.5, p[0], 12)
         Assert.Equal(0.0, p[2], 12)
+        for badTemp in[]float64{0.0, -1.0, Double.NaN, Double.PositiveInfinity} {
+            Assert.Throws[ArgumentOutOfRangeException](() -> Prob.Softmax([]float64{1.0, 2.0}, badTemp))
+        }
+        Assert.True(Double.IsNaN(Prob.LogSumExp([]float64{Double.NaN})))
+        Assert.True(Double.IsNaN(Prob.LogSumExp([]float64{Double.NaN, Double.NegativeInfinity})))
+        Assert.True(Double.IsNaN(Prob.LogSumExp([]float64{Double.PositiveInfinity, Double.NaN})))
+        Assert.Equal(Double.PositiveInfinity, Prob.LogSumExp([]float64{Double.PositiveInfinity, 1.0}))
+        Assert.Throws[ArgumentException](() -> Prob.ArgMax([0]float64))
+        Assert.Equal(1, Prob.ArgMax([]float64{Double.NaN, -5.0, -10.0}))
+        Assert.Equal(0, Prob.ArgMax([]float64{Double.NaN, Double.NaN}))
     }
 
     @Fact
@@ -266,6 +281,19 @@ public class NumericsTests {
                 Assert.Equal(values[k] * vectors[i * 3 + k], acc, 9)
             }
         }
+        // NaN and Inf pivots must fail Cholesky; n == 0 returns empty outputs; n < 0 throws ArgumentOutOfRangeException.
+        Assert.Throws[InvalidOperationException](
+            () -> Linalg.CholeskySolve([]float64{Double.NaN, 0.0, 0.0, 1.0}, []float64{1.0, 1.0}, 2)
+        )
+        Assert.Throws[InvalidOperationException](
+            () -> Linalg.CholeskySolve([]float64{Double.PositiveInfinity}, []float64{1.0}, 1)
+        )
+        Assert.Empty(Linalg.CholeskySolve([0]float64, [0]float64, 0))
+        Assert.Throws[ArgumentOutOfRangeException](() -> Linalg.CholeskySolve([0]float64, [0]float64, -1))
+        let (emptyValues, emptyVectors) = Linalg.SymmetricEigen([0]float64, 0)
+        Assert.Empty(emptyValues)
+        Assert.Empty(emptyVectors)
+        Assert.Throws[ArgumentOutOfRangeException](() -> Linalg.SymmetricEigen([0]float64, -1))
     }
 
     @Fact
