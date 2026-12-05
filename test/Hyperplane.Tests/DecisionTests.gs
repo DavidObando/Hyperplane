@@ -202,6 +202,76 @@ public class DecisionTests {
     }
 
     @Fact
+    public func TextQuestionsAndTrainingExamplesBatchEmbeddingCalls() {
+        // ReadQuestion batches instructions + all option texts into a single Embed call.
+        let reader = CountingReader()
+        let service = DecisionService(HeadBundle.Heuristic(2), reader)
+        let textQuestion = Js.Parse(
+            "{\"state\":[1,0],\"questions\":{\"q\":{\"instructions\":\"pick one\",\"options\":[\"alpha\",\"beta\",\"gamma\",\"delta\"]}}}"
+        )
+        service.Decide(textQuestion)
+        Assert.Equal(1, reader.SyncCalls)
+
+        // DecisionsApi.Decide batches all option texts across questions into one Embed call
+        // instead of one Embed call per option.
+        let apiReader = CountingReader()
+        let apiService = DecisionService(HeadBundle.Heuristic(2), apiReader)
+        let apiReq = Js.Parse(
+            "{\"model\":\"${apiService.Profile.Id}\",\"state\":\"hello\",\"questions\":{\"q1\":{\"type\":\"choice\",\"instructions\":\"i1\",\"criteria\":{\"a\":\"opt a\",\"b\":\"opt b\",\"c\":\"opt c\"}},\"q2\":{\"type\":\"choice\",\"instructions\":\"i2\",\"criteria\":{\"x\":\"opt x\",\"y\":\"opt y\"}}}}"
+        )
+        DecisionsApi.Decide(apiService, apiReq)
+        // 1 call for all 5 option texts + 1 for state + 1 per question instruction = 4 calls (previously 8).
+        Assert.Equal(4, apiReader.SyncCalls)
+
+        // RegisterFamily batches all text training examples into one Embed call.
+        let famReader = CountingReader()
+        let famService = DecisionService(HeadBundle.Heuristic(2), famReader)
+        let famExamples = JsonArray()
+        for i in 0 ... 16 {
+            let ex = JsonObject()
+            ex["state"] = "example $i"
+            ex["label"] = if i % 2 == 0 {
+                "a"
+            } else {
+                "b"
+            }
+            Js.Add(famExamples, ex)
+        }
+        let famBody = JsonObject()
+        famBody["instructions_vec"] = Js.FromVector([]float32{1, 0})
+        let optA = JsonObject()
+        optA["label"] = "a"
+        optA["vector"] = Js.FromVector([]float32{1, 0})
+        let optB = JsonObject()
+        optB["label"] = "b"
+        optB["vector"] = Js.FromVector([]float32{0, 1})
+        let famOpts = JsonArray()
+        Js.Add(famOpts, optA)
+        Js.Add(famOpts, optB)
+        famBody["options"] = famOpts
+        famBody["examples"] = famExamples
+        famService.RegisterFamily("batched_fam", famBody)
+        Assert.Equal(1, famReader.SyncCalls)
+
+        // RegisterRegression (non-textOnly) batches all text training examples into one Embed call.
+        let regReader = CountingReader()
+        let regService = DecisionService(HeadBundle.Heuristic(2), regReader)
+        let regExamples = JsonArray()
+        for i in 0 ... 16 {
+            let ex = JsonObject()
+            ex["state"] = "reg $i"
+            ex["y"] = float64(i)
+            Js.Add(regExamples, ex)
+        }
+        let regBody = JsonObject()
+        regBody["objective"] = "regress"
+        regBody["target"] = "y"
+        regBody["examples"] = regExamples
+        regService.RegisterFamily("batched_reg", regBody)
+        Assert.Equal(1, regReader.SyncCalls)
+    }
+
+    @Fact
     public func CachedPlansFollowFamilyReplacementAndReferenceOverrides() {
         let service = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2))
         let vectors = [][]float32{[]float32{1, 0}, []float32{0, 1}}

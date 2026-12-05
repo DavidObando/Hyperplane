@@ -2290,6 +2290,8 @@ public class DecisionService {
         } else {
             nil
         }
+        let pendingTextIndices = List[int32]()
+        let pendingTexts = List[string]()
         for i in 0 ... examples.Count {
             guard let example = Js.Obj(examples[i]) else {
                 throw ContractError("family_examples", "Each example needs a state and a label")
@@ -2320,28 +2322,59 @@ public class DecisionService {
                 throw ContractError("family_examples", "Example label '$label' is not an option label")
             }
             target[i] = lookup[label]
-            let state = VectorForFeatures(example["state"], nil, 512, OperationScope.Token, featureTag)
-            TrackReaderIdentity(state, assertedReader, ref embeddedReader, ref allTextReadersKnown)
-            CheckFeatureTags(featureTag, state.Tag)
-            let original = Single(state)
-            originalTexts[i] = InputText(example["state"]) ?? ""
-            let rowKind = if InputText(example["state"]) != nil {
-                "text"
+            let stateNode = example["state"]
+            let directText = if featureTag == nil {
+                TryDirectText(stateNode)
             } else {
-                "vector"
+                nil
             }
-            if trainingInputKind.Length == 0 {
-                trainingInputKind = rowKind
+            if let text = directText {
+                if text.Length < 1 || text.Length > MaximumTextLength {
+                    throw ContractError("text_length", "Texts must contain 1..32768 UTF-16 code units")
+                }
+                pendingTextIndices.Add(i)
+                pendingTexts.Add(text)
+                originalTexts[i] = text
+                if trainingInputKind.Length == 0 {
+                    trainingInputKind = "text"
+                }
+                if trainingInputKind != "text" {
+                    trainingInputKind = "mixed"
+                }
+            } else {
+                let state = VectorForFeatures(stateNode, nil, 512, OperationScope.Token, featureTag)
+                TrackReaderIdentity(state, assertedReader, ref embeddedReader, ref allTextReadersKnown)
+                CheckFeatureTags(featureTag, state.Tag)
+                let original = Single(state)
+                originalTexts[i] = InputText(stateNode) ?? ""
+                let rowKind = if InputText(stateNode) != nil {
+                    "text"
+                } else {
+                    "vector"
+                }
+                if trainingInputKind.Length == 0 {
+                    trainingInputKind = rowKind
+                }
+                if trainingInputKind != rowKind {
+                    trainingInputKind = "mixed"
+                }
+                rows[i] = ToDouble(original)
             }
-            if trainingInputKind != rowKind {
-                trainingInputKind = "mixed"
-            }
-            rows[i] = ToDouble(original)
             if let g = groups {
                 guard let id = Js.Str(Js.Get(example, "group_id")) else {
                     throw ContractError("family_examples", "Provide a string group_id for every grouped example")
                 }
                 g[i] = id
+            }
+        }
+        if pendingTexts.Count > 0 {
+            let batch = ReadEmbeddingBatch(pendingTexts.ToArray(), false, OperationScope.Token)
+            let batchState = StateValue(EmbeddingInformation.Vectors(batch.Rows), true)
+            batchState.InputKind = "text"
+            batchState.ReaderIdentity = batch.Reader
+            TrackReaderIdentity(batchState, assertedReader, ref embeddedReader, ref allTextReadersKnown)
+            for k in 0 ... pendingTextIndices.Count {
+                rows[pendingTextIndices[k]] = ToDouble(batch.Rows[k].Vector)
             }
         }
         let questionState = Vector(body["instructions_vec"])
@@ -2617,6 +2650,8 @@ public class DecisionService {
             values = [examples.Count][]float64
             y = [examples.Count]float64
             let collected = [examples.Count]string
+            let pendingRegIndices = List[int32]()
+            let pendingRegTexts = List[string]()
             for i in 0 ... examples.Count {
                 guard let example = Js.Obj(examples[i]) else {
                     throw ContractError("family_examples", "Each example needs a state and a numeric '$field'")
@@ -2630,11 +2665,11 @@ public class DecisionService {
                     throw ContractError("family_examples", "Each example needs a state and a numeric '$field'")
                 }
                 y[i] = value
-                collected[i] = InputText(Js.Get(example, "state")) ?? ""
-                anyReaderText = anyReaderText || InputText(Js.Get(example, "state")) != nil
+                let stateNode = Js.Get(example, "state")
+                collected[i] = InputText(stateNode) ?? ""
+                anyReaderText = anyReaderText || InputText(stateNode) != nil
                 if textOnly {
-                    let state = Js.Get(example, "state")
-                    let text = Js.Str(state) ?? Js.Str(Js.Get(Js.Obj(state) ?? JsonObject(), "text"))
+                    let text = Js.Str(stateNode) ?? Js.Str(Js.Get(Js.Obj(stateNode) ?? JsonObject(), "text"))
                     guard let t = text else {
                         throw ContractError(
                             "family_state",
@@ -2642,8 +2677,15 @@ public class DecisionService {
                         )
                     }
                     collected[i] = t
+                } else if featureTag == nil && TryDirectText(stateNode) != nil {
+                    let t = TryDirectText(stateNode)!!
+                    if t.Length < 1 || t.Length > MaximumTextLength {
+                        throw ContractError("text_length", "Texts must contain 1..32768 UTF-16 code units")
+                    }
+                    pendingRegIndices.Add(i)
+                    pendingRegTexts.Add(t)
                 } else {
-                    let state = VectorForFeatures(Js.Get(example, "state"), nil, 1, OperationScope.Token, featureTag)
+                    let state = VectorForFeatures(stateNode, nil, 1, OperationScope.Token, featureTag)
                     CheckFeatureTags(featureTag, state.Tag)
                     values[i] = ToDouble(Single(state))
                 }
@@ -2652,6 +2694,11 @@ public class DecisionService {
                 let embedded = Embed(collected)
                 for i in 0 ... embedded.Length {
                     values[i] = ToDouble(embedded[i])
+                }
+            } else if pendingRegTexts.Count > 0 {
+                let embedded = Embed(pendingRegTexts.ToArray())
+                for k in 0 ... pendingRegIndices.Count {
+                    values[pendingRegIndices[k]] = ToDouble(embedded[k])
                 }
             }
             texts = collected
@@ -2881,6 +2928,20 @@ public class DecisionService {
             throw ContractError("family_examples", "Use single-vector states")
         }
         return v.Rows[0]
+    }
+
+    // Returns the text when `node` is a plain string or a single-key `{"text": "..."}` object
+    // with no sibling vector/tag/media keys, so it can be safely batched into one Embed call.
+    private func TryDirectText(node JsonNode?) string? {
+        if let text = Js.Str(node) {
+            return text
+        }
+        if let obj = Js.Obj(node) {
+            if obj.Count == 1 && obj.ContainsKey("text") {
+                return Js.Str(obj["text"])
+            }
+        }
+        return nil
     }
 
     private func InputText(node JsonNode?) string? {
@@ -5198,18 +5259,34 @@ public class DecisionService {
             hasText = true
         }
         let optionTexts = JsonArray()
-        q["instructions_vec"] = Js.FromVector(
-            ReadQuestionOne(instruction, "instructions", "Instructions must be one vector", reads)
-        )
+        let pendingTexts = List[string]()
+        let pendingSlots = List[int32]()
+        var instrVec[]?float32 = nil
+        if let directInstr = TryDirectText(instruction) {
+            if directInstr.Length < 1 || directInstr.Length > MaximumTextLength {
+                throw ContractError("text_length", "Texts must contain 1..32768 UTF-16 code units")
+            }
+            pendingTexts.Add(directInstr)
+            pendingSlots.Add(-1)
+        } else {
+            instrVec = ReadQuestionOne(instruction, "instructions", "Instructions must be one vector", reads)
+        }
         let converted = JsonArray()
+        let optionItems = [options.Count]JsonObject
         for i in 0 ... options.Count {
             let option = options[i]
             let o = Js.Obj(option)
             let source = if let item = o {
                 if item.ContainsKey("vector") {
-                    let vectorInput = item.DeepClone().AsObject()
-                    vectorInput.Remove("text")
-                    vectorInput as JsonNode
+                    if !item.ContainsKey("text") {
+                        item as JsonNode
+                    } else if item.Count == 2 || (item.Count == 3 && item.ContainsKey("label")) {
+                        item["vector"]
+                    } else {
+                        let vectorInput = item.DeepClone().AsObject()
+                        vectorInput.Remove("text")
+                        vectorInput as JsonNode
+                    }
                 } else {
                     Js.Get(item, "label")
                 }
@@ -5241,12 +5318,38 @@ public class DecisionService {
             } else {
                 Js.Str(option) ?? "$i"
             }
-            value["vector"] = Js.FromVector(ReadQuestionOne(source, "options", "Each option must be one vector", reads))
+            if let directOpt = TryDirectText(source) {
+                if directOpt.Length < 1 || directOpt.Length > MaximumTextLength {
+                    throw ContractError("text_length", "Texts must contain 1..32768 UTF-16 code units")
+                }
+                pendingTexts.Add(directOpt)
+                pendingSlots.Add(i)
+            } else {
+                value["vector"] = Js.FromVector(
+                    ReadQuestionOne(source, "options", "Each option must be one vector", reads)
+                )
+            }
             if let text = optionText {
                 value["text"] = text
             }
+            optionItems[i] = value
             Js.Add(converted, value)
         }
+        if pendingTexts.Count > 0 {
+            let embedded = Embed(pendingTexts.ToArray(), OperationScope.Token)
+            if let tracked = reads {
+                tracked.Add(true)
+            }
+            for k in 0 ... pendingSlots.Count {
+                let slot = pendingSlots[k]
+                if slot < 0 {
+                    instrVec = embedded[k]
+                } else {
+                    optionItems[slot]["vector"] = Js.FromVector(embedded[k])
+                }
+            }
+        }
+        q["instructions_vec"] = Js.FromVector(instrVec!!)
         q["options"] = converted
         q.Remove("_calibration_semantics")
         if hasText {
