@@ -31,6 +31,7 @@ IDisposable {
     private let ownsBackend bool
     private let packingCapability bool?
     private let capacity EmbeddingCapacity?
+    private var capacityDrifted int32 = 0
     private var disposed int32 = 0
     private var nativeEvaluations int64 = 0L
 
@@ -471,7 +472,7 @@ IDisposable {
         init(backend, provenance, assertVenn1, promptPrefix, promptName, profileId, options, ownsBackend, nil)
     }
 
-    public init(
+    public convenience init(
         backend IEmbeddingBackend,
         provenance EmbeddingProvenance?,
         assertVenn1 bool,
@@ -481,6 +482,32 @@ IDisposable {
         options EmbeddingOptions?,
         ownsBackend bool,
         nativeBatchSize int32?
+    ) {
+        init(
+            backend,
+            provenance,
+            assertVenn1,
+            promptPrefix,
+            promptName,
+            profileId,
+            options,
+            ownsBackend,
+            nativeBatchSize,
+            nil
+        )
+    }
+
+    public init(
+        backend IEmbeddingBackend,
+        provenance EmbeddingProvenance?,
+        assertVenn1 bool,
+        promptPrefix string?,
+        promptName string?,
+        profileId string?,
+        options EmbeddingOptions?,
+        ownsBackend bool,
+        nativeBatchSize int32?,
+        suppliedCapacity EmbeddingCapacity?
     ) {
         this.backend = backend
         this.ownsBackend = ownsBackend
@@ -543,13 +570,16 @@ IDisposable {
             var deviceName string? = nil
             var context int32? = nil
             var capability bool? = nil
-            var resolvedCapacity EmbeddingCapacity? = probedResult?.Capacity
+            var resolvedCapacity EmbeddingCapacity? = probedResult?.Capacity ?? suppliedCapacity
             if let llama = backend as LlamaEmbedder {
                 capability = llama.SupportsMultiSequenceEvaluation
                 let placement = llama.Placement
                 // Always keep per-input context distinct from aggregate native context storage.
                 context = llama.ContextWindowTokens
                 resolvedCapacity = llama.Capacity
+                if let supplied = suppliedCapacity && supplied != resolvedCapacity {
+                    throw ArgumentException("Supplied capacity does not match the backend", "suppliedCapacity")
+                }
                 if !placement.UsesGpu {
                     deviceName = "cpu"
                 } else if placement.Devices.Length > 0 {
@@ -561,6 +591,11 @@ IDisposable {
                     deviceName = devices.ToString() + "/layers=" + llama.NGpuLayers.ToString(
                         CultureInfo.InvariantCulture
                     )
+                }
+            }
+            if let actual = probedResult?.Capacity, let supplied = suppliedCapacity {
+                if actual != supplied {
+                    throw ArgumentException("Supplied capacity does not match the backend", "suppliedCapacity")
                 }
             }
             capacity = resolvedCapacity
@@ -862,6 +897,13 @@ IDisposable {
 
     public func ValidateReader() {
         EnsureNotDisposed()
+        if Volatile.Read(in capacityDrifted) != 0 {
+            throw ContractError(
+                "reader_provenance",
+                "The reader capacity changed after initialization; recreate the reader before using its vectors",
+                500
+            )
+        }
         if let llama = backend as LlamaEmbedder && options.MaxSequencesPerBatch > 1 {
             if llama.SupportsMultiSequenceEvaluation != packingCapability {
                 throw ContractError(
@@ -876,15 +918,6 @@ IDisposable {
                 throw ContractError("reader_provenance", "The reader context changed after initialization", 500)
             }
         }
-        if let llama = backend as LlamaEmbedder, let expected = capacity {
-            if llama.Capacity != expected {
-                throw ContractError(
-                    "reader_provenance",
-                    "The reader capacity changed after initialization; recreate the reader before using its vectors",
-                    500
-                )
-            }
-        }
     }
 
     private func Finish(count int32, result EmbeddingBatchResult)[][]float32 {
@@ -894,9 +927,19 @@ IDisposable {
         ValidateReader()
         if let expected = capacity {
             if result.Capacity != expected {
+                Volatile.Write(ref capacityDrifted, 1)
                 throw ContractError(
                     "reader_provenance",
                     "The Cider backend's capacity changed; the reader is not pinned",
+                    500
+                )
+            }
+        } else if let actual = result.Capacity {
+            if options.MaxSequencesPerBatch > 1 || actual.RequestedTotalTokens > 0 {
+                Volatile.Write(ref capacityDrifted, 1)
+                throw ContractError(
+                    "reader_provenance",
+                    "The Cider backend reported capacity that was not bound at initialization; omit provenance to probe or supply capacity",
                     500
                 )
             }
