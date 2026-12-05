@@ -1120,6 +1120,51 @@ public class CiderEmbedderTests {
         Assert.Single(explicit4096.Embed([]string{"ok"}))
     }
 
+    @Fact
+    public func FallbackBatchReuseAvoidsReEmbeddingSingleOrUntruncatedBatches() {
+        let backend = FakeCiderBackend(Prov(dims: 2))
+        using let reader = CiderEmbedder(backend, backend.Provenance)
+        let singleVec = [][]float32{[]float32{1, 0}}
+
+        // Single-row truncated batch reuses the already-computed vector with accurate truncation info.
+        let singleTruncated = reader.TryReuseBatchWithCounts(singleVec, []int32{2500}, 2048)!!
+        Assert.Single(singleTruncated)
+        Assert.Equal(singleVec[0], singleTruncated[0].Vector)
+        Assert.Equal(2500, singleTruncated[0].Info!!.TokenCount)
+        Assert.Equal(true, singleTruncated[0].Info!!.Truncated)
+
+        // Single-row untruncated batch reuses the vector without truncation.
+        let singleExact = reader.TryReuseBatchWithCounts(singleVec, []int32{42}, 42)!!
+        Assert.Equal(42, singleExact[0].Info!!.TokenCount)
+        Assert.Equal(false, singleExact[0].Info!!.Truncated)
+
+        // Multi-row untruncated batch reuses all vectors when aggregate PromptTokens equals total CountTokens.
+        let pairVec = [][]float32{[]float32{1, 0}, []float32{0, 1}}
+        let multiExact = reader.TryReuseBatchWithCounts(pairVec, []int32{12, 30}, 42)!!
+        Assert.Equal(2, multiExact.Length)
+        Assert.Equal(12, multiExact[0].Info!!.TokenCount)
+        Assert.Equal(false, multiExact[0].Info!!.Truncated)
+        Assert.Equal(30, multiExact[1].Info!!.TokenCount)
+        Assert.Equal(false, multiExact[1].Info!!.Truncated)
+
+        // Multi-row truncated batch returns nil so the caller falls back to per-row attribution.
+        Assert.Null(reader.TryReuseBatchWithCounts(pairVec, []int32{12, 3000}, 2060))
+
+        // Inconsistent token counts fail closed with reader_tokens.
+        Assert.Equal(
+            "reader_tokens",
+            Assert.Throws[ContractError](() -> reader.TryReuseBatchWithCounts(pairVec, []int32{12, 30}, 43)).Code
+        )
+        Assert.Equal(
+            "reader_tokens",
+            Assert.Throws[ContractError](() -> reader.TryReuseBatchWithCounts(pairVec, []int32{12, 30}, -1)).Code
+        )
+        Assert.Equal(
+            "reader_tokens",
+            Assert.Throws[ContractError](() -> reader.TryReuseBatchWithCounts(pairVec, []int32{-1, 30}, 20)).Code
+        )
+    }
+
     @GgufFact
     public func NativePackingTokenBudgetScalesRowsPerCallAndPreservesPerInputTruncation() {
         let path = Environment.GetEnvironmentVariable("HYPERPLANE_TEST_GGUF")!!
