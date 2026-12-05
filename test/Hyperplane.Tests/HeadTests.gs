@@ -268,6 +268,57 @@ public class HeadTests {
     }
 
     @Fact
+    public func SimdDotAndPreparedQuestionNoneLogitMatchScalarReference() {
+        let rng = Random(42)
+        for len in[]int32{0, 1, 3, 4, 7, 8, 15, 16, 17, 31, 33, 129, 768} {
+            let a = [len]float32
+            let b = [len]float32
+            var expected = 0.0
+            for i in 0 ... len {
+                a[i] = float32(rng.NextDouble() * 2.0 - 1.0)
+                b[i] = float32(rng.NextDouble() * 2.0 - 1.0)
+                expected += float64(a[i]) * float64(b[i])
+            }
+            Assert.Equal(expected, VectorMath.Dot(a, b), 11)
+        }
+        for dims in[]int32{1, 7, 33, 64} {
+            let hidden = 13
+            let head = CosineAbstentionHead(0.35, -0.2, dims, hidden)
+            for i in 0 ... head.W1.Length {
+                head.W1[i] = float32((rng.NextDouble() - 0.5) * 0.4)
+            }
+            for j in 0 ... hidden {
+                head.B1[j] = float32((rng.NextDouble() - 0.5) * 0.2)
+                head.W2[j] = float32((rng.NextDouble() - 0.5) * 0.3)
+            }
+            head.B2 = 0.15F
+            let q = [dims]float32
+            let o0 = [dims]float32
+            let o1 = [dims]float32
+            let state = [dims]float32
+            for i in 0 ... dims {
+                q[i] = float32(rng.NextDouble() - 0.5)
+                o0[i] = float32(rng.NextDouble() - 0.5)
+                o1[i] = float32(rng.NextDouble() - 0.5)
+                state[i] = float32(rng.NextDouble() - 0.5)
+            }
+            let unitState = VectorMath.Normalize(state)
+            let prepared = head.Prepare(q, []([]float32){o0, o1})
+            let width = 2 * dims
+            var expectedNone = head.NoneIntercept + float64(head.B2)
+            for j in 0 ... hidden {
+                var h = float64(head.B1[j])
+                for i in 0 ... dims {
+                    h += float64(head.W1[j * width + dims + i]) * float64(prepared.Question[i])
+                    h += float64(head.W1[j * width + i]) * float64(unitState[i])
+                }
+                expectedNone += float64(head.W2[j]) * Prob.Gelu(h)
+            }
+            Assert.Equal(expectedNone, prepared.NoneLogit(unitState), 11)
+        }
+    }
+
+    @Fact
     public func LoadedHeadProvenanceTracksVerifiedInferenceSnapshot() {
         let dir = Path.Combine(Directory.GetCurrentDirectory(), "head-provenance-" + Guid.NewGuid().ToString("N"))
         Directory.CreateDirectory(dir)
