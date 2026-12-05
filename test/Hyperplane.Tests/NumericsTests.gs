@@ -100,25 +100,41 @@ public class NumericsTests {
             Assert.True(Double.IsFinite(x[0]) && x[0] > 0 && x[0] <= 5)
             Assert.True(Double.IsFinite(result.Value))
         }
-        // Exhausting all 25 StrongWolfe expansion iterations when the 25th trial enters a nonfinite region
-        // must fall back to the last valid trial instead of corrupting x with +Infinity.
-        var calls = 0
-        let expanded = []float64{0}
-        let expandedResult = Lbfgs(){MaxIterations = 1}.Minimize(
-            expanded,
-            (p, g) -> {
-                calls += 1
-                if calls == 27 {
-                    g[0] = Double.NaN
-                    return Double.PositiveInfinity
+        // Exhausting all 25 StrongWolfe expansion iterations must fall back to the last valid trial
+        // when the 25th trial is non-finite, fails Armijo, or fails monotonic decrease relative to fPrev.
+        for mode in[]string{"nonfinite", "armijo", "monotonic"} {
+            var calls = 0
+            var lastValidX = 0.0
+            let expanded = []float64{0}
+            let expandedResult = Lbfgs(){MaxIterations = 1}.Minimize(
+                expanded,
+                (p, g) -> {
+                    calls += 1
+                    if calls == 26 {
+                        lastValidX = p[0]
+                    }
+                    if calls == 27 {
+                        if mode == "nonfinite" {
+                            g[0] = Double.NaN
+                            return Double.PositiveInfinity
+                        }
+                        if mode == "armijo" {
+                            g[0] = -1.0
+                            return 100.0
+                        }
+                        // Satisfies Armijo (-lastValidX + 1.0 < -1e-4 * p[0] for p[0] <= 10 * lastValidX)
+                        // while failing monotonicity (fNew >= fPrev = -lastValidX).
+                        g[0] = -1.0
+                        return -lastValidX + 1.0
+                    }
+                    g[0] = -1.0
+                    return -p[0]
                 }
-                g[0] = -1.0
-                return -p[0]
-            }
-        )
-        Assert.Equal(27, calls)
-        Assert.True(Double.IsFinite(expanded[0]) && expanded[0] > 0)
-        Assert.True(Double.IsFinite(expandedResult.Value))
+            )
+            Assert.Equal(27, calls)
+            Assert.Equal(lastValidX, expanded[0], 12)
+            Assert.Equal(-lastValidX, expandedResult.Value, 12)
+        }
 
         // History == 0 works (steepest descent with strong Wolfe) and negative History is rejected.
         let x0 = []float64{5.0}
