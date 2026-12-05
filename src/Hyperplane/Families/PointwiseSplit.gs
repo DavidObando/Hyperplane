@@ -16,6 +16,17 @@ public shared class PointwiseSplit {
         seed int64 = 0,
         cancellationToken CancellationToken = default(CancellationToken)
     ) FamilySplit {
+        return CreateWithComponents(contexts, candidates, labels, groups, seed, cancellationToken).Item1
+    }
+
+    internal func CreateWithComponents(
+        contexts[][]float32,
+        candidates[][]float32,
+        labels[]int32,
+        groups[]string,
+        seed int64 = 0,
+        cancellationToken CancellationToken = default(CancellationToken)
+    )(FamilySplit, []int32) {
         using let operation = OperationScope.Enter(cancellationToken)
         let n = labels.Length
         if n < 6 || contexts.Length != n || candidates.Length != n || groups.Length != n {
@@ -89,17 +100,12 @@ public shared class PointwiseSplit {
         if counts[0, 0] < 2 || counts[0, 1] < 2 {
             throw ContractError("pointwise_split", "Training slice needs at least two examples of each outcome")
         }
-        return FamilySplit(partitions[0].ToArray(), partitions[1].ToArray(), partitions[2].ToArray())
+        return (FamilySplit(partitions[0].ToArray(), partitions[1].ToArray(), partitions[2].ToArray()), parent)
     }
 
     internal func Components(contexts[][]float32, candidates[][]float32, labels[]int32, groups[]string)[]int32 {
         let n = labels.Length
         let parent = [n]int32
-        let owners = Dictionary[string, int32](StringComparer.Ordinal)
-        for i in 0 ... n {
-            OperationScope.Check()
-            parent[i] = i
-        }
         for i in 0 ... n {
             OperationScope.Check()
             if groups[i] == nil ||
@@ -111,28 +117,33 @@ public shared class PointwiseSplit {
                 !VectorMath.IsFinite(contexts[i]) || !VectorMath.IsFinite(candidates[i]) {
                 throw ContractError("pointwise_split", "Every row needs a group, binary outcome and finite vectors")
             }
-            for key in[]string{"g:" + groups[i], "x:" + VectorKey(contexts[i]), "c:" + VectorKey(candidates[i])} {
-                if owners.TryGetValue(key, out let previous) {
-                    Union(parent, i, previous)
-                } else {
-                    owners[key] = i
-                }
+            parent[i] = i
+        }
+        let groupOwners = Dictionary[string, int32](StringComparer.Ordinal)
+        let contextOwners = Dictionary[int32, int32](ChoiceStateComparer(contexts))
+        let candidateOwners = Dictionary[int32, int32](ChoiceStateComparer(candidates))
+        for i in 0 ... n {
+            OperationScope.Check()
+            if groupOwners.TryGetValue(groups[i], out let prevGroup) {
+                Union(parent, i, prevGroup)
+            } else {
+                groupOwners[groups[i]] = i
+            }
+            if contextOwners.TryGetValue(i, out let prevCtx) {
+                Union(parent, i, prevCtx)
+            } else {
+                contextOwners[i] = i
+            }
+            if candidateOwners.TryGetValue(i, out let prevCand) {
+                Union(parent, i, prevCand)
+            } else {
+                candidateOwners[i] = i
             }
         }
         for i in 0 ... n {
             parent[i] = Root(parent, i)
         }
         return parent
-    }
-
-    private func VectorKey(vector[]float32) string {
-        let normalized = VectorMath.Normalize(vector)
-        for i in 0 ... normalized.Length {
-            if normalized[i] == 0 {
-                normalized[i] = 0.0f
-            }
-        }
-        return FamilyIdentity.Float32Sha(normalized)
     }
 
     // Returns empty if the available independent groups cannot support binary validation in every fold.
