@@ -50,21 +50,22 @@ public class FamilyStore {
         try {
             let manifest = family.Save(basePath)
             OperationScope.Check()
+            let familyIdentity = family.Identity
             if family is LinearChoiceFamily ||
                 family is ResidualChoiceFamily ||
                 family is RegressionFamily ||
                 family is PointwiseFamily {
-                if FamilyIdentity.FromManifest(manifest, family.Report) != family.Identity {
+                if FamilyIdentity.FromManifest(manifest, family.Report) != familyIdentity {
                     throw InvalidOperationException("Family changed while its weights were being staged")
                 }
-                FamilyIdentity.Verify(manifest, family)
+                FamilyIdentity.VerifyForCommit(manifest, family, familyIdentity)
             }
             manifest["name"] = family.Name
             manifest["objective"] = family.Objective
             manifest["form"] = family.Form
             manifest["tag"] = family.Tag.ToJson()
             manifest["report"] = Js.Clone(family.Report)
-            if let identity = family.Identity {
+            if let identity = familyIdentity {
                 manifest["identity"] = identity
                 manifest["training_sha256"] = Js.Clone(family.Report["training_sha256"])
                 manifest["split_hashes"] = Js.Clone(family.Report["split_hashes"])

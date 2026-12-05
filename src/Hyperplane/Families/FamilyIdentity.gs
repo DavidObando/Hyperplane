@@ -197,6 +197,14 @@ internal shared class FamilyIdentity {
     }
 
     public func Verify(manifest JsonObject, family IFamily) {
+        VerifyCore(manifest, family, nil, true)
+    }
+
+    internal func VerifyForCommit(manifest JsonObject, family IFamily, computedIdentity string?) {
+        VerifyCore(manifest, family, computedIdentity, false)
+    }
+
+    private func VerifyCore(manifest JsonObject, family IFamily, precomputedIdentity string?, mutateReport bool) {
         if manifest.ContainsKey("identity") {
             guard let expected = Js.Str(manifest["identity"]) else {
                 throw InvalidDataException("Invalid family identity")
@@ -216,11 +224,18 @@ internal shared class FamilyIdentity {
                     throw InvalidDataException("Family provenance mismatch")
                 }
             }
-            CopyProvenance(storedReport, family.Report)
+            if mutateReport {
+                CopyProvenance(storedReport, family.Report)
+            }
+            let report = if mutateReport {
+                family.Report
+            } else {
+                storedReport
+            }
             if manifest.ContainsKey("identity_format") {
-                let expectedFormat = if !Js.IsNull(family.Report["reader_identity"]) {
+                let expectedFormat = if !Js.IsNull(report["reader_identity"]) {
                     "hyperplane-family-identity-v3"
-                } else if Js.IsNull(family.Report["embedding_profile"]) {
+                } else if Js.IsNull(report["embedding_profile"]) {
                     "hyperplane-family-identity-v1"
                 } else {
                     "hyperplane-family-identity-v2"
@@ -229,7 +244,7 @@ internal shared class FamilyIdentity {
                     throw InvalidDataException("Invalid family identity format")
                 }
             }
-            if !Js.IsNull(family.Report["embedding_profile"]) &&
+            if !Js.IsNull(report["embedding_profile"]) &&
                 (
                 (
                     Js.Str(manifest["identity_format"]) != "hyperplane-family-identity-v2" && Js.Str(
@@ -240,28 +255,26 @@ internal shared class FamilyIdentity {
             ) {
                 throw InvalidDataException("Invalid family embedding profile")
             }
-            if !Js.IsNull(family.Report["reader_identity"]) && Js.Obj(family.Report["reader_identity"]) == nil {
+            if !Js.IsNull(report["reader_identity"]) && Js.Obj(report["reader_identity"]) == nil {
                 throw InvalidDataException("Invalid family reader identity")
             }
-            if !Js.IsNull(family.Report["reader_identity_source"]) &&
+            if !Js.IsNull(report["reader_identity_source"]) &&
                 (
-                Js.Str(family.Report["reader_identity_source"]) != "caller_asserted" || Js.IsNull(
-                    family.Report["reader_identity"]
-                )
+                Js.Str(report["reader_identity_source"]) != "caller_asserted" || Js.IsNull(report["reader_identity"])
             ) {
                 throw InvalidDataException("Invalid family reader identity source")
             }
-            if !CompleteReaderIdentity(family.Report) {
+            if !CompleteReaderIdentity(report) {
                 throw InvalidDataException("Incomplete family reader identity")
             }
-            if expected != family.Identity {
+            let actualIdentity = precomputedIdentity ?? family.Identity
+            if expected != actualIdentity {
                 throw InvalidDataException("Family identity mismatch")
             }
-            if (!Js.IsNull(family.Report["training_sha256"]) || !Js.IsNull(family.Report["split_hashes"])) &&
-                !HasProvenance(family.Report) {
+            if (!Js.IsNull(report["training_sha256"]) || !Js.IsNull(report["split_hashes"])) && !HasProvenance(report) {
                 throw InvalidDataException("Incomplete family provenance")
             }
-        } else {
+        } else if mutateReport {
             // Legacy reports were not bound to a verified identity.
             family.Report.Remove("training_sha256")
             family.Report.Remove("split_hashes")

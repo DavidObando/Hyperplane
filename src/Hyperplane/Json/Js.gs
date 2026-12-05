@@ -197,7 +197,7 @@ public shared class Js {
     }
 
     // A flat array of finite numbers, or nil.
-    public func Vector(node JsonNode?) []?float32 {
+    public func Vector(node JsonNode?)[]?float32 {
         guard let a = Arr(node) else {
             return nil
         }
@@ -214,7 +214,7 @@ public shared class Js {
         return r
     }
 
-    public func Vector64(node JsonNode?) []?float64 {
+    public func Vector64(node JsonNode?)[]?float64 {
         guard let a = Arr(node) else {
             return nil
         }
@@ -229,7 +229,7 @@ public shared class Js {
     }
 
     // A 2-D array of finite numbers, or nil.
-    public func Matrix(node JsonNode?) []?[]float32 {
+    public func Matrix(node JsonNode?)[]?[]float32 {
         guard let a = Arr(node) else {
             return nil
         }
@@ -260,7 +260,7 @@ public shared class Js {
         array.Add(node)
     }
 
-    public func FromVector(values []float32) JsonArray {
+    public func FromVector(values[]float32) JsonArray {
         let a = JsonArray()
         for v in values {
             Js.Add(a, JsonValue.Create(float64(v)))
@@ -268,7 +268,7 @@ public shared class Js {
         return a
     }
 
-    public func FromVector64(values []float64) JsonArray {
+    public func FromVector64(values[]float64) JsonArray {
         let a = JsonArray()
         for v in values {
             Js.Add(a, JsonValue.Create(v))
@@ -276,7 +276,7 @@ public shared class Js {
         return a
     }
 
-    public func FromMatrix(rows [][]float32) JsonArray {
+    public func FromMatrix(rows[][]float32) JsonArray {
         let a = JsonArray()
         for row in rows {
             Js.Add(a, FromVector(row))
@@ -301,14 +301,14 @@ public shared class Js {
 
     // Serializes a node. With sortKeys, object keys are written in ordinal order (canonical form).
     public func Write(node JsonNode?, sortKeys bool = false, indented bool = false) string {
-        let stream = MemoryStream()
+        using let stream = MemoryStream()
         let options = JsonWriterOptions()
         options.Indented = indented
         options.Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
         using let writer = Utf8JsonWriter(stream, options)
         WriteNode(writer, node, sortKeys)
         writer.Flush()
-        return Encoding.UTF8.GetString(stream.ToArray())
+        return Encoding.UTF8.GetString(stream.GetBuffer(), 0, int32(stream.Length))
     }
 
     public func WriteNode(writer Utf8JsonWriter, node JsonNode?, sortKeys bool) {
@@ -320,16 +320,21 @@ public shared class Js {
         if kind == JsonValueKind.Object {
             writer.WriteStartObject()
             let obj = n.AsObject()
-            let keys = List[string]()
-            for kv in obj {
-                keys.Add(kv.Key)
-            }
             if sortKeys {
+                let keys = List[string](obj.Count)
+                for kv in obj {
+                    keys.Add(kv.Key)
+                }
                 keys.Sort(StringComparer.Ordinal)
-            }
-            for key in keys {
-                writer.WritePropertyName(key)
-                WriteNode(writer, obj[key], sortKeys)
+                for key in keys {
+                    writer.WritePropertyName(key)
+                    WriteNode(writer, obj[key], true)
+                }
+            } else {
+                for kv in obj {
+                    writer.WritePropertyName(kv.Key)
+                    WriteNode(writer, kv.Value, false)
+                }
             }
             writer.WriteEndObject()
         } else if kind == JsonValueKind.Array {
