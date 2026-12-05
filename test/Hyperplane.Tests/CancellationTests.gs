@@ -16,22 +16,37 @@ public class BlockingOutcomeStore : IOutcomeStore {
     public prop Tag VectorTag -> VectorTag("experimental:test", "0123456789abcdef0123456789abcdef01234567", "unit", 2)
     public prop ReadAfterWrite string -> "immediate"
     public prop Distance string -> "squared_l2"
-    public func Export() Dictionary[string, OptionCases] { throw NotSupportedException() }
+    public func Export() Dictionary[string, OptionCases] {
+        throw NotSupportedException()
+    }
 
-    public func Search(queries [][]float32, options []string, k int32, filters JsonObject?, exactMatch bool) Dictionary[string, [][]Evidence] {
+    public func Search(queries[][]float32, options[]string, k int32, filters JsonObject?, exactMatch bool) Dictionary[
+        string,
+        [][]Evidence
+    ] {
         throw NotSupportedException()
     }
 
     public func ExportWithCancellation(cancellationToken CancellationToken) Dictionary[string, OptionCases] {
         Started.Set()
-        if !Resume.Wait(TimeSpan.FromSeconds(10), cancellationToken) { throw TimeoutException() }
+        if !Resume.Wait(TimeSpan.FromSeconds(10), cancellationToken) {
+            throw TimeoutException()
+        }
         return Dictionary[string, OptionCases]()
     }
 
-    public func SearchWithCancellation(queries [][]float32, options []string, k int32, filters JsonObject?, exactMatch bool,
-        cancellationToken CancellationToken) Dictionary[string, [][]Evidence] {
+    public func SearchWithCancellation(
+        queries[][]float32,
+        options[]string,
+        k int32,
+        filters JsonObject?,
+        exactMatch bool,
+        cancellationToken CancellationToken
+    ) Dictionary[string, [][]Evidence] {
         Started.Set()
-        if !Resume.Wait(TimeSpan.FromSeconds(10), cancellationToken) { throw TimeoutException() }
+        if !Resume.Wait(TimeSpan.FromSeconds(10), cancellationToken) {
+            throw TimeoutException()
+        }
         return Dictionary[string, [][]Evidence]()
     }
 }
@@ -95,12 +110,55 @@ public class CancellationTests {
         }
     }
 
+    @Fact
+    public func NestedOperationScopeLinksOuterAndInnerCancellationTokens() {
+        // Pre-cancelled outer token must not be dropped when entering a nested scope with a distinct cancellable token.
+        using let outerCancelled = CancellationTokenSource()
+        using let freshInner = CancellationTokenSource()
+        using let outerScope = OperationScope.Enter(outerCancelled.Token)
+        outerCancelled.Cancel()
+        Assert.ThrowsAny[OperationCanceledException](
+            () -> {
+                using let innerScope = OperationScope.Enter(freshInner.Token)
+            }
+        )
+        outerScope.Dispose()
+
+        // Cancelling the outer token while inside a nested scope cancels OperationScope.Check().
+        using let outer1 = CancellationTokenSource()
+        using let inner1 = CancellationTokenSource()
+        using let s1 = OperationScope.Enter(outer1.Token)
+        using let s2 = OperationScope.Enter(inner1.Token)
+        OperationScope.Check()
+        outer1.Cancel()
+        Assert.True(OperationScope.Token.IsCancellationRequested)
+        Assert.ThrowsAny[OperationCanceledException](() -> OperationScope.Check())
+        s2.Dispose()
+        s1.Dispose()
+
+        // Cancelling the inner token cancels the nested scope, and disposing restores the active outer token.
+        using let outer2 = CancellationTokenSource()
+        using let inner2 = CancellationTokenSource()
+        using let s3 = OperationScope.Enter(outer2.Token)
+        using let s4 = OperationScope.Enter(inner2.Token)
+        inner2.Cancel()
+        Assert.True(OperationScope.Token.IsCancellationRequested)
+        Assert.ThrowsAny[OperationCanceledException](() -> OperationScope.Check())
+        s4.Dispose()
+        Assert.False(OperationScope.Token.IsCancellationRequested)
+        OperationScope.Check()
+        Assert.Equal(outer2.Token, OperationScope.Token)
+        s3.Dispose()
+    }
+
     private func Service(reader IEmbedder? = nil, home string? = nil) DecisionService {
         return DecisionService(HeadBundle.Heuristic(2), reader ?? DeterministicEmbedder(2), home)
     }
 
     private func Question() JsonObject {
-        return Js.Parse("{\"type\":\"Choice\",\"family\":\"blocking\",\"instructions_vec\":[1,1],\"options\":[{\"label\":\"a\",\"vector\":[1,0]},{\"label\":\"b\",\"vector\":[0,1]}]}")!!.AsObject()
+        return Js.Parse(
+            "{\"type\":\"Choice\",\"family\":\"blocking\",\"instructions_vec\":[1,1],\"options\":[{\"label\":\"a\",\"vector\":[1,0]},{\"label\":\"b\",\"vector\":[0,1]}]}"
+        )!!.AsObject()
     }
 
     @Fact
@@ -285,11 +343,17 @@ public class CancellationTests {
     public func OptimizerObservesCancellationInsideTheObjectiveEvenOnConvergence() {
         using let source = CancellationTokenSource()
         let optimizer = Lbfgs()
-        Assert.ThrowsAny[OperationCanceledException](() -> optimizer.Minimize([]float64{1}, (x, g) -> {
-            source.Cancel()
-            g[0] = 0
-            return 0.0
-        }, source.Token))
+        Assert.ThrowsAny[OperationCanceledException](
+            () -> optimizer.Minimize(
+                []float64{1},
+                (x, g) -> {
+                    source.Cancel()
+                    g[0] = 0
+                    return 0.0
+                },
+                source.Token
+            )
+        )
         Assert.Equal(0.0, Lbfgs().Minimize([]float64{0}, (x, g) -> 0.0).Value)
     }
 

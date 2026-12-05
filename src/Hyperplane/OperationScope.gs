@@ -6,18 +6,38 @@ import System.Threading
 // ExecutionContext carries cancellation through nested numerical helpers and parallel CV workers.
 internal class OperationScope : IDisposable {
     private let previous CancellationToken
+    private let linked CancellationTokenSource?
     private var disposed bool = false
 
     private init(token CancellationToken) {
         previous = current.Value
-        let effective = if token.CanBeCanceled { token } else { previous }
-        effective.ThrowIfCancellationRequested()
-        current.Value = effective
+        previous.ThrowIfCancellationRequested()
+        token.ThrowIfCancellationRequested()
+        if previous.CanBeCanceled && token.CanBeCanceled && previous != token {
+            let source = CancellationTokenSource.CreateLinkedTokenSource(previous, token)
+            if source.IsCancellationRequested {
+                source.Dispose()
+                previous.ThrowIfCancellationRequested()
+                token.ThrowIfCancellationRequested()
+            }
+            linked = source
+            current.Value = source.Token
+        } else {
+            linked = nil
+            current.Value = if token.CanBeCanceled {
+                token
+            } else {
+                previous
+            }
+        }
     }
 
     public func Dispose() {
         if !disposed {
             current.Value = previous
+            if let source = linked {
+                source.Dispose()
+            }
             disposed = true
         }
     }
@@ -26,8 +46,12 @@ internal class OperationScope : IDisposable {
         private let current AsyncLocal[CancellationToken] = AsyncLocal[CancellationToken]()
         public prop Token CancellationToken -> current.Value
         public func Enter(token CancellationToken) OperationScope -> OperationScope(token)
+
         public func Acquire(gate Object) OperationLock -> OperationLock(gate)
-        public func Check() { current.Value.ThrowIfCancellationRequested() }
+
+        public func Check() {
+            current.Value.ThrowIfCancellationRequested()
+        }
     }
 }
 
