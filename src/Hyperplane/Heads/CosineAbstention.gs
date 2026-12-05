@@ -91,8 +91,15 @@ public class CosineAbstentionHead {
             }
             let hidden = int32(w1.Shape[0])
             let dims = int32(w1.Shape[1] / 2)
-            if int64(hidden) * 2L * int64(dims) > int64(Array.MaxLength) {
-                throw InvalidDataException("none.0.weight exceeds maximum supported size")
+            let expectedW1 = int64(hidden) * 2L * int64(dims)
+            if expectedW1 > int64(Array.MaxLength) || expectedW1 != int64(w1.Data.Length) {
+                throw InvalidDataException("Head tensor 'none.0.weight' has the wrong size")
+            }
+            let b1 = Require(tensors, "none.0.bias")
+            let w2 = Require(tensors, "none.2.weight")
+            let b2 = Require(tensors, "none.2.bias")
+            if b1.Data.Length != hidden || w2.Data.Length != hidden || b2.Data.Length != 1 {
+                throw InvalidDataException("Head layer tensors have mismatched sizes")
             }
             let tempTensor = Require(tensors, "temperature")
             let interceptTensor = Require(tensors, "none_intercept")
@@ -104,16 +111,15 @@ public class CosineAbstentionHead {
             if !(temperature > 0) || !Double.IsFinite(temperature) || !Double.IsFinite(intercept) {
                 throw InvalidDataException("Head temperature must be positive and finite and none_intercept finite")
             }
+            if !Single.IsFinite(b2.Data[0]) {
+                throw InvalidDataException("none.2.bias must have one finite value")
+            }
             let head = CosineAbstentionHead(temperature, 0.0, dims, hidden)
             head.NoneIntercept = intercept
             Fill(head.W1, w1.Data, "none.0.weight")
-            Fill(head.B1, Require(tensors, "none.0.bias").Data, "none.0.bias")
-            Fill(head.W2, Require(tensors, "none.2.weight").Data, "none.2.weight")
-            let b2 = Require(tensors, "none.2.bias").Data
-            if b2.Length != 1 || !Single.IsFinite(b2[0]) {
-                throw InvalidDataException("none.2.bias must have one finite value")
-            }
-            head.B2 = b2[0]
+            Fill(head.B1, b1.Data, "none.0.bias")
+            Fill(head.W2, w2.Data, "none.2.weight")
+            head.B2 = b2.Data[0]
             return head
         }
 
@@ -147,6 +153,9 @@ public class CosineAbstentionHead {
     }
 
     public func Clone() CosineAbstentionHead {
+        if !Double.IsFinite(NoneIntercept) {
+            throw ArgumentException("Head none intercept must be finite")
+        }
         let c = CosineAbstentionHead(Temperature, 0.0, Dimensions, Hidden)
         c.NoneIntercept = NoneIntercept
         Array.Copy(W1, c.W1, W1.Length)

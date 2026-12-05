@@ -479,7 +479,15 @@ public class FamilyCompatibilityTests {
             nanManifest["weights"]!!["sha256"] = nanSha
             Assert.Throws[InvalidDataException](() -> LinearChoiceFamily.Load(nanManifest, nanBasePath))
 
-            // RegressionFamily.Load rejects bad intercept shape and shape-product overflow (even when wrapped size matches file length).
+            // Finite float64 weights that overflow float32 must also be rejected.
+            let hugeWeights = []float64{1e300, 0.0, 0.0, 1.0, 0.0, 0.0}
+            let hugeBasePath = Path.Combine(dir, "lin-huge")
+            let hugeSha = FamilyArrays.WriteFloat64(hugeBasePath + LinearChoiceFamily.WeightsSuffix, hugeWeights)
+            let hugeManifest = validManifest.DeepClone().AsObject()
+            hugeManifest["weights"]!!["sha256"] = hugeSha
+            Assert.Throws[InvalidDataException](() -> LinearChoiceFamily.Load(hugeManifest, hugeBasePath))
+
+            // RegressionFamily.Load rejects bad intercept shape, narrow coef width, missing extended predictors, and shape overflow.
             let regBase = Path.Combine(dir, "reg")
             let regSha = FamilyArrays.WriteFloat64(regBase + RegressionFamily.WeightsSuffix, []float64{1.0, 2.0})
             let badIntercept = Js.Parse(
@@ -487,6 +495,26 @@ public class FamilyCompatibilityTests {
             )!!.AsObject()
             badIntercept["tag"] = tag.ToJson()
             Assert.Throws[InvalidDataException](() -> RegressionFamily.Load(badIntercept, regBase))
+
+            let narrowCoef = Js.Parse(
+                "{\"name\":\"reg\",\"objective\":\"regress\",\"form\":\"ridge\",\"extended\":false,\"inputs\":[],\"report\":{},\"head_scalars\":{\"offsets\":[-1.0,1.0],\"calibrated\":false},\"weights\":{\"arrays\":[{\"name\":\"coef\",\"shape\":[1]},{\"name\":\"intercept\",\"shape\":[1]}],\"sha256\":\"$regSha\"}}"
+            )!!.AsObject()
+            narrowCoef["tag"] = tag.ToJson()
+            Assert.Throws[InvalidDataException](() -> RegressionFamily.Load(narrowCoef, regBase))
+
+            let emptyBase = Path.Combine(dir, "reg-empty")
+            let emptySha = FamilyArrays.WriteFloat64(emptyBase + RegressionFamily.WeightsSuffix, [0]float64)
+            let missingExtRidge = Js.Parse(
+                "{\"name\":\"reg\",\"objective\":\"regress\",\"form\":\"ridge\",\"extended\":true,\"inputs\":[],\"report\":{},\"head_scalars\":{\"offsets\":[-1.0,1.0],\"calibrated\":false},\"weights\":{\"arrays\":[],\"sha256\":\"$emptySha\"}}"
+            )!!.AsObject()
+            missingExtRidge["tag"] = tag.ToJson()
+            Assert.Throws[InvalidDataException](() -> RegressionFamily.Load(missingExtRidge, emptyBase))
+
+            let missingExtKernel = Js.Parse(
+                "{\"name\":\"reg\",\"objective\":\"regress\",\"form\":\"kernel_ridge\",\"extended\":true,\"inputs\":[],\"report\":{},\"head_scalars\":{\"offsets\":[-1.0,1.0],\"calibrated\":false},\"weights\":{\"arrays\":[],\"sha256\":\"$emptySha\"}}"
+            )!!.AsObject()
+            missingExtKernel["tag"] = tag.ToJson()
+            Assert.Throws[InvalidDataException](() -> RegressionFamily.Load(missingExtKernel, emptyBase))
 
             let overflowBase = Path.Combine(dir, "reg-overflow")
             let overflowSha = FamilyArrays.WriteFloat64(overflowBase + RegressionFamily.WeightsSuffix, []float64{0.0})

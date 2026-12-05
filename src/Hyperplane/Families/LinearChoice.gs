@@ -212,8 +212,10 @@ public class LinearChoiceFamily : IChoiceFamily {
                 throw InvalidDataException("Linear family weights exceed supported size")
             }
             let flat = FamilyArrays.ReadFloat64(basePath + WeightsSuffix, int32(totalCount), Js.Str(weights["sha256"]))
-            if !VectorMath.IsFinite64(flat) {
-                throw InvalidDataException("Linear family weights must be finite")
+            for value in flat {
+                if !Double.IsFinite(value) || !Single.IsFinite(float32(value)) {
+                    throw InvalidDataException("Linear family weights must be finite in float32")
+                }
             }
             let w = [classes][]float64
             for k in 0 ... classes {

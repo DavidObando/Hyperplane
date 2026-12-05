@@ -257,6 +257,14 @@ public class HeadTests {
         let nanWeightTensors = SafeTensors.Parse(SafeTensors.Encode(bundle.Head.ToTensors()))
         nanWeightTensors["none.0.weight"].Data[0] = Single.NaN
         Assert.Throws[InvalidDataException](() -> CosineAbstentionHead.FromTensors(nanWeightTensors))
+        // Mismatched W1 shape vs data length must fail before allocating W1.
+        let giantEmptyW1 = SafeTensors.Parse(SafeTensors.Encode(bundle.Head.ToTensors()))
+        giantEmptyW1["none.0.weight"] = SafeTensor("none.0.weight", []int64{16384, 65536}, [0]float32)
+        Assert.Throws[InvalidDataException](() -> CosineAbstentionHead.FromTensors(giantEmptyW1))
+        // Clone must reject a mutated non-finite NoneIntercept.
+        let mutated = bundle.Head.Clone()
+        mutated.NoneIntercept = Double.NaN
+        Assert.Throws[ArgumentException](() -> mutated.Clone())
     }
 
     @Fact

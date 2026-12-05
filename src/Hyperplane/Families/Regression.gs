@@ -438,6 +438,7 @@ public class RegressionFamily : IRegressionFamily {
                 found[names[i]] = part
                 rowsOf[names[i]] = shapes[i]
             }
+            let tag = FamilyFormats.StoredTag(manifest["tag"])
             var head RegressionHead? = nil
             if extended {
                 var kernelX[]?[]float64 = nil
@@ -463,17 +464,54 @@ public class RegressionFamily : IRegressionFamily {
                     (scaleVal != nil && !Double.IsFinite(scaleVal)) {
                     throw InvalidDataException("Regression family scalars must be finite")
                 }
+                let coef = Optional(found, "coef")
+                let dual = Optional(found, "dual")
+                let extraMean = Optional(found, "extra_mean")
+                let extraSd = Optional(found, "extra_sd")
+                let extraCount = if extraMean != nil || extraSd != nil {
+                    if extraMean == nil ||
+                        extraSd == nil ||
+                        extraMean.Length != extraSd.Length ||
+                        extraMean.Length != inputs.Length {
+                        throw InvalidDataException("Extended regression family has invalid input scaling statistics")
+                    }
+                    for sd in extraSd {
+                        if !(sd > 0.0) {
+                            throw InvalidDataException("Extended regression input standard deviations must be positive")
+                        }
+                    }
+                    extraMean.Length
+                } else {
+                    0
+                }
+                let expectedWidth = tag.Dimensions + extraCount
+                if form == "ridge" {
+                    if coef == nil || interceptVal == nil || coef.Length != expectedWidth {
+                        throw InvalidDataException("Extended ridge family is missing valid coef or intercept")
+                    }
+                } else {
+                    if kernelX == nil ||
+                        dual == nil ||
+                        muVal == nil ||
+                        gammaVal == nil ||
+                        !(gammaVal > 0.0) ||
+                        kernelX.Length == 0 ||
+                        kernelX.Length != dual.Length ||
+                        kernelX[0].Length != expectedWidth {
+                        throw InvalidDataException("Kernel ridge family is missing valid X, dual, mu, or gamma")
+                    }
+                }
                 head = RegressionHead(
                     form,
                     true,
-                    Optional(found, "coef"),
+                    coef,
                     interceptVal,
                     kernelX,
-                    Optional(found, "dual"),
+                    dual,
                     muVal,
                     gammaVal,
-                    Optional(found, "extra_mean"),
-                    Optional(found, "extra_sd"),
+                    extraMean,
+                    extraSd,
                     scaleVal,
                     inputs,
                     offsets,
@@ -483,8 +521,8 @@ public class RegressionFamily : IRegressionFamily {
                 guard let coef = Optional(found, "coef"), let intercept = Optional(found, "intercept") else {
                     throw InvalidDataException("Invalid regression family array table")
                 }
-                if intercept.Length != 1 {
-                    throw InvalidDataException("Invalid regression family intercept shape")
+                if form != "ridge" || intercept.Length != 1 || coef.Length != tag.Dimensions {
+                    throw InvalidDataException("Invalid regression family weights or dimensions")
                 }
                 head = RegressionHead(
                     form,
@@ -509,12 +547,7 @@ public class RegressionFamily : IRegressionFamily {
             ) != Hashing.Sha256Hex(h.ScalarsJson()) {
                 throw InvalidDataException("Regression family checksum mismatch")
             }
-            let family = RegressionFamily(
-                name,
-                FamilyFormats.StoredTag(manifest["tag"]),
-                h,
-                report.DeepClone().AsObject()
-            )
+            let family = RegressionFamily(name, tag, h, report.DeepClone().AsObject())
             FamilyIdentity.Verify(manifest, family)
             family.MarkLoaded()
             return family
