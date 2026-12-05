@@ -47,19 +47,23 @@ public class BilinearHead {
     public prop Parameters int32 -> Left.Length + Right.Length + 1
 
     public func Project(weights[]float64, width int32, v[]float32)[]float64 {
+        let r = [Rank]float64
+        ProjectInto(weights, width, v, r)
+        return r
+    }
+
+    internal func ProjectInto(weights[]float64, width int32, v[]float32, dest[]float64) {
         if v.Length != width {
             throw ArgumentException("Vector dimension (${v.Length}) does not match expected width ($width)")
         }
-        let r = [Rank]float64
         for k in 0 ... Rank {
             var acc = 0.0
             let row = k * width
             for j in 0 ... width {
                 acc += weights[row + j] * float64(v[j])
             }
-            r[k] = acc
+            dest[k] = acc
         }
-        return r
     }
 
     public func OptionProjections(options[][]float32)[][]float64 {
@@ -463,26 +467,58 @@ public shared class OutcomeHeads {
                 utilities[begin + row] = u
                 greedy[begin + row] = Math.Max(bestIndex, 0)
                 if pool.Count > 0 {
-                    // The k nearest pooled cases; ties keep earlier cases (stable selection).
-                    let used = [pool.Count]bool
+                    // The k nearest pooled cases via a bounded max-heap; ties keep earlier cases (smaller index).
                     let take = Math.Min(k, pool.Count)
-                    var acc = 0.0
-                    for _ in 0 ... take {
-                        OperationScope.Check()
-                        var pick = -1
-                        for i in 0 ... pool.Count {
-                            if (i & 255) == 0 {
-                                if i == 256 {
-                                    OperationProbe.Reach("pooled")
-                                }
-                                OperationScope.Check()
+                    let heapDist = [take]float64
+                    let heapIdx = [take]int32
+                    let heapVal = [take]float64
+                    var heapSize = 0
+                    for i in 0 ... pool.Count {
+                        if (i & 255) == 0 {
+                            if i == 256 {
+                                OperationProbe.Reach("pooled")
                             }
-                            if !used[i] && (pick < 0 || pool[i].Key < pool[pick].Key) {
-                                pick = i
-                            }
+                            OperationScope.Check()
                         }
-                        used[pick] = true
-                        acc += pool[pick].Value
+                        let dist = pool[i].Key
+                        let val = pool[i].Value
+                        if heapSize < take {
+                            heapDist[heapSize] = dist
+                            heapIdx[heapSize] = i
+                            heapVal[heapSize] = val
+                            SiftUpPoolMax(heapDist, heapIdx, heapVal, heapSize)
+                            heapSize += 1
+                        } else if dist < heapDist[0] || (dist == heapDist[0] && i < heapIdx[0]) {
+                            heapDist[0] = dist
+                            heapIdx[0] = i
+                            heapVal[0] = val
+                            SiftDownPoolMax(heapDist, heapIdx, heapVal, 0, heapSize)
+                        }
+                    }
+                    // Extract in ascending (distance, index) order so summation order matches stable selection.
+                    var end = heapSize - 1
+                    while end > 0 {
+                        if (end & 255) == 0 {
+                            OperationScope.Check()
+                        }
+                        let td = heapDist[0]
+                        heapDist[0] = heapDist[end]
+                        heapDist[end] = td
+                        let ti = heapIdx[0]
+                        heapIdx[0] = heapIdx[end]
+                        heapIdx[end] = ti
+                        let tv = heapVal[0]
+                        heapVal[0] = heapVal[end]
+                        heapVal[end] = tv
+                        SiftDownPoolMax(heapDist, heapIdx, heapVal, 0, end)
+                        end -= 1
+                    }
+                    var acc = 0.0
+                    for i in 0 ... heapSize {
+                        if (i & 255) == 0 {
+                            OperationScope.Check()
+                        }
+                        acc += heapVal[i]
                     }
                     baseline[begin + row] = acc / float64(take)
                 }
@@ -491,6 +527,56 @@ public shared class OutcomeHeads {
         }
         OperationScope.Check()
         return MemoryPolicy(greedy, utilities, baseline)
+    }
+
+    private func SiftUpPoolMax(dist[]float64, idx[]int32, val[]float64, index int32) {
+        var i = index
+        while i > 0 {
+            let parent = (i - 1) >> 1
+            if dist[i] > dist[parent] || (dist[i] == dist[parent] && idx[i] > idx[parent]) {
+                let td = dist[i]
+                dist[i] = dist[parent]
+                dist[parent] = td
+                let ti = idx[i]
+                idx[i] = idx[parent]
+                idx[parent] = ti
+                let tv = val[i]
+                val[i] = val[parent]
+                val[parent] = tv
+                i = parent
+            } else {
+                break
+            }
+        }
+    }
+
+    private func SiftDownPoolMax(dist[]float64, idx[]int32, val[]float64, index int32, size int32) {
+        var i = index
+        while true {
+            let left = (i << 1) + 1
+            if left >= size {
+                break
+            }
+            let right = left + 1
+            var largest = left
+            if right < size && (dist[right] > dist[left] || (dist[right] == dist[left] && idx[right] > idx[left])) {
+                largest = right
+            }
+            if dist[largest] > dist[i] || (dist[largest] == dist[i] && idx[largest] > idx[i]) {
+                let td = dist[i]
+                dist[i] = dist[largest]
+                dist[largest] = td
+                let ti = idx[i]
+                idx[i] = idx[largest]
+                idx[largest] = ti
+                let tv = val[i]
+                val[i] = val[largest]
+                val[largest] = tv
+                i = largest
+            } else {
+                break
+            }
+        }
     }
 
     // AWR weights exp(sign·(outcome − baseline)/τ) clipped at `clip`; τ is the training-slice outcome spread.
@@ -819,6 +905,10 @@ public shared class OutcomeHeads {
             }
         }
         norm = Math.Max(norm, 1e-9)
+        let u = [rank]float64
+        let s = [k]float64
+        let p = [k]float64
+        let gU = [rank]float64
         for i in rows {
             OperationScope.Check()
             let w = if let ws = weights {
@@ -826,17 +916,16 @@ public shared class OutcomeHeads {
             } else {
                 1.0
             }
-            let u = head.Project(head.Left, ds, x[i])
+            head.ProjectInto(head.Left, ds, x[i], u)
             if i == rows[0] {
                 OperationProbe.Reach("outcome")
             }
-            let s = [k]float64
             for o in 0 ... k {
                 s[o] = VectorMath.Dot64(u, v[o]) + head.Bias[0]
             }
-            let p = Prob.Softmax(s)
+            Prob.SoftmaxInto(s, 1.0, p)
             p[labels[i]] -= 1.0
-            let gU = [rank]float64
+            Array.Clear(gU, 0, rank)
             for o in 0 ... k {
                 let d = p[o] * w / norm
                 gBias[0] += d

@@ -555,6 +555,45 @@ public class OutcomeTests {
         Assert.Equal(8L, FileInfo(Path.Combine(dir, "vectors.f32")).Length)
     }
 
+    @Fact
+    public func BoundedHeapTopKPreservesExactOrderingAndTieBreaking() {
+        // InMemoryOutcomeStore.Search: smallest (distance, insertion position) wins.
+        let store = InMemoryOutcomeStore(Tag(2))
+        store.Add("p0", "a", []float32{0, 1}, 10.0)
+        store.Add("p1", "a", []float32{0, -1}, 20.0)
+        store.Add("p2", "a", []float32{1, 0}, 30.0)
+        store.Add("p3", "a", []float32{0, 1}, 40.0)
+        store.Add("p4", "a", []float32{-1, 0}, 50.0)
+        let hits = store.Search([][]float32{[]float32{1, 0}}, []string{"a"}, 3, nil, false)["a"][0]
+        Assert.Equal(3, hits.Length)
+        Assert.Equal("p2", hits[0].Id)
+        Assert.Equal("p0", hits[1].Id)
+        Assert.Equal("p1", hits[2].Id)
+
+        // ComputeMemoryPolicy pooled baseline: ties keep earlier option/case order.
+        store.Add("q0", "b", []float32{0, 1}, 100.0)
+        store.Add("q1", "b", []float32{0, -1}, 200.0)
+        let policy = OutcomeHeads.ComputeMemoryPolicy(store, [][]float32{[]float32{1, 0}}, []string{"a", "b"}, 2)
+        // Distances for option a: p2(0, 30), p0(2, 10); option b: q0(2, 100), q1(2, 200). Top-2 = p2(30) + p0(10) -> mean 20.
+        Assert.Equal(20.0, policy.Baseline[0], 10)
+
+        // NearestReference: largest (cosine score, index) wins on ties.
+        let service = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2))
+        let rows = [][]float32{[]float32{0, 1}, []float32{0, -1}, []float32{1, 0}, []float32{0, 1}, []float32{-1, 0}}
+        let ids = []string{"r0", "r1", "r2", "r3", "r4"}
+        let outcomes = Js.Parse("[\"east\",\"west\",\"east\",\"west\",\"east\"]")
+        let indexHandle = service.RegisterIndex(Js.FromMatrix(rows), Js.FromStrings(ids), outcomes)
+        let req = Js.Parse(
+            "{\"state\":[1,0],\"questions\":{\"q\":{\"type\":\"NearestReference\",\"index_ref\":\"$indexHandle\",\"k\":3}}}"
+        )
+        let ans = service.Decide(req)["answers"]!!["q"]!!
+        let ev = Js.Arr(ans["evidence_ids"])!!
+        Assert.Equal(3, ev.Count)
+        Assert.Equal("r2", Js.Str(ev[0]))
+        Assert.Equal("r3", Js.Str(ev[1]))
+        Assert.Equal("r1", Js.Str(ev[2]))
+    }
+
     private func Tag(dims int32) VectorTag -> VectorTag(
         "experimental:test",
         "0123456789abcdef0123456789abcdef01234567",
