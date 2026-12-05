@@ -91,61 +91,92 @@ public shared class Prob {
         }
     }
 
+    private const InvSqrt2 float64 = 0.70710678118654752440
+    private const InvSqrt2Pi float64 = 0.39894228040143267794
+    private const InvSqrtPi float64 = 0.56418958354775628695
+
     // Exact GELU, x * Phi(x), matching torch.nn.GELU() with approximate='none'.
     public func Gelu(x float64) float64 {
-        return 0.5 * x * (1.0 + Erf(x / Math.Sqrt(2.0)))
+        return 0.5 * x * (1.0 + Erf(x * InvSqrt2))
+    }
+
+    internal func GeluWithCdf(x float64)(float64, float64) {
+        let cdf = 0.5 * (1.0 + Erf(x * InvSqrt2))
+        return (x * cdf, cdf)
     }
 
     // d/dx GELU(x) = Phi(x) + x * phi(x).
     public func GeluGrad(x float64) float64 {
-        let cdf = 0.5 * (1.0 + Erf(x / Math.Sqrt(2.0)))
-        let pdf = Math.Exp(-0.5 * x * x) / Math.Sqrt(2.0 * Math.PI)
+        let cdf = 0.5 * (1.0 + Erf(x * InvSqrt2))
+        return GeluGradFromCdf(x, cdf)
+    }
+
+    internal func GeluGradFromCdf(x float64, cdf float64) float64 {
+        let pdf = Math.Exp(-0.5 * x * x) * InvSqrt2Pi
         return cdf + x * pdf
     }
 
-    // Error function to ~1e-15: Taylor series for |x| < 3, continued fraction for erfc beyond.
+    // Error function to ~1e-15 using Cody's piecewise rational Chebyshev approximation (Algorithm 715).
     public func Erf(x float64) float64 {
-        if Double.IsNaN(x) {
+        if Double.IsNaN(x) || x == 0.0 {
             return x
         }
         let ax = Math.Abs(x)
-        if ax < 3.0 {
-            var term = ax
-            var sum = ax
-            let x2 = ax * ax
-            var n = 0
-            while Math.Abs(term) > 1e-17 * Math.Abs(sum) && n < 200 {
-                n += 1
-                term *= -x2 / float64(n)
-                sum += term / float64(2 * n + 1)
-            }
-            let r = 2.0 / Math.Sqrt(Math.PI) * sum
-            return if x < 0.0 {
-                -r
-            } else {
-                r
-            }
+        var result = 1.0
+        if ax <= 0.46875 {
+            let y = ax * ax
+            var xnum = 1.85777706184603153e-1 * y
+            var xden = y
+            xnum = (xnum + 3.16112374387056560e00) * y
+            xden = (xden + 2.36012909523441209e01) * y
+            xnum = (xnum + 1.13864154151050156e02) * y
+            xden = (xden + 2.44024637934444173e02) * y
+            xnum = (xnum + 3.77485237685302021e02) * y
+            xden = (xden + 1.28261652607737228e03) * y
+            result = ax * (xnum + 3.20937758913846947e03) / (xden + 2.84423683343917062e03)
+        } else if ax <= 4.0 {
+            var xnum = 2.15311535474403846e-8 * ax
+            var xden = ax
+            xnum = (xnum + 5.64188496988670089e-1) * ax
+            xden = (xden + 1.57449261107098347e01) * ax
+            xnum = (xnum + 8.88314979438837594e00) * ax
+            xden = (xden + 1.17693950891312499e02) * ax
+            xnum = (xnum + 6.61191906371416295e01) * ax
+            xden = (xden + 5.37181101862009858e02) * ax
+            xnum = (xnum + 2.98635138197400131e02) * ax
+            xden = (xden + 1.62138957456669019e03) * ax
+            xnum = (xnum + 8.81952221241769090e02) * ax
+            xden = (xden + 3.29079923573345963e03) * ax
+            xnum = (xnum + 1.71204761263407058e03) * ax
+            xden = (xden + 4.36261909014324716e03) * ax
+            xnum = (xnum + 2.05107837782607147e03) * ax
+            xden = (xden + 3.43936767414372164e03) * ax
+            let erfc = (xnum + 1.23033935479799725e03) / (xden + 1.23033935480374942e03)
+            let ysq = Math.Truncate(ax * 16.0) / 16.0
+            let del = (ax - ysq) * (ax + ysq)
+            result = 1.0 - Math.Exp(-ysq * ysq) * Math.Exp(-del) * erfc
+        } else if ax < 27.0 {
+            let y = 1.0 / (ax * ax)
+            var xnum = 1.63153871373020978e-2 * y
+            var xden = y
+            xnum = (xnum + 3.05326634961232344e-1) * y
+            xden = (xden + 2.56852019228982242e00) * y
+            xnum = (xnum + 3.60344899949804439e-1) * y
+            xden = (xden + 1.87295284992346047e00) * y
+            xnum = (xnum + 1.25781726111229246e-1) * y
+            xden = (xden + 5.27905102951428412e-1) * y
+            xnum = (xnum + 1.60837851487422766e-2) * y
+            xden = (xden + 6.05183413124413191e-2) * y
+            let frac = y * (xnum + 6.58749161529837803e-4) / (xden + 2.33520497626869185e-3)
+            let ysq = Math.Truncate(ax * 16.0) / 16.0
+            let del = (ax - ysq) * (ax + ysq)
+            let erfc = Math.Exp(-ysq * ysq) * Math.Exp(-del) * (InvSqrtPi - frac) / ax
+            result = 1.0 - erfc
         }
-        if ax > 27.0 {
-            return if x < 0.0 {
-                -1.0
-            } else {
-                1.0
-            }
-        }
-        // erfc(x) = exp(-x^2)/sqrt(pi) * 1/(x + 1/2/(x + 1/(x + 3/2/(x + ...)))) evaluated bottom-up.
-        var f = ax
-        var k = 60
-        while k >= 1 {
-            f = ax + float64(k) * 0.5 / f
-            k -= 1
-        }
-        let erfc = Math.Exp(-ax * ax) / Math.Sqrt(Math.PI) / f
-        let r = 1.0 - erfc
         return if x < 0.0 {
-            -r
+            -result
         } else {
-            r
+            result
         }
     }
 
