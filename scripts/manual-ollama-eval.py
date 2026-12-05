@@ -339,9 +339,10 @@ def build_server(dotnet: str, env: dict[str, str]) -> Path:
 class OllamaEmbedder:
     """Thin batched client for Ollama's /api/embed with in-memory memoization."""
 
-    def __init__(self, ollama_url: str, model: str) -> None:
+    def __init__(self, ollama_url: str, model: str, prompt_prefix: str = "") -> None:
         self.base_url = ollama_url.rstrip("/")
         self.model = model
+        self.prompt_prefix = prompt_prefix
         self._cache: dict[str, list[float]] = {}
         self.embed_calls = 0
         self.embed_ms = 0.0
@@ -353,10 +354,13 @@ class OllamaEmbedder:
             raise RuntimeError(f"Ollama /api/tags returned HTTP {st}: {text}")
         installed = [m.get("name", "") for m in json.loads(text).get("models", [])]
         if self.model not in installed:
-            raise RuntimeError(
-                f"Ollama model '{self.model}' not found. Installed: {', '.join(installed)}. "
-                f"Pull with `ollama pull {self.model}`."
-            )
+            if ":" not in self.model and f"{self.model}:latest" in installed:
+                self.model = f"{self.model}:latest"
+            else:
+                raise RuntimeError(
+                    f"Ollama model '{self.model}' not found. Installed: {', '.join(installed)}. "
+                    f"Pull with `ollama pull {self.model}`."
+                )
 
     def embed_many(self, texts: list[str]) -> list[list[float]]:
         missing: list[str] = []
@@ -367,10 +371,11 @@ class OllamaEmbedder:
                 seen.add(t)
         for offset in range(0, len(missing), 32):
             batch = missing[offset : offset + 32]
+            inputs = [f"{self.prompt_prefix}{t}" for t in batch] if self.prompt_prefix else batch
             st, _, text, ms = http_request(
                 "POST",
                 f"{self.base_url}/api/embed",
-                {"model": self.model, "input": batch},
+                {"model": self.model, "input": inputs},
                 timeout=120.0,
             )
             if st != 200:
@@ -1245,7 +1250,12 @@ def main() -> int:
     parser.add_argument(
         "--allow-mismatched-venn1-embeddings",
         action="store_true",
-        help="Allow running a learned venn-1 head with non-embeddinggemma Ollama embeddings (not coordinate-compatible)",
+        help="Acknowledge that Ollama embeddings do not carry verified google/embeddinggemma-2 provenance when using --head-dir or --download-head",
+    )
+    parser.add_argument(
+        "--prompt-prefix",
+        default=None,
+        help="Optional prompt prefix prepended before embedding text (defaults to 'task: classification | query: ' for venn-1 head, empty for --heuristic)",
     )
     parser.add_argument("--heuristic", action="store_true", help="Force uncalibrated heuristic centered-cosine head")
     parser.add_argument("--skip-build", action="store_true", help="Reuse existing Release Hyperplane.Server binary")
@@ -1263,23 +1273,33 @@ def main() -> int:
     else:
         server_bin = build_server(dotnet, env)
 
-    embedder = OllamaEmbedder(args.ollama_url, args.model)
-    embedder.verify_available()
-
     head_args: list[str] = []
     head_label = "heuristic"
-    if args.head_dir or args.download_head:
-        if not args.model.lower().startswith("embeddinggemma") and not args.allow_mismatched_venn1_embeddings:
+    if args.heuristic:
+        head_args = ["--heuristic"]
+        head_label = "heuristic"
+    elif args.head_dir or args.download_head:
+        if not args.allow_mismatched_venn1_embeddings:
             raise ValueError(
-                f"Learned venn-1 head requires google/embeddinggemma-2 embeddings, not '{args.model}'. "
-                "Use --heuristic for arbitrary 768-d Ollama embedding models, or pass "
-                "--allow-mismatched-venn1-embeddings to override."
+                f"Learned venn-1 head requires verified google/embeddinggemma-2 embeddings; Ollama model '{args.model}' "
+                "does not verify model revision provenance. Use --heuristic for arbitrary 768-d Ollama models, "
+                "or pass --allow-mismatched-venn1-embeddings to explicitly opt in."
             )
-        head_args = ["--head-dir", args.head_dir] if args.head_dir else ["--download-head"]
+        if args.head_dir:
+            head_args += ["--head-dir", args.head_dir]
+        if args.download_head:
+            head_args += ["--download-head"]
         head_label = "venn-1"
     else:
         head_args = ["--heuristic"]
         head_label = "heuristic"
+
+    prompt_prefix = args.prompt_prefix
+    if prompt_prefix is None:
+        prompt_prefix = "task: classification | query: " if head_label == "venn-1" else ""
+
+    embedder = OllamaEmbedder(args.ollama_url, args.model, prompt_prefix=prompt_prefix)
+    embedder.verify_available()
 
     reports: list[EvalReport] = [run_vector_eval(server_bin, embedder, head_args, head_label, env)]
     if not args.skip_deterministic:
