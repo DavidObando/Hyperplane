@@ -6,10 +6,10 @@ import System.IO
 
 // Option centroid centering (Venn `prewarm`): subtract the option centroid from the question and every option,
 // then unit-normalize both.
-public data class Prewarmed(Question []float32, Options [][]float32, Centroid []float64)
+public data class Prewarmed(Question[]float32, Options[][]float32, Centroid[]float64)
 
 public shared class Prewarm {
-    public func Apply(question []float32, options [][]float32) Prewarmed {
+    public func Apply(question[]float32, options[][]float32) Prewarmed {
         let centroid = VectorMath.Centroid(options)
         let centered = [options.Length][]float32
         for i in 0 ... options.Length {
@@ -18,7 +18,7 @@ public shared class Prewarm {
         return Prewarmed(Center(question, centroid), centered, centroid)
     }
 
-    private func Center(v []float32, centroid []float64) []float32 {
+    private func Center(v[]float32, centroid[]float64)[]float32 {
         let r = [v.Length]float64
         for j in 0 ... v.Length {
             r[j] = float64(v[j]) - centroid[j]
@@ -36,20 +36,26 @@ public class CosineAbstentionHead {
     public var Temperature float64
     public var NoneIntercept float64
     // First layer weight, row-major [Hidden, 2·Dimensions] (torch `none.0.weight`).
-    public let W1 []float32
-    public let B1 []float32
+    public let W1[]float32
+    public let B1[]float32
     // Second layer weight [Hidden] (torch `none.2.weight`).
-    public let W2 []float32
+    public let W2[]float32
     public var B2 float32
 
     public init(temperature float64, noneLogit float64, dimensions int32 = 768, hidden int32 = 512) {
         if !(temperature > 0) || !Double.IsFinite(temperature) || !Double.IsFinite(noneLogit) {
             throw ArgumentException("Head temperature must be finite and positive")
         }
+        if dimensions < 1 || hidden < 1 {
+            throw ArgumentOutOfRangeException("dimensions", "Head dimensions and hidden size must be positive")
+        }
         Dimensions = dimensions
         Hidden = hidden
         Temperature = temperature
         NoneIntercept = noneLogit / temperature
+        if !Double.IsFinite(NoneIntercept) {
+            throw ArgumentException("Head none logit divided by temperature must be finite")
+        }
         W1 = [hidden * 2 * dimensions]float32
         B1 = [hidden]float32
         W2 = [hidden]float32
@@ -75,21 +81,37 @@ public class CosineAbstentionHead {
         // Loads `none.0.*`, `none.2.*`, `temperature` and `none_intercept` from safetensors weights.
         public func FromTensors(tensors Dictionary[string, SafeTensor]) CosineAbstentionHead {
             let w1 = Require(tensors, "none.0.weight")
-            if w1.Shape.Length != 2 || w1.Shape[1] % 2 != 0 {
+            if w1.Shape.Length != 2 ||
+                w1.Shape[0] < 1 ||
+                w1.Shape[1] < 2 ||
+                w1.Shape[1] % 2 != 0 ||
+                w1.Shape[0] > int64(Int32.MaxValue) ||
+                w1.Shape[1] > int64(Int32.MaxValue) {
                 throw InvalidDataException("none.0.weight must be [hidden, 2·dimensions]")
             }
             let hidden = int32(w1.Shape[0])
             let dims = int32(w1.Shape[1] / 2)
-            let temperature = float64(Require(tensors, "temperature").Data[0])
-            let intercept = float64(Require(tensors, "none_intercept").Data[0])
-            let head = CosineAbstentionHead(temperature, intercept * temperature, dims, hidden)
+            if int64(hidden) * 2L * int64(dims) > int64(Array.MaxLength) {
+                throw InvalidDataException("none.0.weight exceeds maximum supported size")
+            }
+            let tempTensor = Require(tensors, "temperature")
+            let interceptTensor = Require(tensors, "none_intercept")
+            if tempTensor.Data.Length != 1 || interceptTensor.Data.Length != 1 {
+                throw InvalidDataException("Head scalar tensors must each contain one value")
+            }
+            let temperature = float64(tempTensor.Data[0])
+            let intercept = float64(interceptTensor.Data[0])
+            if !(temperature > 0) || !Double.IsFinite(temperature) || !Double.IsFinite(intercept) {
+                throw InvalidDataException("Head temperature must be positive and finite and none_intercept finite")
+            }
+            let head = CosineAbstentionHead(temperature, 0.0, dims, hidden)
             head.NoneIntercept = intercept
             Fill(head.W1, w1.Data, "none.0.weight")
             Fill(head.B1, Require(tensors, "none.0.bias").Data, "none.0.bias")
             Fill(head.W2, Require(tensors, "none.2.weight").Data, "none.2.weight")
             let b2 = Require(tensors, "none.2.bias").Data
-            if b2.Length != 1 {
-                throw InvalidDataException("none.2.bias must have one value")
+            if b2.Length != 1 || !Single.IsFinite(b2[0]) {
+                throw InvalidDataException("none.2.bias must have one finite value")
             }
             head.B2 = b2[0]
             return head
@@ -102,9 +124,12 @@ public class CosineAbstentionHead {
             throw InvalidDataException("Missing head tensor '$name'")
         }
 
-        private func Fill(target []float32, source []float32, name string) {
+        private func Fill(target[]float32, source[]float32, name string) {
             if target.Length != source.Length {
                 throw InvalidDataException("Head tensor '$name' has the wrong size")
+            }
+            if !VectorMath.IsFinite(source) {
+                throw InvalidDataException("Head tensor '$name' must contain finite values")
             }
             Array.Copy(source, target, source.Length)
         }
@@ -122,7 +147,7 @@ public class CosineAbstentionHead {
     }
 
     public func Clone() CosineAbstentionHead {
-        let c = CosineAbstentionHead(Temperature, NoneIntercept * Temperature, Dimensions, Hidden)
+        let c = CosineAbstentionHead(Temperature, 0.0, Dimensions, Hidden)
         c.NoneIntercept = NoneIntercept
         Array.Copy(W1, c.W1, W1.Length)
         Array.Copy(B1, c.B1, B1.Length)
@@ -131,19 +156,19 @@ public class CosineAbstentionHead {
         return c
     }
 
-    private func Copy(a []float32) []float32 {
+    private func Copy(a[]float32)[]float32 {
         let r = [a.Length]float32
         Array.Copy(a, r, a.Length)
         return r
     }
 
     // Prewarms options once and precomputes the question part of the abstention MLP.
-    public func Prepare(question []float32, options [][]float32, calibrationTemperature float64 = 1.0) PreparedQuestion {
+    public func Prepare(question[]float32, options[][]float32, calibrationTemperature float64 = 1.0) PreparedQuestion {
         return PreparedQuestion(this, question, options, calibrationTemperature)
     }
 
     // Logits for one unit-norm state: one per option, then "none".
-    public func Logits(state []float32, question []float32, options [][]float32) []float64 {
+    public func Logits(state[]float32, question[]float32, options[][]float32)[]float64 {
         return Prepare(question, options).Logits(state)
     }
 }
@@ -152,14 +177,19 @@ public class CosineAbstentionHead {
 // (Venn `PreparedQuestion`).
 public class PreparedQuestion : IChoiceScorer {
     public let Head CosineAbstentionHead
-    public let Options [][]float32
-    public let Question []float32
+    public let Options[][]float32
+    public let Question[]float32
     public let CalibrationTemperature float64
     // W1[:, d:2d]·q + b1, one value per hidden unit.
-    public let QuestionBias []float64
+    public let QuestionBias[]float64
     private let mlp bool
 
-    public init(head CosineAbstentionHead, question []float32, options [][]float32, calibrationTemperature float64 = 1.0) {
+    public init(
+        head CosineAbstentionHead,
+        question[]float32,
+        options[][]float32,
+        calibrationTemperature float64 = 1.0
+    ) {
         if !(calibrationTemperature > 0) || !Double.IsFinite(calibrationTemperature) {
             throw ArgumentException("Calibration temperature must be finite and positive")
         }
@@ -193,7 +223,12 @@ public class PreparedQuestion : IChoiceScorer {
     public prop OptionCount int32 -> Options.Length
 
     // Returns option logits followed by the "none" logit for a unit-norm state.
-    public func Logits(state []float32) []float64 {
+    public func Logits(state[]float32)[]float64 {
+        if state.Length != Head.Dimensions {
+            throw ArgumentException(
+                "State dimension (${state.Length}) does not match head dimensions (${Head.Dimensions})"
+            )
+        }
         let k = Options.Length
         let out = [k + 1]float64
         for i in 0 ... k {
@@ -203,7 +238,12 @@ public class PreparedQuestion : IChoiceScorer {
         return out
     }
 
-    public func NoneLogit(state []float32) float64 {
+    public func NoneLogit(state[]float32) float64 {
+        if state.Length != Head.Dimensions {
+            throw ArgumentException(
+                "State dimension (${state.Length}) does not match head dimensions (${Head.Dimensions})"
+            )
+        }
         var none = Head.NoneIntercept
         if mlp {
             let d = Head.Dimensions
@@ -222,7 +262,7 @@ public class PreparedQuestion : IChoiceScorer {
         return none
     }
 
-    public func LogitsBatch(states [][]float32) [][]float64 {
+    public func LogitsBatch(states[][]float32)[][]float64 {
         let rows = [states.Length][]float64
         for r in 0 ... states.Length {
             rows[r] = Logits(states[r])
@@ -231,7 +271,7 @@ public class PreparedQuestion : IChoiceScorer {
     }
 
     // Unit-normalizes each row and returns softmax(logits / temperature); default temperature is the calibration one.
-    public func Probabilities(states [][]float32, temperature float64? = nil) [][]float64 {
+    public func Probabilities(states[][]float32, temperature float64? = nil)[][]float64 {
         let t = temperature ?? CalibrationTemperature
         if !(t > 0) || !Double.IsFinite(t) {
             throw ArgumentException("Calibration temperature must be finite and positive")

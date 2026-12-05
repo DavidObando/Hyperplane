@@ -31,6 +31,11 @@ public class HeadBundle {
         baselineNoneLogit float64,
         isHeuristic bool
     ) {
+        if !(choiceTemperature > 0) || !Double.IsFinite(choiceTemperature) ||
+            !(baselineTemperature > 0) ||
+            !Double.IsFinite(baselineTemperature) || !Double.IsFinite(baselineNoneLogit) {
+            throw ArgumentException("Head bundle temperatures must be finite and positive and none logit finite")
+        }
         Directory = directory
         Head = head
         ChoiceTemperature = choiceTemperature
@@ -153,6 +158,10 @@ public class HeadBundle {
             ) else {
                 throw InvalidDataException("Head config is missing baseline or choice_temperature")
             }
+            if !(temperature > 0) || !Double.IsFinite(temperature) || !(choice > 0) || !Double.IsFinite(choice) ||
+                !Double.IsFinite(noneLogit) {
+                throw InvalidDataException("Head config temperatures must be finite and positive and none_logit finite")
+            }
             let tensors = SafeTensors.Parse(weightsBytes)
             let head = CosineAbstentionHead.FromTensors(tensors)
             if head.Dimensions != Venn1.Dimensions {
@@ -185,7 +194,11 @@ public class HeadBundle {
 public shared class HeadDownloader {
     public const Files string = "config.json,manifest.json,universal.safetensors"
 
-    public func Url(file string, revision string = Venn1.HeadRevision, repository string = Venn1.HeadRepository) string {
+    public func Url(
+        file string,
+        revision string = Venn1.HeadRevision,
+        repository string = Venn1.HeadRepository
+    ) string {
         return "https://huggingface.co/$repository/resolve/$revision/assets/$file"
     }
 
@@ -200,11 +213,17 @@ public shared class HeadDownloader {
     }
 
     // Downloads (if needed) and verifies the pinned venn-1 head, returning its directory.
-    public func DownloadAsync(directory string? = nil, client HttpClient? = nil, cancellationToken CancellationToken = default(CancellationToken)) Task[string] {
+    public func DownloadAsync(
+        directory string? = nil,
+        client HttpClient? = nil,
+        cancellationToken CancellationToken = default(CancellationToken)
+    ) Task[string] {
         return DownloadCore(directory ?? DefaultDirectory(), client, cancellationToken)
     }
 
-    private async func DownloadCore(target string, client HttpClient?, cancellationToken CancellationToken) Task[string] {
+    private async func DownloadCore(target string, client HttpClient?, cancellationToken CancellationToken) Task[
+        string
+    ] {
         System.IO.Directory.CreateDirectory(target)
         let http = client ?? HttpClient()
         for file in Files.Split(',') {
@@ -217,7 +236,7 @@ public shared class HeadDownloader {
             await File.WriteAllBytesAsync(tmp, bytes, cancellationToken)
             File.Move(tmp, path, true)
         }
-        for file in []string{"config.json", "universal.safetensors"} {
+        for file in[]string{"config.json", "universal.safetensors"} {
             if Hashing.Sha256File(Path.Combine(target, file)) != PinnedDigest(file) {
                 throw InvalidDataException("Downloaded head file $file does not match the pinned SHA-256")
             }
@@ -240,7 +259,11 @@ public shared class HeadDownloader {
 // Post-hoc temperature scaling (Venn `fit_temperature`): minimize cross-entropy of logits / exp(clamp(log_t, -5, 5))
 // by L-BFGS from log_t = 0.
 public shared class TemperatureCalibration {
-    public func Fit(logits [][]float64, targets []int32, cancellationToken CancellationToken = default(CancellationToken)) float64 {
+    public func Fit(
+        logits[][]float64,
+        targets[]int32,
+        cancellationToken CancellationToken = default(CancellationToken)
+    ) float64 {
         using let operation = OperationScope.Enter(cancellationToken)
         if logits.Length != targets.Length || logits.Length == 0 {
             throw ArgumentException("Temperature fitting needs one target per logit row")
@@ -263,39 +286,42 @@ public shared class TemperatureCalibration {
         opt.History = 100
         opt.ToleranceGrad = 1e-7
         opt.ToleranceChange = 1e-9
-        opt.Minimize(x, (p, g) -> {
-            let raw = p[0]
-            let logT = Math.Clamp(raw, -5.0, 5.0)
-            let t = Math.Exp(logT)
-            var loss = 0.0
-            var dLossDInvT = 0.0
-            for r in 0 ... logits.Length {
-                OperationScope.Check()
-                let row = logits[r]
-                let scaled = [row.Length]float64
-                for i in 0 ... row.Length {
-                    scaled[i] = row[i] / t
-                }
-                let lse = Prob.LogSumExp(scaled)
-                loss += lse - scaled[targets[r]]
-                var expected = 0.0
-                for i in 0 ... row.Length {
-                    let probability = Math.Exp(scaled[i] - lse)
-                    if probability > 0 {
-                        expected += probability * row[i]
+        opt.Minimize(
+            x,
+            (p, g) -> {
+                let raw = p[0]
+                let logT = Math.Clamp(raw, -5.0, 5.0)
+                let t = Math.Exp(logT)
+                var loss = 0.0
+                var dLossDInvT = 0.0
+                for r in 0 ... logits.Length {
+                    OperationScope.Check()
+                    let row = logits[r]
+                    let scaled = [row.Length]float64
+                    for i in 0 ... row.Length {
+                        scaled[i] = row[i] / t
                     }
+                    let lse = Prob.LogSumExp(scaled)
+                    loss += lse - scaled[targets[r]]
+                    var expected = 0.0
+                    for i in 0 ... row.Length {
+                        let probability = Math.Exp(scaled[i] - lse)
+                        if probability > 0 {
+                            expected += probability * row[i]
+                        }
+                    }
+                    dLossDInvT += expected - row[targets[r]]
                 }
-                dLossDInvT += expected - row[targets[r]]
+                let n = float64(logits.Length)
+                // d(1/t)/d(logT) = -1/t; the clamp has zero gradient outside [-5, 5].
+                g[0] = if raw < -5.0 || raw > 5.0 {
+                    0.0
+                } else {
+                    -dLossDInvT / t / n
+                }
+                return loss / n
             }
-            let n = float64(logits.Length)
-            // d(1/t)/d(logT) = -1/t; the clamp has zero gradient outside [-5, 5].
-            g[0] = if raw < -5.0 || raw > 5.0 {
-                0.0
-            } else {
-                -dLossDInvT / t / n
-            }
-            return loss / n
-        })
+        )
         return Math.Exp(Math.Clamp(x[0], -5.0, 5.0))
     }
 }

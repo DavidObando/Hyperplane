@@ -26,7 +26,10 @@ public class FamilyCompatibilityTests {
             Assert.Null(service.Calibration("generic"))
             Assert.NotEqual(identity, Js.Str(service.Decide(request)["answers"]!!["q"]!!["scorer_identity"]))
         }
-        Assert.Equal(2.0, DecisionService(HeadBundle.Heuristic(2), home: home, profile: profile).Calibration("generic")!!)
+        Assert.Equal(
+            2.0,
+            DecisionService(HeadBundle.Heuristic(2), home: home, profile: profile).Calibration("generic")!!
+        )
         let oldConfiguration = JsonObject()
         oldConfiguration["format"] = "hyperplane-generic-configuration-v1"
         oldConfiguration["head"] = FamilyIdentity.GenericHead(original.Bundle.Head)
@@ -40,7 +43,10 @@ public class FamilyCompatibilityTests {
         File.WriteAllText(path, CanonicalJson.Serialize(oldCalibrations))
         Assert.Null(DecisionService(HeadBundle.Heuristic(2), home: home, profile: profile).Calibration("generic"))
         File.WriteAllText(path, "{\"generic/Choice\":2.0}")
-        Assert.Equal(2.0, DecisionService(HeadBundle.Heuristic(2), home: home, profile: profile).Calibration("generic")!!)
+        Assert.Equal(
+            2.0,
+            DecisionService(HeadBundle.Heuristic(2), home: home, profile: profile).Calibration("generic")!!
+        )
     }
 
     @Fact
@@ -78,7 +84,8 @@ public class FamilyCompatibilityTests {
             let regression = (original.Family("ridge") as IRegressionFamily)!!
             Assert.Equal(
                 "embedder_revision",
-                Assert.Throws[ContractError](() -> service.RegressionAnswers(regression, [][]float32{[]float32{1, 0}})).Code
+                Assert.Throws[ContractError](() -> service.RegressionAnswers(regression, [][]float32{[]float32{1, 0}}))
+                    .Code
             )
         }
         Assert.Equal(4, DecisionService(HeadBundle.Heuristic(2), home: home, profile: profile).FamilyNames.Length)
@@ -100,8 +107,16 @@ public class FamilyCompatibilityTests {
         }
         let tag = VectorTag(profile.Id, profile.Revision, "text-classification", 2)
         let family = LinearChoiceFamily.Fit(
-            "old", tag, vectors, targets, []string{"a", "b"},
-            [][]float32{[]float32{1, 0}, []float32{0, 1}}, 0, nil, nil, 2
+            "old",
+            tag,
+            vectors,
+            targets,
+            []string{"a", "b"},
+            [][]float32{[]float32{1, 0}, []float32{0, 1}},
+            0,
+            nil,
+            nil,
+            2
         )
         let identity = family.Identity
         let store = FamilyStore(Path.Combine(home, "registry", "families"))
@@ -429,5 +444,70 @@ public class FamilyCompatibilityTests {
                 .Length
         )
         Assert.Empty(Directory.GetFiles(directory, "*.invalid"))
+    }
+
+    @Fact
+    public func FamilyLoadersRejectMalformedManifestsNonfiniteWeightsAndOverflow() {
+        let dir = Fixture.TempDir()
+        try {
+            let tag = VectorTag("experimental:test", "0123456789abcdef0123456789abcdef01234567", "unit", 2)
+            // LinearChoiceFamily.Load rejects mismatched dims, non-positive temp, duplicate labels, and NaN weights.
+            let nanWeights = []float64{Double.NaN, 0.0, 0.0, 0.0, 0.0, 0.0}
+            let basePath = Path.Combine(dir, "lin")
+            let sha = FamilyArrays.WriteFloat64(basePath + LinearChoiceFamily.WeightsSuffix, nanWeights)
+            let linManifest = Js.Parse(
+                "{\"name\":\"lin\",\"objective\":\"choice\",\"form\":\"linear\",\"labels\":[\"a\",\"b\"],\"options\":[[1,0],[0,1]],\"temperature\":1.0,\"calibrated\":false,\"report\":{},\"weights\":{\"classes\":2,\"dimensions\":2,\"sha256\":\"$sha\"}}"
+            )!!.AsObject()
+            linManifest["tag"] = tag.ToJson()
+            Assert.Throws[InvalidDataException](() -> LinearChoiceFamily.Load(linManifest, basePath))
+
+            let badTemp = linManifest.DeepClone().AsObject()
+            badTemp["temperature"] = 0.0
+            Assert.Throws[InvalidDataException](() -> LinearChoiceFamily.Load(badTemp, basePath))
+
+            let dupLabels = linManifest.DeepClone().AsObject()
+            dupLabels["labels"] = Js.Parse("[\"a\",\"a\"]")
+            Assert.Throws[InvalidDataException](() -> LinearChoiceFamily.Load(dupLabels, basePath))
+
+            let badDims = linManifest.DeepClone().AsObject()
+            badDims["weights"]!!["dimensions"] = 3
+            Assert.Throws[InvalidDataException](() -> LinearChoiceFamily.Load(badDims, basePath))
+
+            // RegressionFamily.Load rejects bad intercept shape and shape-product overflow.
+            let regBase = Path.Combine(dir, "reg")
+            let regSha = FamilyArrays.WriteFloat64(regBase + RegressionFamily.WeightsSuffix, []float64{1.0, 2.0})
+            let badIntercept = Js.Parse(
+                "{\"name\":\"reg\",\"objective\":\"regress\",\"form\":\"ridge\",\"extended\":false,\"inputs\":[],\"report\":{},\"head_scalars\":{\"offsets\":[-1.0,1.0],\"calibrated\":false},\"weights\":{\"arrays\":[{\"name\":\"coef\",\"shape\":[2]},{\"name\":\"intercept\",\"shape\":[0]}],\"sha256\":\"$regSha\"}}"
+            )!!.AsObject()
+            badIntercept["tag"] = tag.ToJson()
+            Assert.Throws[InvalidDataException](() -> RegressionFamily.Load(badIntercept, regBase))
+
+            let regOverflow = Js.Parse(
+                "{\"name\":\"reg\",\"objective\":\"regress\",\"form\":\"ridge\",\"extended\":false,\"inputs\":[],\"report\":{},\"head_scalars\":{\"offsets\":[-1.0,1.0],\"calibrated\":false},\"weights\":{\"arrays\":[{\"name\":\"coef\",\"shape\":[65536,65536]}],\"sha256\":\"$regSha\"}}"
+            )!!.AsObject()
+            regOverflow["tag"] = tag.ToJson()
+            Assert.Throws[InvalidDataException](() -> RegressionFamily.Load(regOverflow, regBase))
+
+            // ResidualChoiceFamily.Load rejects missing manifest fields with InvalidDataException instead of NRE.
+            let scorer = ResidualChoiceScorer(true, 2, 2, 4)
+            let residualBase = Path.Combine(dir, "res")
+            SafeTensors.Write(residualBase + ".safetensors", scorer.ToTensors())
+            let resTensors = scorer.ToTensors()
+            resTensors.Sort((a, b) -> String.CompareOrdinal(a.Name, b.Name))
+            let resRows = [resTensors.Count][]float32
+            for i in 0 ... resTensors.Count {
+                resRows[i] = resTensors[i].Data
+            }
+            let resSha = FamilyIdentity.Float32RowsSha(resRows)
+            let resManifest = Js.Parse(
+                "{\"objective\":\"choice\",\"form\":\"residual\",\"low_rank\":true,\"dimensions\":2,\"rank\":2,\"hidden\":4,\"sha256\":\"$resSha\"}"
+            )!!.AsObject()
+            resManifest["tag"] = tag.ToJson()
+            Assert.Throws[InvalidDataException](
+                () -> ResidualChoiceFamily.Load(resManifest, residualBase, HeadBundle.Heuristic(2).Head)
+            )
+        } finally {
+            Directory.Delete(dir, true)
+        }
     }
 }
