@@ -230,18 +230,23 @@ public class PreparedQuestion : IChoiceScorer {
 
     // Returns option logits followed by the "none" logit for a unit-norm state.
     public func Logits(state[]float32)[]float64 {
+        let out = [Options.Length + 1]float64
+        LogitsInto(state, out)
+        return out
+    }
+
+    internal func LogitsInto(state[]float32, dest[]float64) {
         if state.Length != Head.Dimensions {
             throw ArgumentException(
                 "State dimension (${state.Length}) does not match head dimensions (${Head.Dimensions})"
             )
         }
         let k = Options.Length
-        let out = [k + 1]float64
+        let stateSpan = state.AsSpan()
         for i in 0 ... k {
-            out[i] = VectorMath.Dot(state, Options[i]) / Head.Temperature
+            dest[i] = VectorMath.DotSpan(stateSpan, Options[i].AsSpan()) / Head.Temperature
         }
-        out[k] = NoneLogit(state)
-        return out
+        dest[k] = NoneLogit(state)
     }
 
     public func NoneLogit(state[]float32) float64 {

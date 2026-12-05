@@ -3748,6 +3748,10 @@ public class DecisionService {
     ) sequence[string] {
         cancellationToken.ThrowIfCancellationRequested()
         let applicable = ApplicableScoped(r, tag, inputKind)
+        let logitLen = r.Labels.Length + 1
+        let logitsBuf = [logitLen]float64
+        let probsBuf = [logitLen]float64
+        let prepared = r.Scorer as PreparedQuestion
         var offset = 0
         while offset < rows.Length {
             using let operation = OperationScope.Enter(cancellationToken)
@@ -3761,13 +3765,13 @@ public class DecisionService {
             }
             for i in 0 ... count {
                 OperationScope.Check()
-                let row = ChoiceAnswerWithScoped(
-                    r,
-                    RowLogits(r.Scorer, rows[offset + i], r.Labels.Length + 1, normalized: true),
-                    applicable,
-                    inputKind,
-                    threshold
-                )
+                let logits = if let pq = prepared {
+                    pq.LogitsInto(rows[offset + i], logitsBuf)
+                    logitsBuf
+                } else {
+                    RowLogits(r.Scorer, rows[offset + i], logitLen, normalized: true)
+                }
+                let row = ChoiceAnswerWithScoped(r, logits, applicable, inputKind, threshold, probsBuf)
                 if let actual = reader {
                     row["reader_identity"] = actual.ToJson()
                 }
@@ -3885,12 +3889,17 @@ public class DecisionService {
         logits[]float64,
         applicable ScopedCalibration?,
         inputKind string,
-        threshold float64?
+        threshold float64?,
+        probsBuf[]?float64 = nil
     ) JsonObject {
-        let p = if let record = applicable {
-            ScopedProbabilities(logits, r, record)
+        var p[]float64
+        if let record = applicable {
+            p = ScopedProbabilities(logits, r, record)
+        } else if let buf = probsBuf {
+            Prob.SoftmaxInto(logits, r.Temperature, buf)
+            p = buf
         } else {
-            Prob.Softmax(logits, r.Temperature)
+            p = Prob.Softmax(logits, r.Temperature)
         }
         let row = Answer(
             p,
@@ -4042,69 +4051,172 @@ public class DecisionService {
         }
     }
 
-    // JsonNode's numeric equality can equate signed zero, which has observable canonical semantics.
+    // Single-pass structural equality preserving signed-zero distinctions, exact numeric values,
+    // and JsonObject PropertyNameCaseInsensitive semantics without allocating traversal buffers.
     private func SameContent(a JsonNode?, b JsonNode?) bool {
         OperationProbe.Reach("inline-plan-compare")
         OperationScope.Check()
-        if !JsonNode.DeepEquals(a, b) {
+        var visited = 0
+        return SameContentNode(a, b, 0, ref visited)
+    }
+
+    private func SameContentNode(a JsonNode?, b JsonNode?, depth int32, ref visited int32) bool {
+        visited += 1
+        if (visited & 127) == 0 {
+            OperationScope.Check()
+        }
+        if a == nil || b == nil {
+            return a == nil && b == nil
+        }
+        if depth > 512 {
             return false
         }
-        let left = List[JsonNode?]{a}
-        let right = List[JsonNode?]{b}
-        var visited = 0
-        while left.Count > 0 {
-            visited += 1
-            if visited % 128 == 0 {
-                OperationScope.Check()
+        let kindA = a.GetValueKind()
+        if kindA != b.GetValueKind() {
+            return false
+        }
+        switch kindA {
+            case JsonValueKind.True {
+                return true
             }
-            let i = left.Count - 1
-            let x = left[i]
-            let y = right[i]
-            left.RemoveAt(i)
-            right.RemoveAt(i)
-            if let obj = Js.Obj(x) {
-                let other = y!!.AsObject()
-                if (obj.Options?.PropertyNameCaseInsensitive ?? false) !=
-                (other.Options?.PropertyNameCaseInsensitive ?? false) {
+            case JsonValueKind.False {
+                return true
+            }
+            case JsonValueKind.Null {
+                return true
+            }
+            case JsonValueKind.String {
+                let sa = Js.Str(a)
+                let sb = Js.Str(b)
+                return sa != nil && sb != nil && String.Equals(sa, sb, StringComparison.Ordinal)
+            }
+            case JsonValueKind.Number {
+                return SameNumber(a.AsValue(), b.AsValue())
+            }
+            case JsonValueKind.Array {
+                let arrA = a.AsArray()
+                let arrB = b.AsArray()
+                let count = arrA.Count
+                if count != arrB.Count {
                     return false
                 }
-                let exactKeys = if obj.Options?.PropertyNameCaseInsensitive ?? false {
-                    HashSet[string](other.Select(kv -> kv.Key), StringComparer.Ordinal)
+                for j in 0 ... count {
+                    let itemA = arrA[j]
+                    let itemB = arrB[j]
+                    if let va = itemA as JsonValue, let vb = itemB as JsonValue {
+                        // Only fast-path typed CLR float32/float64 JsonValues; JsonElement-backed values
+                        // coerce via TryGetSingle/TryGetDouble and could round distinct parsed numbers.
+                        if !va.TryGetValue[JsonElement](out let ea) && !vb.TryGetValue[JsonElement](out let eb) {
+                            visited += 1
+                            if (visited & 127) == 0 {
+                                OperationScope.Check()
+                            }
+                            if va.TryGetValue[float32](out let fa) && vb.TryGetValue[float32](out let fb) {
+                                if Single.IsFinite(fa) && Single.IsFinite(fb) {
+                                    if BitConverter.SingleToInt32Bits(fa) != BitConverter.SingleToInt32Bits(fb) {
+                                        return false
+                                    }
+                                    continue
+                                }
+                            } else if va.TryGetValue[float64](out let da) && vb.TryGetValue[float64](out let db) {
+                                if Double.IsFinite(da) && Double.IsFinite(db) {
+                                    if BitConverter.DoubleToInt64Bits(da) != BitConverter.DoubleToInt64Bits(db) {
+                                        return false
+                                    }
+                                    continue
+                                }
+                            }
+                        }
+                    }
+                    if !SameContentNode(itemA, itemB, depth + 1, ref visited) {
+                        return false
+                    }
+                }
+                return true
+            }
+            case JsonValueKind.Object {
+                let objA = a.AsObject()
+                let objB = b.AsObject()
+                if objA.Count != objB.Count {
+                    return false
+                }
+                let ciA = objA.Options?.PropertyNameCaseInsensitive ?? false
+                let ciB = objB.Options?.PropertyNameCaseInsensitive ?? false
+                if ciA != ciB {
+                    return false
+                }
+                let exactKeys = if ciA {
+                    HashSet[string](objB.Select(kv -> kv.Key), StringComparer.Ordinal)
                 } else {
                     nil
                 }
-                for kv in obj {
-                    if !other.ContainsKey(kv.Key) || (exactKeys != nil && !exactKeys.Contains(kv.Key)) {
+                for kv in objA {
+                    if !objB.TryGetPropertyValue(kv.Key, out let otherVal) ||
+                        (exactKeys != nil && !exactKeys.Contains(kv.Key)) {
                         return false
                     }
-                    left.Add(kv.Value)
-                    right.Add(other[kv.Key])
-                }
-            } else if let array = Js.Arr(x) {
-                let other = y!!.AsArray()
-                for j in 0 ... array.Count {
-                    left.Add(array[j])
-                    right.Add(other[j])
-                }
-            } else if Js.Kind(x) == JsonValueKind.Number {
-                try {
-                    if BitConverter.DoubleToInt64Bits(Js.Num(x)!!) != BitConverter.DoubleToInt64Bits(Js.Num(y)!!) {
+                    if !SameContentNode(kv.Value, otherVal, depth + 1, ref visited) {
                         return false
                     }
-                } catch (Exception) {
-                    return false
                 }
+                return true
+            }
+            default {
+                return JsonNode.DeepEquals(a, b)
             }
         }
-        return true
+    }
+
+    private func SameNumber(va JsonValue, vb JsonValue) bool {
+        if !va.TryGetValue[JsonElement](out let ea) && !vb.TryGetValue[JsonElement](out let eb) {
+            if va.TryGetValue[float32](out let fa) && vb.TryGetValue[float32](out let fb) {
+                if Single.IsFinite(fa) && Single.IsFinite(fb) {
+                    return BitConverter.SingleToInt32Bits(fa) == BitConverter.SingleToInt32Bits(fb)
+                }
+            }
+            if va.TryGetValue[float64](out let da) && vb.TryGetValue[float64](out let db) {
+                if Double.IsFinite(da) && Double.IsFinite(db) {
+                    return BitConverter.DoubleToInt64Bits(da) == BitConverter.DoubleToInt64Bits(db)
+                }
+            }
+            if va.TryGetValue[int32](out let ia) && vb.TryGetValue[int32](out let ib) {
+                return ia == ib
+            }
+            if va.TryGetValue[int64](out let la) && vb.TryGetValue[int64](out let lb) {
+                return la == lb
+            }
+        }
+        try {
+            if !JsonNode.DeepEquals(va, vb) {
+                return false
+            }
+            let na = Js.Num(va)
+            let nb = Js.Num(vb)
+            if na == nil || nb == nil {
+                return false
+            }
+            return BitConverter.DoubleToInt64Bits(na) == BitConverter.DoubleToInt64Bits(nb)
+        } catch (Exception) {
+            return false
+        }
     }
 
     private func CheckExclusiveStateKeys(o JsonObject) {
         var kinds = 0
-        for key in[]string{"text", "texts", "vector", "vectors", "index_ref"} {
-            if o.ContainsKey(key) {
-                kinds += 1
-            }
+        if o.ContainsKey("text") {
+            kinds += 1
+        }
+        if o.ContainsKey("texts") {
+            kinds += 1
+        }
+        if o.ContainsKey("vector") {
+            kinds += 1
+        }
+        if o.ContainsKey("vectors") {
+            kinds += 1
+        }
+        if o.ContainsKey("index_ref") {
+            kinds += 1
         }
         if kinds > 1 {
             throw ContractError("state_shape", "Provide one kind of state")
@@ -4635,14 +4747,22 @@ public class DecisionService {
             let count = Math.Min(cap, values.Rows.Length)
             let applicable = ApplicableScoped(r, values.Tag, values.InputKind)
             let normalizedRows = index != nil
+            let logitLen = r.Labels.Length + 1
+            let logitsBuf = [logitLen]float64
+            let probsBuf = [logitLen]float64
+            let prepared = if normalizedRows {
+                r.Scorer as PreparedQuestion
+            } else {
+                nil
+            }
             for i in 0 ... count {
-                let row = ChoiceAnswerWithScoped(
-                    r,
-                    RowLogits(r.Scorer, values.Rows[i], r.Labels.Length + 1, normalized: normalizedRows),
-                    applicable,
-                    values.InputKind,
-                    threshold
-                )
+                let logits = if let pq = prepared {
+                    pq.LogitsInto(values.Rows[i], logitsBuf)
+                    logitsBuf
+                } else {
+                    RowLogits(r.Scorer, values.Rows[i], logitLen, normalized: normalizedRows)
+                }
+                let row = ChoiceAnswerWithScoped(r, logits, applicable, values.InputKind, threshold, probsBuf)
                 if i == 0 {
                     Served(events, Js.Str(Js.Get(question, "family")) ?? "", entry, r, row)
                 }

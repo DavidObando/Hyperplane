@@ -98,6 +98,73 @@ public class DecisionTests {
         request["questions"]!!["q"]!!["instructions_vec"]!![0] = Js.Parse("0.0")
         service.Decide(request)
         Assert.True(service.PrewarmCount > previous)
+
+        // Typed float32/float64 signed zeros and 64-bit integer precision boundaries must remain distinct.
+        let typedService = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2))
+        let typed = JsonObject()
+        typed["state"] = Js.FromVector([]float32{1, 0})
+        let q = JsonObject()
+        q["instructions_vec"] = Js.FromVector([]float32{-0.0f, 1.0f})
+        let optA = JsonObject()
+        optA["label"] = "a"
+        optA["vector"] = Js.FromVector([]float32{1, 0})
+        let optB = JsonObject()
+        optB["label"] = "b"
+        optB["vector"] = Js.FromVector([]float32{0, 1})
+        let opts = JsonArray()
+        Js.Add(opts, optA)
+        Js.Add(opts, optB)
+        q["options"] = opts
+        let qs = JsonObject()
+        qs["q"] = q
+        typed["questions"] = qs
+        typedService.Decide(typed)
+        let afterNegZeroF = typedService.PrewarmCount
+        typedService.Decide(typed)
+        Assert.Equal(afterNegZeroF, typedService.PrewarmCount)
+        q["instructions_vec"]!![0] = JsonValue.Create(0.0f)
+        typedService.Decide(typed)
+        Assert.True(typedService.PrewarmCount > afterNegZeroF)
+
+        let doubleService = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2))
+        q["instructions_vec"]!![0] = JsonValue.Create(-0.0)
+        doubleService.Decide(typed)
+        let afterNegZeroD = doubleService.PrewarmCount
+        q["instructions_vec"]!![0] = JsonValue.Create(0.0)
+        doubleService.Decide(typed)
+        Assert.True(doubleService.PrewarmCount > afterNegZeroD)
+
+        optA["label"] = JsonValue.Create(9007199254740992L)
+        let r1 = doubleService.Decide(typed)
+        Assert.NotNull(r1["answers"]!!["q"]!!["probabilities"]!!["9007199254740992"])
+        optA["label"] = JsonValue.Create(9007199254740993L)
+        let r2 = doubleService.Decide(typed)
+        Assert.NotNull(r2["answers"]!!["q"]!!["probabilities"]!!["9007199254740993"])
+        Assert.Null(r2["answers"]!!["q"]!!["probabilities"]!!["9007199254740992"])
+
+        // Parsed JsonElement numbers must not round to float32 during inline-plan cache comparisons.
+        let parsedService = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2))
+        let validThreshold = Js.Parse(
+            "{\"state\":[1,0],\"questions\":{\"q\":{\"threshold\":1.0,\"instructions_vec\":[1.0000000596046448,0.0],\"options\":[{\"label\":\"a\",\"vector\":[1,0]},{\"label\":\"b\",\"vector\":[0,1]}]}}}"
+        )!!
+        parsedService.Decide(validThreshold)
+        let beforeVectorChange = parsedService.PrewarmCount
+        let invalidThreshold = Js.Parse(
+            "{\"state\":[1,0],\"questions\":{\"q\":{\"threshold\":1.000000001,\"instructions_vec\":[1.0000000596046448,0.0],\"options\":[{\"label\":\"a\",\"vector\":[1,0]},{\"label\":\"b\",\"vector\":[0,1]}]}}}"
+        )!!
+        Assert.Equal("threshold", Assert.Throws[ContractError](() -> parsedService.Decide(invalidThreshold)).Code)
+        let subtleVector = Js.Parse(
+            "{\"state\":[1,0],\"questions\":{\"q\":{\"threshold\":1.0,\"instructions_vec\":[1.0000000596046449,0.0],\"options\":[{\"label\":\"a\",\"vector\":[1,0]},{\"label\":\"b\",\"vector\":[0,1]}]}}}"
+        )!!
+        parsedService.Decide(subtleVector)
+        Assert.True(parsedService.PrewarmCount > beforeVectorChange)
+
+        // Subnormal positive head temperature must not turn orthogonal zero option dots into NaN via reciprocal overflow.
+        let tinyTempHead = CosineAbstentionHead(1e-309, 0.0, 2, 1)
+        let tinyPrepared = tinyTempHead.Prepare([]float32{1, 0}, []([]float32){[]float32{1, 0}, []float32{0, 1}})
+        let tinyLogits = tinyPrepared.Logits([]float32{1, 1})
+        Assert.Equal(0.0, tinyLogits[0])
+        Assert.Equal(0.0, tinyLogits[1])
     }
 
     @Fact
