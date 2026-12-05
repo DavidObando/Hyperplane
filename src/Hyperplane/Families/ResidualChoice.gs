@@ -1,5 +1,6 @@
 package Hyperplane
 
+import Num = System.Numerics
 import System
 import System.Collections.Generic
 import System.Diagnostics
@@ -7,11 +8,10 @@ import System.IO
 import System.Text.Json.Nodes
 import System.Threading
 import System.Threading.Tasks
-import Num = System.Numerics
 
 // SIMD dot/axpy over float64 array segments.
 internal shared class Kernels {
-    public func Dot(a []float64, ao int32, b []float64, bo int32, n int32) float64 {
+    public func Dot(a[]float64, ao int32, b[]float64, bo int32, n int32) float64 {
         let w = Num.Vector[float64].Count
         var acc = Num.Vector[float64].Zero
         var i = 0
@@ -28,7 +28,7 @@ internal shared class Kernels {
     }
 
     // y[yo..yo+n) += alpha · x[xo..xo+n)
-    public func Axpy(alpha float64, x []float64, xo int32, y []float64, yo int32, n int32) {
+    public func Axpy(alpha float64, x[]float64, xo int32, y[]float64, yo int32, n int32) {
         let w = Num.Vector[float64].Count
         let va = Num.Vector[float64](alpha)
         var i = 0
@@ -46,30 +46,30 @@ internal shared class Kernels {
 
 // Per-thread scratch buffers for scoring episodes of up to `maxK` options.
 internal class ResidualWorkspace {
-    public let S []float64
-    public let Sq []float64
-    public let Base []float64
-    public let Logits []float64
-    public let Dl []float64
-    public let Cos []float64
-    public let OptRefs [][]float64
-    public let TermRefs [][]float64
-    public let GTermRefs [][]float64
-    public let Feat [][]float64
-    public let Pre [][]float64
-    public let Act [][]float64
-    public let U []float64
-    public let Du []float64
-    public let Cs []float64
-    public let Dcs []float64
-    public let G []float64
-    public let Z []float64
-    public let QTerm []float64
-    public let GQTerm []float64
-    public let UC []float64
-    public let StateTerm []float64
-    public var ClassTerm [][]float64
-    public var GClassTerm [][]float64
+    public let S[]float64
+    public let Sq[]float64
+    public let Base[]float64
+    public let Logits[]float64
+    public let Dl[]float64
+    public let Cos[]float64
+    public let OptRefs[][]float64
+    public let TermRefs[][]float64
+    public let GTermRefs[][]float64
+    public let Feat[][]float64
+    public let Pre[][]float64
+    public let Act[][]float64
+    public let U[]float64
+    public let Du[]float64
+    public let Cs[]float64
+    public let Dcs[]float64
+    public let G[]float64
+    public let Z[]float64
+    public let QTerm[]float64
+    public let GQTerm[]float64
+    public let UC[]float64
+    public let StateTerm[]float64
+    public var ClassTerm[][]float64
+    public var GClassTerm[][]float64
     public var C1 float64 = 0
     public var C2 float64 = 0
 
@@ -132,35 +132,39 @@ internal class UniversalTerms {
     public let D int32
     public let Hu int32
     public let Mlp bool
-    public let Q []float64
-    public let Options [][]float64
+    public let Q[]float64
+    public let Options[][]float64
     // W1[:, :d] as float64, row-major [Hu, d].
-    private let ws []float64
+    private let ws[]float64
     // W1[:, d:2d]·o_c per class and W1[:, d:2d]·q.
-    private let p [][]float64
-    private let wq []float64
-    private let w2 []float64
+    private let p[][]float64
+    private let wq[]float64
+    private let w2[]float64
 
-    public init(head CosineAbstentionHead, question []float64, options [][]float64) {
+    public init(head CosineAbstentionHead, question[]float64, options[][]float64) {
         Head = head
         D = head.Dimensions
         Hu = head.Hidden
         Mlp = head.HasNoneMlp
         Q = question
         Options = options
-        ws = [if Mlp {
-            Hu * D
-        } else {
-            0
-        }]float64
+        ws = [
+            if Mlp {
+                Hu * D
+            } else {
+                0
+            }
+        ]float64
         wq = [Hu]float64
         w2 = [Hu]float64
         p = [options.Length][]float64
-        let wqm = [if Mlp {
-            Hu * D
-        } else {
-            0
-        }]float64
+        let wqm = [
+            if Mlp {
+                Hu * D
+            } else {
+                0
+            }
+        ]float64
         if Mlp {
             for h in 0 ... Hu {
                 for j in 0 ... D {
@@ -182,7 +186,7 @@ internal class UniversalTerms {
     }
 
     // W1[:, :d]·s + b1.
-    public func StateTerm(s []float64, out []float64) {
+    public func StateTerm(s[]float64, out[]float64) {
         if !Mlp {
             return
         }
@@ -192,7 +196,7 @@ internal class UniversalTerms {
     }
 
     // Logits for options `idx[0..k)` then "none" into `out[0..k]`.
-    public func Base(s []float64, stateTerm []float64, idx []int32, k int32, out []float64, c []float64) {
+    public func Base(s[]float64, stateTerm[]float64, idx[]int32, k int32, out[]float64, c[]float64) {
         Array.Clear(c, 0, D)
         let inv = 1.0 / float64(k)
         for i in 0 ... k {
@@ -235,7 +239,7 @@ internal class UniversalTerms {
 
 // A batch evaluation: padded logits (masked options are -1e4, "none" last), weighted mean cross-entropy and, when
 // requested, gradients in `ResidualChoiceScorer.ParameterNames` order.
-public data class ResidualBatch(Logits [][]float64, Loss float64, Gradients []?[]float64)
+public data class ResidualBatch(Logits[][]float64, Loss float64, Gradients[]?[]float64)
 
 // Venn `FamilyScorer` (single-vector states): the universal head's logits plus a learned option residual — a rank-r
 // bilinear (L·s)·(R·o) below 1000 examples, otherwise MLP([s∘o, |s−o|, s∘q, o∘q]) — and a "none" correction
@@ -245,16 +249,16 @@ public class ResidualChoiceScorer {
     public let Rank int32
     public let Hidden int32
     public let LowRank bool
-    public let Left []float64
-    public let Right []float64
-    public let ScorerW1 []float64
-    public let ScorerB1 []float64
-    public let ScorerW2 []float64
-    public let ScorerB2 []float64
-    public let NoneW1 []float64
-    public let NoneB1 []float64
-    public let NoneW2 []float64
-    public let NoneB2 []float64
+    public let Left[]float64
+    public let Right[]float64
+    public let ScorerW1[]float64
+    public let ScorerB1[]float64
+    public let ScorerW2[]float64
+    public let ScorerB2[]float64
+    public let NoneW1[]float64
+    public let NoneB1[]float64
+    public let NoneW2[]float64
+    public let NoneB2[]float64
 
     public init(lowRank bool, dimensions int32, rank int32 = 16, hidden int32 = 64) {
         let d = dimensions
@@ -277,11 +281,13 @@ public class ResidualChoiceScorer {
         ScorerW1 = [h * 4 * d]float64
         ScorerB1 = [h]float64
         ScorerW2 = [h]float64
-        ScorerB2 = [if lowRank {
-            0
-        } else {
-            1
-        }]float64
+        ScorerB2 = [
+            if lowRank {
+                0
+            } else {
+                1
+            }
+        ]float64
         NoneW1 = [hidden * (2 * d + 2)]float64
         NoneB1 = [hidden]float64
         NoneW2 = [hidden]float64
@@ -291,7 +297,13 @@ public class ResidualChoiceScorer {
     shared {
         // A freshly initialized scorer for a family of `examples` rows: torch nn.Linear default init
         // (U(±1/√fan_in) for weights and biases) seeded by `Rng`; `right` and the last layers start at zero.
-        public func Create(examples int32, dimensions int32, seed int64 = 0, rank int32 = 16, hidden int32 = 64) ResidualChoiceScorer {
+        public func Create(
+            examples int32,
+            dimensions int32,
+            seed int64 = 0,
+            rank int32 = 16,
+            hidden int32 = 64
+        ) ResidualChoiceScorer {
             let sc = ResidualChoiceScorer(examples < 1000, dimensions, rank, hidden)
             let rng = Rng(seed)
             let d = dimensions
@@ -306,7 +318,7 @@ public class ResidualChoiceScorer {
             return sc
         }
 
-        private func Uniform(rng Rng, target []float64, fanIn int32) {
+        private func Uniform(rng Rng, target[]float64, fanIn int32) {
             let bound = 1.0 / Math.Sqrt(float64(fanIn))
             for i in 0 ... target.Length {
                 target[i] = (2.0 * rng.NextDouble() - 1.0) * bound
@@ -361,20 +373,28 @@ public class ResidualChoiceScorer {
         Hidden
     }
 
-    public prop ParameterNames []string -> if LowRank {
+    public prop ParameterNames[]string -> if LowRank {
         []string{"left.weight", "right.weight", "none.0.weight", "none.0.bias", "none.2.weight", "none.2.bias"}
     } else {
-        []string{"scorer.0.weight", "scorer.0.bias", "scorer.2.weight", "scorer.2.bias", "none.0.weight", "none.0.bias",
-            "none.2.weight", "none.2.bias"}
+        []string{
+            "scorer.0.weight",
+            "scorer.0.bias",
+            "scorer.2.weight",
+            "scorer.2.bias",
+            "none.0.weight",
+            "none.0.bias",
+            "none.2.weight",
+            "none.2.bias"
+        }
     }
 
-    public prop Parameters [][]float64 -> if LowRank {
+    public prop Parameters[][]float64 -> if LowRank {
         [][]float64{Left, Right, NoneW1, NoneB1, NoneW2, NoneB2}
     } else {
         [][]float64{ScorerW1, ScorerB1, ScorerW2, ScorerB2, NoneW1, NoneB1, NoneW2, NoneB2}
     }
 
-    private func Shape(name string) []int64 {
+    private func Shape(name string)[]int64 {
         let d = int64(Dimensions)
         let h = int64(Hidden)
         return switch name {
@@ -419,7 +439,7 @@ public class ResidualChoiceScorer {
         }
     }
 
-    internal func OptionTerm(o []float64, oq []float64, out []float64) {
+    internal func OptionTerm(o[]float64, oq[]float64, out[]float64) {
         let d = Dimensions
         if LowRank {
             for r in 0 ... Rank {
@@ -432,7 +452,7 @@ public class ResidualChoiceScorer {
         }
     }
 
-    internal func OptionTermGrad(g []float64, o []float64, oq []float64, grads [][]float64) {
+    internal func OptionTermGrad(g[]float64, o[]float64, oq[]float64, grads[][]float64) {
         let d = Dimensions
         if LowRank {
             for r in 0 ... Rank {
@@ -451,7 +471,7 @@ public class ResidualChoiceScorer {
         }
     }
 
-    internal func QuestionTerm(q []float64, out []float64) {
+    internal func QuestionTerm(q[]float64, out[]float64) {
         let d = Dimensions
         let width = 2 * d + 2
         for h in 0 ... Hidden {
@@ -459,7 +479,7 @@ public class ResidualChoiceScorer {
         }
     }
 
-    internal func QuestionTermGrad(g []float64, q []float64, grads [][]float64) {
+    internal func QuestionTermGrad(g[]float64, q[]float64, grads[][]float64) {
         let d = Dimensions
         let width = 2 * d + 2
         let o = NoneOffset
@@ -480,7 +500,7 @@ public class ResidualChoiceScorer {
 
     // Scores `ws.S` (unit state) against `ws.OptRefs[0..k)` with precomputed `ws.TermRefs` and `ws.QTerm`, adding
     // `ws.Base`; writes `ws.Logits[0..k]`. `padded` means masked options exist (Venn's max then also sees −1).
-    internal func Forward(ws ResidualWorkspace, q []float64, k int32, padded bool) {
+    internal func Forward(ws ResidualWorkspace, q[]float64, k int32, padded bool) {
         let d = Dimensions
         let s = ws.S
         var c1 = Double.NegativeInfinity
@@ -501,7 +521,10 @@ public class ResidualChoiceScorer {
         var none = NoneB2[0]
         for h in 0 ... Hidden {
             let row = h * width
-            let g = Kernels.Dot(NoneW1, row, s, 0, d) + ws.QTerm[h] + NoneW1[row + 2 * d] * c1 + NoneW1[row + 2 * d + 1] * c2
+            let g = Kernels.Dot(NoneW1, row, s, 0, d) +
+                ws.QTerm[h] +
+                NoneW1[row + 2 * d] * c1 +
+                NoneW1[row + 2 * d + 1] * c2
             ws.G[h] = g
             let z = Prob.Gelu(g)
             ws.Z[h] = z
@@ -554,7 +577,7 @@ public class ResidualChoiceScorer {
 
     // Accumulates gradients of a loss with d loss/d logits = `ws.Dl[0..k]` (after `Forward` on the same workspace).
     // Option and question terms accumulate into `ws.GTermRefs` / `ws.GQTerm`.
-    internal func Backward(ws ResidualWorkspace, k int32, grads [][]float64) {
+    internal func Backward(ws ResidualWorkspace, k int32, grads[][]float64) {
         let d = Dimensions
         let s = ws.S
         let o = NoneOffset
@@ -635,7 +658,15 @@ public class ResidualChoiceScorer {
 
     // Evaluates explicit episodes over `optionVectors` classes (Venn `FamilyScorer.forward` on a padded batch) with the
     // weighted cross-entropy Σ w·CE / Σ w and, optionally, its gradients. `weights` are per episode (all 1 when nil).
-    public func Evaluate(universal CosineAbstentionHead, question []float32, optionVectors [][]float32, states [][]float32, episodes Episodes, weights []?float64 = nil, gradients bool = false) ResidualBatch {
+    public func Evaluate(
+        universal CosineAbstentionHead,
+        question[]float32,
+        optionVectors[][]float32,
+        states[][]float32,
+        episodes Episodes,
+        weights[]?float64 = nil,
+        gradients bool = false
+    ) ResidualBatch {
         let ctx = ResidualContext(universal, question, optionVectors, states, false)
         let ws = ctx.Workspace(this, episodes.Maximum)
         let logits = [episodes.Rows.Length][]float64
@@ -649,7 +680,7 @@ public class ResidualChoiceScorer {
         return ResidualBatch(logits, loss, grads)
     }
 
-    private func Ones(n int32) []float64 {
+    private func Ones(n int32)[]float64 {
         let r = [n]float64
         for i in 0 ... n {
             r[i] = 1.0
@@ -657,7 +688,7 @@ public class ResidualChoiceScorer {
         return r
     }
 
-    internal func ZeroGradients() [][]float64 {
+    internal func ZeroGradients()[][]float64 {
         let ps = Parameters
         let g = [ps.Length][]float64
         for i in 0 ... ps.Length {
@@ -672,16 +703,28 @@ public class ResidualChoiceScorer {
 internal class ResidualContext {
     public let D int32
     public let C int32
-    public let Q []float64
-    public let Options [][]float64
-    public let OptionQ [][]float64
-    public let States [][]float32
+    public let Q[]float64
+    public let Options[][]float64
+    public let OptionQ[][]float64
+    public let States[][]float32
     public let Universal UniversalTerms
-    private let rowTerms []?[]float64
+    private let rowTerms[]?[]float64
 
-    public init(head CosineAbstentionHead, question []float32, optionVectors [][]float32, states [][]float32, cacheRows bool, allowZeroStates bool = false, fitOptions FitOptions? = nil) {
+    public init(
+        head CosineAbstentionHead,
+        question[]float32,
+        optionVectors[][]float32,
+        states[][]float32,
+        cacheRows bool,
+        allowZeroStates bool = false,
+        fitOptions FitOptions? = nil
+    ) {
         D = head.Dimensions
-        let validStates = if allowZeroStates { VectorMath.CheckFeatureRows(states, D) } else { VectorMath.CheckRows(states, D) }
+        let validStates = if allowZeroStates {
+            VectorMath.CheckFeatureRows(states, D)
+        } else {
+            VectorMath.CheckRows(states, D)
+        }
         if question.Length != D || !VectorMath.CheckRows(optionVectors, D) || !validStates {
             throw ContractError("family_examples", "Question, options and states must have $D dimensions")
         }
@@ -711,23 +754,47 @@ internal class ResidualContext {
             let d = D
             let cancellationOptions = ParallelOptions()
             cancellationOptions.CancellationToken = OperationScope.Token
-            cancellationOptions.MaxDegreeOfParallelism = if let options = fitOptions { options.MaxDegreeOfParallelism } else { -1 }
-            Parallel.For(0, n, cancellationOptions, (i int32) -> {
-                OperationScope.Check()
-                let s = VectorMath.ToFloat64(unit[i])
-                let t = [u.Hu]float64
-                u.StateTerm(s, t)
-                cache[i] = t
-            })
+            cancellationOptions.MaxDegreeOfParallelism = if let options = fitOptions {
+                options.MaxDegreeOfParallelism
+            } else {
+                -1
+            }
+            Parallel.For(
+                0,
+                n,
+                cancellationOptions,
+                (i int32) -> {
+                    OperationScope.Check()
+                    let s = VectorMath.ToFloat64(unit[i])
+                    let t = [u.Hu]float64
+                    u.StateTerm(s, t)
+                    cache[i] = t
+                }
+            )
             rowTerms = cache
         }
     }
 
-    public func Workspace(scorer ResidualChoiceScorer?, maxK int32) ResidualWorkspace -> ResidualWorkspace(D, maxK, scorer, Universal.Hu, C)
+    public func Workspace(scorer ResidualChoiceScorer?, maxK int32) ResidualWorkspace -> ResidualWorkspace(
+        D,
+        maxK,
+        scorer,
+        Universal.Hu,
+        C
+    )
 
     // Scores episodes [start, end): returns the weighted mean CE (weights by episode). Accumulates gradients into
     // `grads` and writes padded logits into `logitsOut[i]` when given.
-    public func Run(scorer ResidualChoiceScorer?, e Episodes, start int32, end int32, weights []float64, ws ResidualWorkspace, grads []?[]float64, logitsOut []?[]float64) float64 {
+    public func Run(
+        scorer ResidualChoiceScorer?,
+        e Episodes,
+        start int32,
+        end int32,
+        weights[]float64,
+        ws ResidualWorkspace,
+        grads[]?[]float64,
+        logitsOut[]?[]float64
+    ) float64 {
         let maximum = e.Maximum
         let wantGrad = grads != nil && scorer != nil
         if let sc = scorer {
@@ -829,7 +896,7 @@ internal class ResidualContext {
     }
 
     // Padded logits for every episode (universal head alone when `scorer` is nil).
-    public func Predict(scorer ResidualChoiceScorer?, e Episodes) [][]float64 {
+    public func Predict(scorer ResidualChoiceScorer?, e Episodes)[][]float64 {
         let ws = Workspace(scorer, e.Maximum)
         let out = [e.Rows.Length][]float64
         let w = [e.Rows.Length]float64
@@ -842,18 +909,23 @@ internal class ResidualContext {
 }
 
 // One `_train` run: the scorer plus per-epoch validation loss, logits and k=2 correctness.
-internal data class ResidualRun(Scorer ResidualChoiceScorer, Losses List[float64], Logits List[[][]float64], K2Correct List[[]bool])
+internal data class ResidualRun(
+    Scorer ResidualChoiceScorer,
+    Losses List[float64],
+    Logits List[[][]float64],
+    K2Correct List[[]bool]
+)
 
 // A registered residual Choice family (Venn `form="residual"`): frozen universal head + per-family `FamilyScorer`.
 public class ResidualChoiceFamily : IChoiceFamily {
     public let Scorer ResidualChoiceScorer
     public let Universal CosineAbstentionHead
     // The instructions vector used during training.
-    public let Question []float32
+    public let Question[]float32
     private let name string
     private let tag VectorTag
-    private let labels []string
-    private let optionVectors [][]float32
+    private let labels[]string
+    private let optionVectors[][]float32
     private let temperature float64
     private let calibrated bool
     private let k2Fallback bool
@@ -861,7 +933,19 @@ public class ResidualChoiceFamily : IChoiceFamily {
     private var provenance string = "caller"
     private var verifiedIdentity string? = nil
 
-    public init(name string, tag VectorTag, scorer ResidualChoiceScorer, universal CosineAbstentionHead, question []float32, labels []string, optionVectors [][]float32, temperature float64, calibrated bool, k2Fallback bool, report JsonObject) {
+    public init(
+        name string,
+        tag VectorTag,
+        scorer ResidualChoiceScorer,
+        universal CosineAbstentionHead,
+        question[]float32,
+        labels[]string,
+        optionVectors[][]float32,
+        temperature float64,
+        calibrated bool,
+        k2Fallback bool,
+        report JsonObject
+    ) {
         this.name = name
         this.tag = tag
         Scorer = scorer
@@ -897,15 +981,15 @@ public class ResidualChoiceFamily : IChoiceFamily {
         verifiedIdentity = Identity
     }
     public prop Identity string? -> FamilyIdentity.FromManifest(Manifest(nil), report)
-    public prop Labels []string -> labels
-    public prop OptionVectors [][]float32 -> optionVectors
+    public prop Labels[]string -> labels
+    public prop OptionVectors[][]float32 -> optionVectors
     public prop Temperature float64 -> temperature
     public prop Calibrated bool -> calibrated
     public prop K2Fallback bool -> k2Fallback
     public prop Fields bool -> false
 
     shared {
-        public let WeightDecays []float64 = []float64{0.001, 0.01, 0.1}
+        public let WeightDecays[]float64 = []float64{0.001, 0.01, 0.1}
 
         // Venn `fit_family`: chooses weight decay and epochs by `folds`-fold CV inside the train rows (grouped when
         // `groups` is given, patience 4), retrains on every train row, fits the temperature (selection slice, else
@@ -1072,8 +1156,16 @@ public class ResidualChoiceFamily : IChoiceFamily {
                 }
             }
             let universal = head.Clone()
-            let ctx = ResidualContext(universal, question, optionVectors, vectors, true, tag.Representation == "features", fitOptions)
-            var trainGroups []?string = nil
+            let ctx = ResidualContext(
+                universal,
+                question,
+                optionVectors,
+                vectors,
+                true,
+                tag.Representation == "features",
+                fitOptions
+            )
+            var trainGroups[]?string = nil
             var k = folds
             if let g = groups {
                 let tg = [train.Length]string
@@ -1116,15 +1208,37 @@ public class ResidualChoiceFamily : IChoiceFamily {
             let sortedTrain = SortedRows(train)
             let cancellationOptions = ParallelOptions()
             cancellationOptions.CancellationToken = OperationScope.Token
-            cancellationOptions.MaxDegreeOfParallelism = if let options = fitOptions { options.MaxDegreeOfParallelism } else { -1 }
-            Parallel.For(0, taskCount, cancellationOptions, (t int32) -> {
-                OperationScope.Check()
-                let wd = decays[t / k]
-                let f = t % k
-                let rows = Without(sortedTrain, foldRows[f])
-                let valWeights = EpisodeWeights(weights, foldValidation[f])
-                results[t] = TrainRun(ctx, labels, weights, rows, classes, seed + int64(f), wd, maxEpochs, foldValidation[f], valWeights, patience, foldK2[f])
-            })
+            cancellationOptions.MaxDegreeOfParallelism = if let options = fitOptions {
+                options.MaxDegreeOfParallelism
+            } else {
+                -1
+            }
+            Parallel.For(
+                0,
+                taskCount,
+                cancellationOptions,
+                (t int32) -> {
+                    OperationScope.Check()
+                    let wd = decays[t / k]
+                    let f = t % k
+                    let rows = Without(sortedTrain, foldRows[f])
+                    let valWeights = EpisodeWeights(weights, foldValidation[f])
+                    results[t] = TrainRun(
+                        ctx,
+                        labels,
+                        weights,
+                        rows,
+                        classes,
+                        seed + int64(f),
+                        wd,
+                        maxEpochs,
+                        foldValidation[f],
+                        valWeights,
+                        patience,
+                        foldK2[f]
+                    )
+                }
+            )
             let curves = [decays.Length][]float64
             var chosenWd = 0
             var chosenEpochs = 1
@@ -1153,7 +1267,20 @@ public class ResidualChoiceFamily : IChoiceFamily {
                 oofTargets.AddRange(foldValidation[f].Target)
                 oofRows.AddRange(foldValidation[f].Rows)
             }
-            let finalRun = TrainRun(ctx, labels, weights, sortedTrain, classes, seed, decays[chosenWd], chosenEpochs, nil, nil, nil, nil)
+            let finalRun = TrainRun(
+                ctx,
+                labels,
+                weights,
+                sortedTrain,
+                classes,
+                seed,
+                decays[chosenWd],
+                chosenEpochs,
+                nil,
+                nil,
+                nil,
+                nil
+            )
             let model = finalRun.Scorer
             model.RoundToFloat32()
             var t = 1.0
@@ -1211,8 +1338,8 @@ public class ResidualChoiceFamily : IChoiceFamily {
             info["seed"] = seed
             info["training_sha256"] = FamilyIdentity.ChoiceTraining32(vectors, labels, weights, groups)
             info["split_hashes"] = FamilyIdentity.SplitHashes(FamilySplit(train, selection, reportRows))
-            var learned []bool
-            var baseline []bool
+            var learned[]bool
+            var baseline[]bool
             if reportRows.Length > 0 {
                 let rep = FamilyMath.SampleEpisodes(labels, reportRows, classes, reportRows.Length, rng)
                 let p = FamilyMath.Probabilities(ctx.Predict(model, rep), t)
@@ -1243,15 +1370,19 @@ public class ResidualChoiceFamily : IChoiceFamily {
             }
             let difference = [learned.Length]float64
             for i in 0 ... difference.Length {
-                difference[i] = (if learned[i] {
-                    1.0
-                } else {
-                    0.0
-                }) - (if baseline[i] {
-                    1.0
-                } else {
-                    0.0
-                })
+                difference[i] = (
+                    if learned[i] {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                ) - (
+                    if baseline[i] {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                )
             }
             let draws = [500]float64
             for r in 0 ... 500 {
@@ -1288,7 +1419,20 @@ public class ResidualChoiceFamily : IChoiceFamily {
         // Venn `_train`: AdamW(lr 1e-3) on `rows` with min(8192, max(2048, 2·rows)) fresh episodes per epoch in
         // batches of 128; with validation episodes records per-epoch loss/logits/k2 correctness and stops after
         // `patience` epochs without a 1e-5 improvement (remaining epochs repeat the last values).
-        internal func TrainRun(ctx ResidualContext, labels []int32, weights []float64, rows []int32, classes []int32, seed int64, weightDecay float64, epochs int32, validation Episodes?, valWeights []?float64, patience int32?, k2 Episodes?) ResidualRun {
+        internal func TrainRun(
+            ctx ResidualContext,
+            labels[]int32,
+            weights[]float64,
+            rows[]int32,
+            classes[]int32,
+            seed int64,
+            weightDecay float64,
+            epochs int32,
+            validation Episodes?,
+            valWeights[]?float64,
+            patience int32?,
+            k2 Episodes?
+        ) ResidualRun {
             let model = ResidualChoiceScorer.Create(labels.Length, ctx.D, seed)
             let rng = Rng(seed)
             let parameters = model.Parameters
@@ -1347,7 +1491,7 @@ public class ResidualChoiceFamily : IChoiceFamily {
             return ResidualRun(model, losses, logits, k2Correct)
         }
 
-        private func EpisodeWeights(weights []float64, e Episodes) []float64 {
+        private func EpisodeWeights(weights[]float64, e Episodes)[]float64 {
             let r = [e.Rows.Length]float64
             for i in 0 ... r.Length {
                 r[i] = weights[e.Rows[i]]
@@ -1355,7 +1499,7 @@ public class ResidualChoiceFamily : IChoiceFamily {
             return r
         }
 
-        private func SortedRows(rows []int32) []int32 {
+        private func SortedRows(rows[]int32)[]int32 {
             let s = SortedSet[int32](rows)
             let r = [s.Count]int32
             s.CopyTo(r)
@@ -1363,7 +1507,7 @@ public class ResidualChoiceFamily : IChoiceFamily {
         }
 
         // np.setdiff1d(rows, remove): sorted unique rows not in `remove`.
-        private func Without(rows []int32, remove []int32) []int32 {
+        private func Without(rows[]int32, remove[]int32)[]int32 {
             let drop = HashSet[int32](remove)
             let r = List[int32]()
             for i in rows {
@@ -1375,7 +1519,7 @@ public class ResidualChoiceFamily : IChoiceFamily {
             return r.ToArray()
         }
 
-        private func Negate(x []float64) []float64 {
+        private func Negate(x[]float64)[]float64 {
             let r = [x.Length]float64
             for i in 0 ... x.Length {
                 r[i] = -x[i]
@@ -1383,7 +1527,7 @@ public class ResidualChoiceFamily : IChoiceFamily {
             return r
         }
 
-        private func Pick(groups []?string, rows []int32) []?string {
+        private func Pick(groups[]?string, rows[]int32)[]?string {
             guard let g = groups else {
                 return nil
             }
@@ -1395,7 +1539,7 @@ public class ResidualChoiceFamily : IChoiceFamily {
             return r
         }
 
-        private func Correct(logits [][]float64, targets []int32) []bool {
+        private func Correct(logits[][]float64, targets[]int32)[]bool {
             let r = [logits.Length]bool
             for i in 0 ... r.Length {
                 r[i] = Prob.ArgMax(logits[i]) == targets[i]
@@ -1403,7 +1547,7 @@ public class ResidualChoiceFamily : IChoiceFamily {
             return r
         }
 
-        private func Accuracy(p [][]float64, targets []int32) float64 {
+        private func Accuracy(p[][]float64, targets[]int32) float64 {
             var hits = 0
             for i in 0 ... p.Length {
                 if Prob.ArgMax(p[i]) == targets[i] {
@@ -1413,7 +1557,7 @@ public class ResidualChoiceFamily : IChoiceFamily {
             return float64(hits) / float64(Math.Max(1, p.Length))
         }
 
-        private func Ints(values []int32) JsonArray {
+        private func Ints(values[]int32) JsonArray {
             let a = JsonArray()
             for v in values {
                 Js.Add(a, JsonValue.Create(v))
@@ -1421,13 +1565,13 @@ public class ResidualChoiceFamily : IChoiceFamily {
             return a
         }
 
-        private func Copy[T](a []T) []T {
+        private func Copy[T](a[]T)[]T {
             let r = [a.Length]T
             Array.Copy(a, r, a.Length)
             return r
         }
 
-        private func CopyRows(rows [][]float32) [][]float32 {
+        private func CopyRows(rows[][]float32)[][]float32 {
             let r = [rows.Length][]float32
             for i in 0 ... rows.Length {
                 r[i] = Copy[float32](rows[i])
@@ -1498,25 +1642,62 @@ public class ResidualChoiceFamily : IChoiceFamily {
                 if embedded {
                     throw InvalidDataException("Stored residual family and universal head dimensions disagree")
                 }
-                throw FamilyCompatibilityException("Configured universal head dimensions differ from the residual family")
+                throw FamilyCompatibilityException(
+                    "Configured universal head dimensions differ from the residual family"
+                )
             }
             let tag = FamilyFormats.StoredTag(manifest["tag"])
             if tag.Dimensions != scorer.Dimensions {
                 throw InvalidDataException("Residual family tag and scorer dimensions disagree")
             }
-            let labelArr = Js.Arr(manifest["labels"])!!
+            guard let name = Js.Str(Js.Get(manifest, "name")), let labelArr = Js.Arr(Js.Get(manifest, "labels")),
+            let question = Js.Vector(Js.Get(manifest, "question")), let options = Js.Matrix(
+                Js.Get(manifest, "options")
+            ),
+            let temperature = Js.Num(Js.Get(manifest, "temperature")) else {
+                throw InvalidDataException("Incomplete residual family manifest")
+            }
+            if labelArr.Count < 2 || options.Length != labelArr.Count || question.Length != scorer.Dimensions {
+                throw InvalidDataException("Residual family manifest shapes disagree")
+            }
+            if !Double.IsFinite(temperature) || temperature <= 0.0 {
+                throw InvalidDataException("Residual family temperature must be positive and finite")
+            }
             let labels = [labelArr.Count]string
+            let seen = HashSet[string](StringComparer.Ordinal)
             for i in 0 ... labels.Length {
-                labels[i] = Js.Str(labelArr[i])!!
+                guard let label = Js.Str(labelArr[i]) else {
+                    throw InvalidDataException("Residual family labels must be strings")
+                }
+                if label.Length == 0 || label == "none" || !seen.Add(label) {
+                    throw InvalidDataException("Residual family labels must be distinct and nonempty")
+                }
+                if options[i].Length != scorer.Dimensions {
+                    throw InvalidDataException("Residual family option vector dimensions disagree")
+                }
+                labels[i] = label
+            }
+            let reportNode = Js.Get(manifest, "report")
+            var report = JsonObject()
+            if reportNode != nil && !Js.IsNull(reportNode) {
+                guard let repObj = Js.Obj(reportNode) else {
+                    throw InvalidDataException("Residual family report must be a JSON object")
+                }
+                report = repObj.DeepClone().AsObject()
             }
             let family = ResidualChoiceFamily(
-                Js.Str(manifest["name"])!!,
+                name,
                 tag,
                 scorer,
                 uh,
-                Js.Vector(manifest["question"])!!, labels, Js.Matrix(manifest["options"])!!, Js.Num(manifest["temperature"])!!,
-                Js.Bool(manifest["calibrated"]) ?? false, Js.Bool(manifest["k2_fallback"]) ?? false,
-                Js.Obj(manifest["report"])?.DeepClone().AsObject() ?? JsonObject())
+                question,
+                labels,
+                options,
+                temperature,
+                Js.Bool(Js.Get(manifest, "calibrated")) ?? false,
+                Js.Bool(Js.Get(manifest, "k2_fallback")) ?? false,
+                report
+            )
             FamilyIdentity.Verify(manifest, family)
             family.MarkLoaded()
             return family
@@ -1599,7 +1780,7 @@ public class ResidualChoiceFamily : IChoiceFamily {
 
     // Venn `FamilyQuestion`: binds a question vector and an ordered subset of the family's labels (their option
     // vectors must equal the registered ones within 1e-6).
-    public func Bind(question []float32, labels []string, options [][]float32) IChoiceScorer {
+    public func Bind(question[]float32, labels[]string, options[][]float32) IChoiceScorer {
         if labels.Length != options.Length || labels.Length == 0 {
             throw ContractError("family_options", "Provide one option vector per label")
         }
@@ -1613,7 +1794,9 @@ public class ResidualChoiceFamily : IChoiceFamily {
                 throw ContractError("family_options", "Re-register changed family option vectors")
             }
             for j in 0 ... registered.Length {
-                if Math.Abs(float64(options[i][j]) - float64(registered[j])) > 1e-6 + 1e-5 * Math.Abs(float64(registered[j])) {
+                if Math.Abs(float64(options[i][j]) - float64(registered[j])) > 1e-6 + 1e-5 * Math.Abs(
+                    float64(registered[j])
+                ) {
                     throw ContractError("family_options", "Re-register changed family option vectors")
                 }
             }
@@ -1626,13 +1809,13 @@ public class ResidualChoiceFamily : IChoiceFamily {
 public class ResidualQuestion : IChoiceScorer {
     public let Scorer ResidualChoiceScorer
     public let Prepared PreparedQuestion
-    private let q []float64
-    private let options [][]float64
-    private let terms [][]float64
-    private let qTerm []float64
+    private let q[]float64
+    private let options[][]float64
+    private let terms[][]float64
+    private let qTerm[]float64
     private let local ThreadLocal[ResidualWorkspace]
 
-    public init(scorer ResidualChoiceScorer, universal CosineAbstentionHead, question []float32, options [][]float32) {
+    public init(scorer ResidualChoiceScorer, universal CosineAbstentionHead, question[]float32, options[][]float32) {
         Scorer = scorer
         Prepared = universal.Prepare(question, options)
         let d = scorer.Dimensions
@@ -1659,7 +1842,7 @@ public class ResidualQuestion : IChoiceScorer {
     public prop OptionCount int32 -> options.Length
 
     // Option logits then "none" for one state (unit-normalized here, like Venn's `pool`).
-    public func Logits(state []float32) []float64 {
+    public func Logits(state[]float32)[]float64 {
         let unit = VectorMath.Normalize(state)
         let ws = local.Value
         let k = options.Length

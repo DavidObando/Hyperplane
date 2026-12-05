@@ -374,13 +374,16 @@ public class RegressionFamily : IRegressionFamily {
             let calibrated = Js.Bool(scalars["calibrated"]), let report = Js.Obj(manifest["report"]) else {
                 throw InvalidDataException("Incomplete regression family manifest")
             }
-            if offsets.Length != 2 || (form != "ridge" && form != "kernel_ridge") {
+            if offsets.Length != 2 || !VectorMath.IsFinite64(offsets) ||
+                offsets[0] > offsets[1] ||
+                (form != "ridge" && form != "kernel_ridge") {
                 throw InvalidDataException("Invalid regression family manifest")
             }
             let inputs = FamilyArrays.Strings(manifest["inputs"])
             let names = List[string]()
             let shapes = List[[]int32]()
-            var total = 0
+            let sizes = List[int32]()
+            var total int64 = 0
             for node in arrays {
                 guard let entry = Js.Obj(node), let arrayName = Js.Str(entry["name"]), let shapeNode = Js.Arr(
                     entry["shape"]
@@ -388,34 +391,54 @@ public class RegressionFamily : IRegressionFamily {
                     throw InvalidDataException("Invalid regression family array table")
                 }
                 let shape = [shapeNode.Count]int32
-                var size = 1
+                var size int64 = 1
+                var hasZero = false
+                var overflow = false
                 for i in 0 ... shape.Length {
                     shape[i] = Js.Int(shapeNode[i]) ??
                         throw InvalidDataException("Invalid regression family array table")
                     if shape[i] < 0 {
                         throw InvalidDataException("Invalid regression family array table")
                     }
-                    size *= shape[i]
+                    if shape[i] == 0 {
+                        hasZero = true
+                    } else if !overflow {
+                        if size > int64(Int32.MaxValue) / int64(shape[i]) {
+                            overflow = true
+                        } else {
+                            size *= int64(shape[i])
+                        }
+                    }
+                }
+                if hasZero {
+                    size = 0
+                } else if overflow {
+                    throw InvalidDataException("Invalid regression family array table")
+                }
+                if total + size > int64(Int32.MaxValue) {
+                    throw InvalidDataException("Invalid regression family array table")
                 }
                 names.Add(arrayName)
                 shapes.Add(shape)
+                sizes.Add(int32(size))
                 total += size
             }
-            let flat = FamilyArrays.ReadFloat64(basePath + WeightsSuffix, total, Js.Str(weights["sha256"]))
+            let flat = FamilyArrays.ReadFloat64(basePath + WeightsSuffix, int32(total), Js.Str(weights["sha256"]))
+            if !VectorMath.IsFinite64(flat) {
+                throw InvalidDataException("Regression family weights must be finite")
+            }
             var offset = 0
             let found = Dictionary[string, []float64]()
             let rowsOf = Dictionary[string, []int32]()
             for i in 0 ... names.Count {
-                var size = 1
-                for s in shapes[i] {
-                    size *= s
-                }
+                let size = sizes[i]
                 let part = [size]float64
                 Array.Copy(flat, offset, part, 0, size)
                 offset += size
                 found[names[i]] = part
                 rowsOf[names[i]] = shapes[i]
             }
+            let tag = FamilyFormats.StoredTag(manifest["tag"])
             var head RegressionHead? = nil
             if extended {
                 var kernelX[]?[]float64 = nil
@@ -431,18 +454,65 @@ public class RegressionFamily : IRegressionFamily {
                     }
                     kernelX = rows
                 }
+                let interceptVal = Js.Num(scalars["intercept"])
+                let muVal = Js.Num(scalars["mu"])
+                let gammaVal = Js.Num(scalars["gamma"])
+                let scaleVal = Js.Num(scalars["scale"])
+                if (interceptVal != nil && !Double.IsFinite(interceptVal)) ||
+                    (muVal != nil && !Double.IsFinite(muVal)) ||
+                    (gammaVal != nil && !Double.IsFinite(gammaVal)) ||
+                    (scaleVal != nil && !Double.IsFinite(scaleVal)) {
+                    throw InvalidDataException("Regression family scalars must be finite")
+                }
+                let coef = Optional(found, "coef")
+                let dual = Optional(found, "dual")
+                let extraMean = Optional(found, "extra_mean")
+                let extraSd = Optional(found, "extra_sd")
+                let extraCount = if extraMean != nil || extraSd != nil {
+                    if extraMean == nil ||
+                        extraSd == nil ||
+                        extraMean.Length != extraSd.Length ||
+                        extraMean.Length != inputs.Length {
+                        throw InvalidDataException("Extended regression family has invalid input scaling statistics")
+                    }
+                    for sd in extraSd {
+                        if !(sd > 0.0) {
+                            throw InvalidDataException("Extended regression input standard deviations must be positive")
+                        }
+                    }
+                    extraMean.Length
+                } else {
+                    0
+                }
+                let expectedWidth = tag.Dimensions + extraCount
+                if form == "ridge" {
+                    if coef == nil || interceptVal == nil || coef.Length != expectedWidth {
+                        throw InvalidDataException("Extended ridge family is missing valid coef or intercept")
+                    }
+                } else {
+                    if kernelX == nil ||
+                        dual == nil ||
+                        muVal == nil ||
+                        gammaVal == nil ||
+                        !(gammaVal > 0.0) ||
+                        kernelX.Length == 0 ||
+                        kernelX.Length != dual.Length ||
+                        kernelX[0].Length != expectedWidth {
+                        throw InvalidDataException("Kernel ridge family is missing valid X, dual, mu, or gamma")
+                    }
+                }
                 head = RegressionHead(
                     form,
                     true,
-                    Optional(found, "coef"),
-                    Js.Num(scalars["intercept"]),
+                    coef,
+                    interceptVal,
                     kernelX,
-                    Optional(found, "dual"),
-                    Js.Num(scalars["mu"]),
-                    Js.Num(scalars["gamma"]),
-                    Optional(found, "extra_mean"),
-                    Optional(found, "extra_sd"),
-                    Js.Num(scalars["scale"]),
+                    dual,
+                    muVal,
+                    gammaVal,
+                    extraMean,
+                    extraSd,
+                    scaleVal,
                     inputs,
                     offsets,
                     calibrated
@@ -450,6 +520,9 @@ public class RegressionFamily : IRegressionFamily {
             } else {
                 guard let coef = Optional(found, "coef"), let intercept = Optional(found, "intercept") else {
                     throw InvalidDataException("Invalid regression family array table")
+                }
+                if form != "ridge" || intercept.Length != 1 || coef.Length != tag.Dimensions {
+                    throw InvalidDataException("Invalid regression family weights or dimensions")
                 }
                 head = RegressionHead(
                     form,
@@ -474,12 +547,7 @@ public class RegressionFamily : IRegressionFamily {
             ) != Hashing.Sha256Hex(h.ScalarsJson()) {
                 throw InvalidDataException("Regression family checksum mismatch")
             }
-            let family = RegressionFamily(
-                name,
-                FamilyFormats.StoredTag(manifest["tag"]),
-                h,
-                report.DeepClone().AsObject()
-            )
+            let family = RegressionFamily(name, tag, h, report.DeepClone().AsObject())
             FamilyIdentity.Verify(manifest, family)
             family.MarkLoaded()
             return family

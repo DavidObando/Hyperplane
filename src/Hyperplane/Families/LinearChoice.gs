@@ -1,25 +1,25 @@
 package Hyperplane
 
 import System
-import System.Threading
 import System.Collections.Generic
 import System.Diagnostics
 import System.IO
 import System.Text.Json.Nodes
+import System.Threading
 import System.Threading.Tasks
 
 // Scores a unit-normalized state against an ordered subset of a linear family's labels: W·state + b per label,
 // then a "none" logit that never wins.
 public class LinearChoiceScorer : IChoiceScorer {
-    private let w [][]float32
-    private let b []float32
+    private let w[][]float32
+    private let b[]float32
 
-    public init(w [][]float32, b []float32) {
+    public init(w[][]float32, b[]float32) {
         this.w = w
         this.b = b
     }
 
-    public func Logits(state []float32) []float64 {
+    public func Logits(state[]float32)[]float64 {
         if w.Length > 0 && state.Length != w[0].Length {
             throw ContractError("family_state", "Linear families take single-vector states of the family's dimensions")
         }
@@ -43,8 +43,8 @@ public class LinearChoiceScorer : IChoiceScorer {
 public class LinearChoiceFamily : IChoiceFamily {
     private let name string
     private let tag VectorTag
-    private let labels []string
-    private let optionVectors [][]float32
+    private let labels[]string
+    private let optionVectors[][]float32
     private let temperature float64
     private let calibrated bool
     private let report JsonObject
@@ -52,10 +52,20 @@ public class LinearChoiceFamily : IChoiceFamily {
     private var verifiedIdentity string? = nil
 
     // Row-major [classes][dimensions] float64 weights and the per-class intercept.
-    public let W [][]float64
-    public let B []float64
+    public let W[][]float64
+    public let B[]float64
 
-    public init(name string, tag VectorTag, labels []string, optionVectors [][]float32, w [][]float64, b []float64, temperature float64, calibrated bool, report JsonObject) {
+    public init(
+        name string,
+        tag VectorTag,
+        labels[]string,
+        optionVectors[][]float32,
+        w[][]float64,
+        b[]float64,
+        temperature float64,
+        calibrated bool,
+        report JsonObject
+    ) {
         this.name = name
         this.tag = tag
         this.labels = labels
@@ -89,15 +99,15 @@ public class LinearChoiceFamily : IChoiceFamily {
         verifiedIdentity = Identity
     }
     public prop Identity string? -> FamilyIdentity.FromManifest(Manifest(nil), report)
-    public prop Labels []string -> labels
-    public prop OptionVectors [][]float32 -> optionVectors
+    public prop Labels[]string -> labels
+    public prop OptionVectors[][]float32 -> optionVectors
     public prop Temperature float64 -> temperature
     public prop Calibrated bool -> calibrated
     public prop K2Fallback bool -> false
     public prop Fields bool -> false
 
     // Binds by label: each requested label selects its registered weight row, whatever the option vectors.
-    public func Bind(question []float32, labels []string, options [][]float32) IChoiceScorer {
+    public func Bind(question[]float32, labels[]string, options[][]float32) IChoiceScorer {
         if labels.Length != options.Length || labels.Length == 0 {
             throw ContractError("family_options", "Provide one option vector per label")
         }
@@ -162,27 +172,51 @@ public class LinearChoiceFamily : IChoiceFamily {
         public const NoneLogit float64 = -1e4
         public const WeightsSuffix string = ".linear.f64"
 
-        public prop DefaultCs []float64 -> []float64{0.01, 0.1, 1.0, 10.0, 100.0}
+        public prop DefaultCs[]float64 -> []float64{0.01, 0.1, 1.0, 10.0, 100.0}
 
         public func Load(manifest JsonObject, basePath string) LinearChoiceFamily {
             if Js.Str(manifest["objective"]) != "choice" || Js.Str(manifest["form"]) != "linear" {
                 throw InvalidDataException("Not a linear choice family manifest")
             }
-            guard let weights = Js.Obj(manifest["weights"]),
-                let classes = Js.Int(weights["classes"]),
-                let dims = Js.Int(weights["dimensions"]),
-                let options = Js.Matrix(manifest["options"]),
-                let temperature = Js.Num(manifest["temperature"]),
-                let calibrated = Js.Bool(manifest["calibrated"]),
-                let report = Js.Obj(manifest["report"]),
-                let name = Js.Str(manifest["name"]) else {
+            guard let weights = Js.Obj(manifest["weights"]), let classes = Js.Int(weights["classes"]),
+            let dims = Js.Int(weights["dimensions"]), let options = Js.Matrix(manifest["options"]),
+            let temperature = Js.Num(manifest["temperature"]), let calibrated = Js.Bool(manifest["calibrated"]),
+            let report = Js.Obj(manifest["report"]), let name = Js.Str(manifest["name"]) else {
                 throw InvalidDataException("Incomplete linear family manifest")
             }
+            let tag = FamilyFormats.StoredTag(manifest["tag"])
             let labels = FamilyArrays.Strings(manifest["labels"])
-            if labels.Length != classes || options.Length != classes || classes < 2 || dims < 1 {
+            if labels.Length != classes ||
+                options.Length != classes ||
+                classes < 2 ||
+                dims < 1 ||
+                dims != tag.Dimensions {
                 throw InvalidDataException("Linear family manifest shapes disagree")
             }
-            let flat = FamilyArrays.ReadFloat64(basePath + WeightsSuffix, classes * dims + classes, Js.Str(weights["sha256"]))
+            if !Double.IsFinite(temperature) || temperature <= 0.0 {
+                throw InvalidDataException("Linear family temperature must be positive and finite")
+            }
+            let seenLabels = HashSet[string](StringComparer.Ordinal)
+            for label in labels {
+                if label.Length == 0 || label == "none" || !seenLabels.Add(label) {
+                    throw InvalidDataException("Linear family labels must be distinct and nonempty")
+                }
+            }
+            for option in options {
+                if option.Length != dims {
+                    throw InvalidDataException("Linear family option vector dimensions disagree")
+                }
+            }
+            let totalCount = int64(classes) * int64(dims) + int64(classes)
+            if totalCount > int64(Int32.MaxValue) {
+                throw InvalidDataException("Linear family weights exceed supported size")
+            }
+            let flat = FamilyArrays.ReadFloat64(basePath + WeightsSuffix, int32(totalCount), Js.Str(weights["sha256"]))
+            for value in flat {
+                if !Double.IsFinite(value) || !Single.IsFinite(float32(value)) {
+                    throw InvalidDataException("Linear family weights must be finite in float32")
+                }
+            }
             let w = [classes][]float64
             for k in 0 ... classes {
                 w[k] = [dims]float64
@@ -192,7 +226,7 @@ public class LinearChoiceFamily : IChoiceFamily {
             Array.Copy(flat, classes * dims, b, 0, classes)
             let family = LinearChoiceFamily(
                 name,
-                FamilyFormats.StoredTag(manifest["tag"]),
+                tag,
                 labels,
                 options,
                 w,
@@ -207,7 +241,7 @@ public class LinearChoiceFamily : IChoiceFamily {
         }
 
         // Logits x·W' + b.
-        public func LinearLogits(x [][]float64, w [][]float64, b []float64) [][]float64 {
+        public func LinearLogits(x[][]float64, w[][]float64, b[]float64)[][]float64 {
             let r = [x.Length][]float64
             for i in 0 ... x.Length {
                 OperationScope.Check()
@@ -220,7 +254,15 @@ public class LinearChoiceFamily : IChoiceFamily {
         }
 
         // (W, b) minimising 0.5‖W‖² + C·Σ wᵢ CE(xᵢW' + b, yᵢ) with an unpenalised intercept (float64, L-BFGS).
-        public func FitMultinomial(x [][]float64, y []int32, classes int32, c float64, weights []?float64 = nil, maxIterations int32 = 500, cancellationToken CancellationToken = default(CancellationToken)) ([][]float64, []float64) {
+        public func FitMultinomial(
+            x[][]float64,
+            y[]int32,
+            classes int32,
+            c float64,
+            weights[]?float64 = nil,
+            maxIterations int32 = 500,
+            cancellationToken CancellationToken = default(CancellationToken)
+        )([][]float64, []float64) {
             using let operation = OperationScope.Enter(cancellationToken)
             let n = x.Length
             let d = x[0].Length
@@ -242,13 +284,22 @@ public class LinearChoiceFamily : IChoiceFamily {
             return (wOut, b)
         }
 
-        private func Ones(n int32) []float64 {
+        private func Ones(n int32)[]float64 {
             let r = [n]float64
             Array.Fill(r, 1.0)
             return r
         }
 
-        private func MultinomialLoss(p []float64, g []float64, x [][]float64, y []int32, w []float64, classes int32, d int32, c float64) float64 {
+        private func MultinomialLoss(
+            p[]float64,
+            g[]float64,
+            x[][]float64,
+            y[]int32,
+            w[]float64,
+            classes int32,
+            d int32,
+            c float64
+        ) float64 {
             let cd = classes * d
             var loss = 0.0
             for i in 0 ... cd {
@@ -292,7 +343,7 @@ public class LinearChoiceFamily : IChoiceFamily {
             return loss
         }
 
-        private func Float32Logits(logits [][]float64) [][]float64 {
+        private func Float32Logits(logits[][]float64)[][]float64 {
             let r = [logits.Length][]float64
             for i in 0 ... logits.Length {
                 r[i] = [logits[i].Length]float64
@@ -303,7 +354,7 @@ public class LinearChoiceFamily : IChoiceFamily {
             return r
         }
 
-        private func Accuracy(p [][]float64, targets []int32) float64 {
+        private func Accuracy(p[][]float64, targets[]int32) float64 {
             var hits = 0
             for i in 0 ... p.Length {
                 if Prob.ArgMax(p[i]) == targets[i] {
@@ -440,7 +491,7 @@ public class LinearChoiceFamily : IChoiceFamily {
                     throw ContractError("family_examples", "Every label needs at least two train rows")
                 }
             }
-            var trainGroups []?string = nil
+            var trainGroups[]?string = nil
             var k = folds
             if let g = groups {
                 let tg = FamilyArrays.PickStrings(g, train)
@@ -463,21 +514,36 @@ public class LinearChoiceFamily : IChoiceFamily {
             }
             let cancellationOptions = ParallelOptions()
             cancellationOptions.CancellationToken = OperationScope.Token
-            cancellationOptions.MaxDegreeOfParallelism = if let options = fitOptions { options.MaxDegreeOfParallelism } else { -1 }
-            Parallel.For(0, k * penalties.Length, cancellationOptions, (job int32) -> {
-                OperationScope.Check()
-                let f = job / penalties.Length
-                let c = job % penalties.Length
-                let rows = foldRows[f]
-                let fitRows = FamilyArrays.SetDiff(train, rows)
-                let (w, b) = FitMultinomial(FamilyArrays.Rows(vectors, fitRows), FamilyArrays.Pick(labels, fitRows), classes, penalties[c], FamilyArrays.Pick64(weights, fitRows))
-                let predicted = LinearLogits(FamilyArrays.Rows(vectors, rows), w, b)
-                let target = oof[c]
-                for i in 0 ... rows.Length {
+            cancellationOptions.MaxDegreeOfParallelism = if let options = fitOptions {
+                options.MaxDegreeOfParallelism
+            } else {
+                -1
+            }
+            Parallel.For(
+                0,
+                k * penalties.Length,
+                cancellationOptions,
+                (job int32) -> {
                     OperationScope.Check()
-                    target[rows[i]] = predicted[i]
+                    let f = job / penalties.Length
+                    let c = job % penalties.Length
+                    let rows = foldRows[f]
+                    let fitRows = FamilyArrays.SetDiff(train, rows)
+                    let (w, b) = FitMultinomial(
+                        FamilyArrays.Rows(vectors, fitRows),
+                        FamilyArrays.Pick(labels, fitRows),
+                        classes,
+                        penalties[c],
+                        FamilyArrays.Pick64(weights, fitRows)
+                    )
+                    let predicted = LinearLogits(FamilyArrays.Rows(vectors, rows), w, b)
+                    let target = oof[c]
+                    for i in 0 ... rows.Length {
+                        OperationScope.Check()
+                        target[rows[i]] = predicted[i]
+                    }
                 }
-            })
+            )
             let table = [penalties.Length]float64
             var bestIndex = 0
             for c in 0 ... penalties.Length {
@@ -488,17 +554,27 @@ public class LinearChoiceFamily : IChoiceFamily {
                     weightSum += weights[i]
                 }
                 table[c] = total / weightSum
-                if table[c] < table[bestIndex] || (table[c] == table[bestIndex] && penalties[c] < penalties[bestIndex]) {
+                if table[c] < table[bestIndex] ||
+                    (table[c] == table[bestIndex] && penalties[c] < penalties[bestIndex]) {
                     bestIndex = c
                 }
             }
             let best = penalties[bestIndex]
-            let (w, b) = FitMultinomial(FamilyArrays.Rows(vectors, train), trainLabels, classes, best, FamilyArrays.Pick64(weights, train))
+            let (w, b) = FitMultinomial(
+                FamilyArrays.Rows(vectors, train),
+                trainLabels,
+                classes,
+                best,
+                FamilyArrays.Pick64(weights, train)
+            )
             let trainOof = Float32Logits(FamilyArrays.Rows(oof[bestIndex], train))
             var t = 1.0
             var temperatureSource = ""
             if selection.Length > 0 {
-                t = TemperatureCalibration.Fit(Float32Logits(LinearLogits(FamilyArrays.Rows(vectors, selection), w, b)), FamilyArrays.Pick(labels, selection))
+                t = TemperatureCalibration.Fit(
+                    Float32Logits(LinearLogits(FamilyArrays.Rows(vectors, selection), w, b)),
+                    FamilyArrays.Pick(labels, selection)
+                )
                 temperatureSource = "selection slice"
             } else {
                 t = TemperatureCalibration.Fit(trainOof, trainLabels)
@@ -542,8 +618,11 @@ public class LinearChoiceFamily : IChoiceFamily {
             var isCalibrated = false
             if reportRows.Length > 0 {
                 let reportLabels = FamilyArrays.Pick(labels, reportRows)
-                let p = FamilyMath.Probabilities(Float32Logits(LinearLogits(FamilyArrays.Rows(vectors, reportRows), w, b)), t)
-                var reportGroups []?string = nil
+                let p = FamilyMath.Probabilities(
+                    Float32Logits(LinearLogits(FamilyArrays.Rows(vectors, reportRows), w, b)),
+                    t
+                )
+                var reportGroups[]?string = nil
                 if let g = groups {
                     reportGroups = FamilyArrays.PickStrings(g, reportRows)
                 }

@@ -244,6 +244,27 @@ public class HeadTests {
         let logits = prepared.Logits([]float32{1, 0, 0, 0})
         Assert.Equal(HeadBundle.BaselineNoneLogitDefault / HeadBundle.BaselineTemperatureDefault, logits[2], 9)
         Assert.True(logits[0] > logits[1])
+
+        // PreparedQuestion validates state dimensions, HeadBundle validates temperatures, and FromTensors rejects bad tensors.
+        Assert.Throws[ArgumentException](() -> prepared.Logits([]float32{1, 0}))
+        Assert.Throws[ArgumentException](() -> prepared.NoneLogit([]float32{1, 0}))
+        Assert.Throws[ArgumentException](() -> HeadBundle(nil, bundle.Head, 0.0, 0.5, 0.0, true))
+        Assert.Throws[ArgumentException](() -> HeadBundle(nil, bundle.Head, 1.0, -0.5, 0.0, true))
+        Assert.Throws[ArgumentException](() -> HeadBundle(nil, bundle.Head, 1.0, 0.5, Double.NaN, true))
+        let badTempTensors = SafeTensors.Parse(SafeTensors.Encode(bundle.Head.ToTensors()))
+        badTempTensors["temperature"] = SafeTensor("temperature", []int64{0}, [0]float32)
+        Assert.Throws[InvalidDataException](() -> CosineAbstentionHead.FromTensors(badTempTensors))
+        let nanWeightTensors = SafeTensors.Parse(SafeTensors.Encode(bundle.Head.ToTensors()))
+        nanWeightTensors["none.0.weight"].Data[0] = Single.NaN
+        Assert.Throws[InvalidDataException](() -> CosineAbstentionHead.FromTensors(nanWeightTensors))
+        // Mismatched W1 shape vs data length must fail before allocating W1.
+        let giantEmptyW1 = SafeTensors.Parse(SafeTensors.Encode(bundle.Head.ToTensors()))
+        giantEmptyW1["none.0.weight"] = SafeTensor("none.0.weight", []int64{16384, 65536}, [0]float32)
+        Assert.Throws[InvalidDataException](() -> CosineAbstentionHead.FromTensors(giantEmptyW1))
+        // Clone must reject a mutated non-finite NoneIntercept.
+        let mutated = bundle.Head.Clone()
+        mutated.NoneIntercept = Double.NaN
+        Assert.Throws[ArgumentException](() -> mutated.Clone())
     }
 
     @Fact

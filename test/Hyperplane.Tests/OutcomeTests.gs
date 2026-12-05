@@ -843,4 +843,52 @@ public class OutcomeTests {
             Assert.Equal("outcome_request", err.Code)
         }
     }
+
+    @Fact
+    public func BilinearHeadAndOutcomeHeadFamilyRejectMalformedAssetsAndBadWidths() {
+        let head = BilinearHead(4, 3, 2)
+        Assert.Throws[ArgumentException](() -> head.Project(head.Left, head.StateDimensions, []float32{1, 2}))
+
+        let valid = SafeTensors.Parse(SafeTensors.Encode(head.ToTensors()))
+        let missing = Dictionary[string, SafeTensor](valid)
+        missing.Remove("bias")
+        Assert.Throws[InvalidDataException](() -> BilinearHead.FromTensors(missing))
+
+        let badRank = Dictionary[string, SafeTensor](valid)
+        badRank["right.weight"] = SafeTensor("right.weight", []int64{3, 3}, [9]float32)
+        Assert.Throws[InvalidDataException](() -> BilinearHead.FromTensors(badRank))
+
+        let badNan = Dictionary[string, SafeTensor](valid)
+        let leftNan = [head.Left.Length]float32
+        leftNan[0] = Single.NaN
+        badNan["left.weight"] = SafeTensor("left.weight", []int64{2, 4}, leftNan)
+        Assert.Throws[InvalidDataException](() -> BilinearHead.FromTensors(badNan))
+
+        let dir = Fixture.TempDir()
+        try {
+            SafeTensors.Write(Path.Combine(dir, "weights.safetensors"), head.ToTensors())
+            File.WriteAllText(Path.Combine(dir, "family.json"), "{}")
+            Assert.Throws[InvalidDataException](() -> OutcomeHeadFamily.Load(dir))
+            File.WriteAllText(Path.Combine(dir, "family.json"), "{bad json")
+            Assert.Throws[InvalidDataException](() -> OutcomeHeadFamily.Load(dir))
+
+            // Single-option outcome families remain valid across Save/Load round-trips.
+            let singleOption = OutcomeHeadFamily(
+                head,
+                []string{"only"},
+                [][]float32{[]float32{1, 0, 0}},
+                Tag(4),
+                "bc",
+                "maximize",
+                JsonObject(),
+                JsonObject()
+            )
+            singleOption.Save(dir)
+            let reloaded = OutcomeHeadFamily.Load(dir)
+            Assert.Single(reloaded.Options)
+            Assert.Equal("only", reloaded.Options[0])
+        } finally {
+            Directory.Delete(dir, true)
+        }
+    }
 }
