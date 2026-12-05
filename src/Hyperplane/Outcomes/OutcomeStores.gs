@@ -70,12 +70,36 @@ public interface IWritableOutcomeStore : IOutcomeStore {
 // Brute-force exact store with per-option partitions and squared-L2 distance (Venn `FaissOutcomeAdapter` analogue).
 // Thread-safe: reads and writes are serialized.
 public class InMemoryOutcomeStore : IWritableOutcomeStore {
+    private class PartitionSnapshot {
+        public let Ids[]string
+        public let Vectors[][]float32
+        public let Outcomes[]float64
+        public let Metadata[]JsonObject?
+
+        public init(ids[]string, vectors[][]float32, outcomes[]float64, metadata[]JsonObject?) {
+            Ids = ids
+            Vectors = vectors
+            Outcomes = outcomes
+            Metadata = metadata
+        }
+    }
+
     private class Partition {
         public let Ids List[string] = List[string]()
         public let Vectors List[[]float32] = List[[]float32]()
         public let Outcomes List[float64] = List[float64]()
         public let Metadata List[JsonObject?] = List[JsonObject?]()
         public let Exact Dictionary[string, List[int32]] = Dictionary[string, List[int32]]()
+        public var Snapshot PartitionSnapshot? = nil
+
+        public func GetSnapshot() PartitionSnapshot {
+            if let existing = Snapshot {
+                return existing
+            }
+            let created = PartitionSnapshot(Ids.ToArray(), Vectors.ToArray(), Outcomes.ToArray(), Metadata.ToArray())
+            Snapshot = created
+            return created
+        }
     }
 
     private let partitions Dictionary[string, Partition] = Dictionary[string, Partition]()
@@ -130,6 +154,7 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
                     nil
                 }
             )
+            part.Snapshot = nil
         }
     }
 
@@ -169,10 +194,47 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
                 )
             }
         }
+        let queryFingerprints = if exactMatch && k > 0 {
+            let fps = [queries.Length]string
+            for r in 0 ... queries.Length {
+                OperationScope.Check()
+                fps[r] = Fingerprint(queries[r])
+            }
+            fps
+        } else {
+            nil
+        }
+        // Snapshot immutable partition arrays and any exact-match hits under a brief lock
+        // so distance calculation and top-k selection run lock-free across concurrent readers.
+        let snapshots = [options.Length]PartitionSnapshot?
+        let exactMatches = if exactMatch && k > 0 {
+            [options.Length * queries.Length][]?int32
+        } else {
+            nil
+        }
+        if k > 0 {
+            using let reader = OperationScope.Acquire(gate)
+            for oi in 0 ... options.Length {
+                OperationScope.Check()
+                let p = partitions.GetValueOrDefault(options[oi])
+                if p == nil {
+                    continue
+                }
+                snapshots[oi] = p.GetSnapshot()
+                if let fps = queryFingerprints, let exactTable = exactMatches {
+                    let rowBase = oi * queries.Length
+                    for r in 0 ... queries.Length {
+                        if p.Exact.TryGetValue(fps[r], out let exactRows) {
+                            exactTable[rowBase + r] = exactRows.ToArray()
+                        }
+                    }
+                }
+            }
+        }
         let result = Dictionary[string, [][]Evidence]()
-        using let reader = OperationScope.Acquire(gate)
-        for option in options {
+        for oi in 0 ... options.Length {
             OperationScope.Check()
+            let option = options[oi]
             let rows = [queries.Length][]Evidence
             for r in 0 ... rows.Length {
                 if (r & 255) == 0 {
@@ -184,14 +246,13 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
             if k == 0 {
                 continue
             }
-            let p = partitions.GetValueOrDefault(option)
-            if p == nil {
+            guard let snap = snapshots[oi] else {
                 continue
             }
             let eligible = List[int32]()
-            for i in 0 ... p.Ids.Count {
+            for i in 0 ... snap.Ids.Length {
                 OperationScope.Check()
-                if Matches(p.Metadata[i], filters) {
+                if Matches(snap.Metadata[i], filters) {
                     eligible.Add(i)
                 }
             }
@@ -199,15 +260,17 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
                 continue
             }
             let count = Math.Min(k, eligible.Count)
+            let heapDist = [count]float64
+            let heapPos = [count]int32
             for r in 0 ... queries.Length {
                 OperationScope.Check()
                 let q = queries[r]
-                if exactMatch {
-                    if p.Exact.TryGetValue(Fingerprint(q), out let exactRows) {
+                if let exactTable = exactMatches {
+                    if let exactRows = exactTable[oi * queries.Length + r] {
                         for pos in exactRows {
                             OperationScope.Check()
-                            if Matches(p.Metadata[pos], filters) {
-                                rows[r] = []Evidence{Evidence(p.Ids[pos], p.Outcomes[pos], 0.0)}
+                            if Matches(snap.Metadata[pos], filters) {
+                                rows[r] = []Evidence{Evidence(snap.Ids[pos], snap.Outcomes[pos], 0.0)}
                                 break
                             }
                         }
@@ -216,41 +279,48 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
                         }
                     }
                 }
-                let distances = [eligible.Count]float64
-                let positions = [eligible.Count]int32
+                // Maintain a bounded max-heap of size `count` ordered by worst (distance, position) at root.
+                var heapSize = 0
                 for e in 0 ... eligible.Count {
                     if e == 1 {
                         OperationProbe.Reach("builtin-search")
                     }
                     OperationScope.Check()
-                    positions[e] = eligible[e]
-                    distances[e] = Math.Max(0.0, VectorMath.SquaredDistance(q, p.Vectors[eligible[e]]))
+                    let pos = eligible[e]
+                    let dist = Math.Max(0.0, VectorMath.SquaredDistance(q, snap.Vectors[pos]))
+                    if heapSize < count {
+                        heapDist[heapSize] = dist
+                        heapPos[heapSize] = pos
+                        SiftUpMax(heapDist, heapPos, heapSize)
+                        heapSize += 1
+                    } else if dist < heapDist[0] || (dist == heapDist[0] && pos < heapPos[0]) {
+                        heapDist[0] = dist
+                        heapPos[0] = pos
+                        SiftDownMax(heapDist, heapPos, 0, heapSize)
+                    }
                 }
-                let idx = [eligible.Count]int32
-                for e in 0 ... idx.Length {
+                // In-place heapsort yields exact ascending (distance, position) order.
+                var end = heapSize - 1
+                while end > 0 {
+                    if (end & 255) == 0 {
+                        OperationScope.Check()
+                    }
+                    let td = heapDist[0]
+                    heapDist[0] = heapDist[end]
+                    heapDist[end] = td
+                    let tp = heapPos[0]
+                    heapPos[0] = heapPos[end]
+                    heapPos[end] = tp
+                    SiftDownMax(heapDist, heapPos, 0, end)
+                    end -= 1
+                }
+                let evidence = [heapSize]Evidence
+                for e in 0 ... heapSize {
                     if (e & 255) == 0 {
                         OperationScope.Check()
                     }
-                    idx[e] = e
-                }
-                OutcomeNeighborOrder.Sort(
-                    idx,
-                    (a, b) -> {
-                        let c = distances[a].CompareTo(distances[b])
-                        return if c != 0 {
-                            c
-                        } else {
-                            positions[a].CompareTo(positions[b])
-                        }
-                    }
-                )
-                let evidence = [count]Evidence
-                for e in 0 ... count {
-                    if (e & 255) == 0 {
-                        OperationScope.Check()
-                    }
-                    let pos = positions[idx[e]]
-                    evidence[e] = Evidence(p.Ids[pos], p.Outcomes[pos], distances[idx[e]])
+                    let pos = heapPos[e]
+                    evidence[e] = Evidence(snap.Ids[pos], snap.Outcomes[pos], heapDist[e])
                 }
                 rows[r] = evidence
             }
@@ -260,6 +330,50 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
     }
 
     shared {
+        private func SiftUpMax(dist[]float64, pos[]int32, index int32) {
+            var i = index
+            while i > 0 {
+                let parent = (i - 1) >> 1
+                if dist[i] > dist[parent] || (dist[i] == dist[parent] && pos[i] > pos[parent]) {
+                    let td = dist[i]
+                    dist[i] = dist[parent]
+                    dist[parent] = td
+                    let tp = pos[i]
+                    pos[i] = pos[parent]
+                    pos[parent] = tp
+                    i = parent
+                } else {
+                    break
+                }
+            }
+        }
+
+        private func SiftDownMax(dist[]float64, pos[]int32, index int32, size int32) {
+            var i = index
+            while true {
+                let left = (i << 1) + 1
+                if left >= size {
+                    break
+                }
+                let right = left + 1
+                var largest = left
+                if right < size && (dist[right] > dist[left] || (dist[right] == dist[left] && pos[right] > pos[left])) {
+                    largest = right
+                }
+                if dist[largest] > dist[i] || (dist[largest] == dist[i] && pos[largest] > pos[i]) {
+                    let td = dist[i]
+                    dist[i] = dist[largest]
+                    dist[largest] = td
+                    let tp = pos[i]
+                    pos[i] = pos[largest]
+                    pos[largest] = tp
+                    i = largest
+                } else {
+                    break
+                }
+            }
+        }
+
         internal func ValidateCase(tag VectorTag, id string, option string, vector[]float32, outcome float64) {
             if id.Length == 0 || option.Length == 0 || option == "none" {
                 throw ContractError("outcome_case", "Cases need an ID and an option other than none")

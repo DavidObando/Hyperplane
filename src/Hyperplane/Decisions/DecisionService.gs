@@ -14,6 +14,7 @@ public data class IndexEntry(Handle string, Vectors[][]float32, Ids[]string, Out
     private var tag VectorTag? = nil
     internal var InputKind string = "vector"
     internal var ReaderIdentity ReaderIdentity? = nil
+    internal var CachedOutcomeLabels CachedIndexOutcomes? = nil
     public prop Tag VectorTag? {
         get {
             if let value = tag {
@@ -80,6 +81,8 @@ public data class StateValue(Rows[][]float32, Plural bool) {
 internal data class EmbeddingBatch(Rows[]EmbeddingRow, Reader ReaderIdentity?)
 
 internal data class CalibrationRecord(Temperature float64, Binding string?)
+
+internal data class CachedIndexOutcomes(Distinct[]string, ReferenceLabel[]int32)
 
 internal data class PointwiseRankItem(Id string, Probability float64)
 
@@ -4959,7 +4962,16 @@ public class DecisionService {
             OperationScope.Check()
             scores[i] = VectorMath.Dot(x, store.Vectors[i])
         }
-        let (distinct, referenceLabel) = OutcomeLabels(outcomes)
+        let parsedOutcomes = if let cached = Volatile.Read(in store.CachedOutcomeLabels) {
+            cached
+        } else {
+            let (d, rl) = OutcomeLabels(outcomes)
+            let created = CachedIndexOutcomes(d, rl)
+            Volatile.Write(ref store.CachedOutcomeLabels, created)
+            created
+        }
+        let distinct = parsedOutcomes.Distinct
+        let referenceLabel = parsedOutcomes.ReferenceLabel
         if distinct.Length < 2 {
             throw ContractError("nearest_labels", "Need at least two reference outcomes")
         }
@@ -4975,24 +4987,41 @@ public class DecisionService {
         if k < 1 || k > 100 || (question.ContainsKey("k") && Js.Num(question["k"]) != float64(k)) {
             throw ContractError("nearest_k", "Reference count must be in 1..100")
         }
-        let order = [n]int32
+        // Bounded min-heap of size `take <= 100` keeping the top-k largest (score, index) pairs.
+        let take = Math.Min(k, n)
+        let heapScore = [take]float64
+        let heapIdx = [take]int32
+        var heapSize = 0
         for i in 0 ... n {
-            order[i] = i
-        }
-        let sorted = List[int32](order)
-        sorted.Sort(
-            (a, b) -> {
-                let c = scores[b].CompareTo(scores[a])
-                return if c != 0 {
-                    c
-                } else {
-                    b.CompareTo(a)
-                }
+            if (i & 255) == 0 {
+                OperationScope.Check()
             }
-        )
+            let sc = scores[i]
+            if heapSize < take {
+                heapScore[heapSize] = sc
+                heapIdx[heapSize] = i
+                SiftUpMin(heapScore, heapIdx, heapSize)
+                heapSize += 1
+            } else if sc > heapScore[0] || (sc == heapScore[0] && i > heapIdx[0]) {
+                heapScore[0] = sc
+                heapIdx[0] = i
+                SiftDownMin(heapScore, heapIdx, 0, heapSize)
+            }
+        }
+        var end = heapSize - 1
+        while end > 0 {
+            let ts = heapScore[0]
+            heapScore[0] = heapScore[end]
+            heapScore[end] = ts
+            let ti = heapIdx[0]
+            heapIdx[0] = heapIdx[end]
+            heapIdx[end] = ti
+            SiftDownMin(heapScore, heapIdx, 0, end)
+            end -= 1
+        }
         let evidence = JsonArray()
-        for i in 0 ... Math.Min(k, n) {
-            Js.Add(evidence, store.Ids[sorted[i]])
+        for i in 0 ... heapSize {
+            Js.Add(evidence, store.Ids[heapIdx[i]])
         }
         let label = nearest.Label
         let result = JsonObject()
@@ -5020,6 +5049,51 @@ public class DecisionService {
     }
 
     // Distinct outcome labels (numeric order when every outcome is a number, ordinal otherwise) and each row's label index.
+    private func SiftUpMin(scores[]float64, indices[]int32, index int32) {
+        var i = index
+        while i > 0 {
+            let parent = (i - 1) >> 1
+            if scores[i] < scores[parent] || (scores[i] == scores[parent] && indices[i] < indices[parent]) {
+                let ts = scores[i]
+                scores[i] = scores[parent]
+                scores[parent] = ts
+                let ti = indices[i]
+                indices[i] = indices[parent]
+                indices[parent] = ti
+                i = parent
+            } else {
+                break
+            }
+        }
+    }
+
+    private func SiftDownMin(scores[]float64, indices[]int32, index int32, size int32) {
+        var i = index
+        while true {
+            let left = (i << 1) + 1
+            if left >= size {
+                break
+            }
+            let right = left + 1
+            var smallest = left
+            if right < size &&
+                (scores[right] < scores[left] || (scores[right] == scores[left] && indices[right] < indices[left])) {
+                smallest = right
+            }
+            if scores[smallest] < scores[i] || (scores[smallest] == scores[i] && indices[smallest] < indices[i]) {
+                let ts = scores[i]
+                scores[i] = scores[smallest]
+                scores[smallest] = ts
+                let ti = indices[i]
+                indices[i] = indices[smallest]
+                indices[smallest] = ti
+                i = smallest
+            } else {
+                break
+            }
+        }
+    }
+
     private func OutcomeLabels(outcomes JsonArray)([]string, []int32) {
         let n = outcomes.Count
         let text = [n]string
