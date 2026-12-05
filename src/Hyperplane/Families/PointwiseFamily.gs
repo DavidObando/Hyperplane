@@ -51,23 +51,32 @@ public class PointwiseFamily : IFamily {
         verifiedIdentity == Identity
     public prop Temperature float64 -> temperature
     public prop Identity string? -> FamilyIdentity.FromManifest(Manifest(nil), report)
+    internal prop RawCalibrated bool -> calibrated
     internal prop Provenance string -> provenance
     internal prop VerifiedIdentity string? -> verifiedIdentity
     internal prop Weights[]float64 -> weights
     internal prop Intercept float64 -> intercept
 
     internal func MarkFitted() {
+        MarkFitted(Identity)
+    }
+
+    internal func MarkFitted(identity string?) {
         provenance = "fitted"
-        verifiedIdentity = Identity
+        verifiedIdentity = identity
     }
 
     internal func MarkLoaded() {
+        MarkLoaded(Identity)
+    }
+
+    internal func MarkLoaded(identity string?) {
         provenance = if FamilyIdentity.HasProvenance(report) {
             "fitted"
         } else {
             "legacy"
         }
-        verifiedIdentity = Identity
+        verifiedIdentity = identity
     }
 
     public func Probability(context[]float32, candidate[]float32) float64 {
