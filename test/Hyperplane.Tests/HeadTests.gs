@@ -214,10 +214,12 @@ public class HeadTests {
             () -> SafeTensors.Encode([]SafeTensor{SafeTensor("__metadata__", []int64{1}, []float32{1})})
         )
 
-        // Valid zero-length tensor round-trips cleanly.
-        let empty = SafeTensors.Parse(SafeTensors.Encode([]SafeTensor{SafeTensor("empty", []int64{0, 4}, []float32{})}))
+        // Valid zero-length tensor round-trips cleanly, preserving exact int64 dimensions above 2^53.
+        let empty = SafeTensors.Parse(
+            SafeTensors.Encode([]SafeTensor{SafeTensor("empty", []int64{0, 9007199254740993L}, []float32{})})
+        )
         Assert.Empty(empty["empty"].Data)
-        Assert.Equal([]int64{0, 4}, empty["empty"].Shape)
+        Assert.Equal([]int64{0, 9007199254740993L}, empty["empty"].Shape)
     }
 
     @Fact
