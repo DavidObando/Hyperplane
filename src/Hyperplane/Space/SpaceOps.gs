@@ -141,32 +141,58 @@ public shared class SpaceOps {
         if d < 1 {
             throw ContractError("set_input", "Provide nonempty finite vectors with matching dimensions")
         }
-        for row in values {
+        let norms = [n]float64
+        for i in 0 ... n {
             OperationScope.Check()
+            let row = values[i]
             if row.Length != d || !VectorMath.IsFinite(row) {
                 throw ContractError("set_input", "Provide finite vectors and 1 <= k < row count")
             }
+            norms[i] = VectorMath.Dot(row, row)
         }
         let out = [n]float64
         let distances = [n - 1]float64
-        for i in 0 ... n {
-            OperationScope.Check()
-            var c = 0
-            for j in 0 ... n {
-                if i != j {
-                    distances[c] = SquaredDistanceGram(values[i], values[j])
-                    c += 1
+        if n <= 4096 {
+            let pairDist = [n * n]float64
+            for i in 0 ... n {
+                OperationScope.Check()
+                let ni = norms[i]
+                let rowI = i * n
+                for j in i + 1 ... n {
+                    let dist = Math.Max(0.0, ni + norms[j] - 2.0 * VectorMath.Dot(values[i], values[j]))
+                    pairDist[rowI + j] = dist
+                    pairDist[j * n + i] = dist
                 }
             }
-            Array.Sort(distances)
-            out[i] = distances[k - 1]
+            for i in 0 ... n {
+                OperationScope.Check()
+                let rowI = i * n
+                var c = 0
+                for j in 0 ... n {
+                    if i != j {
+                        distances[c] = pairDist[rowI + j]
+                        c += 1
+                    }
+                }
+                Array.Sort(distances)
+                out[i] = distances[k - 1]
+            }
+        } else {
+            for i in 0 ... n {
+                OperationScope.Check()
+                let ni = norms[i]
+                var c = 0
+                for j in 0 ... n {
+                    if i != j {
+                        distances[c] = Math.Max(0.0, ni + norms[j] - 2.0 * VectorMath.Dot(values[i], values[j]))
+                        c += 1
+                    }
+                }
+                Array.Sort(distances)
+                out[i] = distances[k - 1]
+            }
         }
         return out
-    }
-
-    // ‖a‖² + ‖b‖² − 2a·b clamped at zero, the Gram form used by the reference implementation.
-    private func SquaredDistanceGram(a[]float32, b[]float32) float64 {
-        return Math.Max(0.0, VectorMath.Dot(a, a) + VectorMath.Dot(b, b) - 2.0 * VectorMath.Dot(a, b))
     }
 
     // Candidate-vs-members k-NN density test (k = min(10, members − 1)); member iff the candidate's k-th cosine
@@ -196,18 +222,45 @@ public shared class SpaceOps {
         let n = m.Length
         let reference = [n]float64
         let row = [n - 1]float64
-        for i in 0 ... n {
-            OperationScope.Check()
-            var idx = 0
-            for j in 0 ... n {
+        if n <= 4096 {
+            let pairDist = [n * n]float64
+            for i in 0 ... n {
                 OperationScope.Check()
-                if i != j {
-                    row[idx] = Math.Max(0.0, 1.0 - VectorMath.Dot(m[i], m[j]))
-                    idx += 1
+                let rowI = i * n
+                for j in i + 1 ... n {
+                    OperationScope.Check()
+                    let dist = Math.Max(0.0, 1.0 - VectorMath.Dot(m[i], m[j]))
+                    pairDist[rowI + j] = dist
+                    pairDist[j * n + i] = dist
                 }
             }
-            Array.Sort(row)
-            reference[i] = row[k - 1]
+            for i in 0 ... n {
+                OperationScope.Check()
+                let rowI = i * n
+                var idx = 0
+                for j in 0 ... n {
+                    if i != j {
+                        row[idx] = pairDist[rowI + j]
+                        idx += 1
+                    }
+                }
+                Array.Sort(row)
+                reference[i] = row[k - 1]
+            }
+        } else {
+            for i in 0 ... n {
+                OperationScope.Check()
+                var idx = 0
+                for j in 0 ... n {
+                    OperationScope.Check()
+                    if i != j {
+                        row[idx] = Math.Max(0.0, 1.0 - VectorMath.Dot(m[i], m[j]))
+                        idx += 1
+                    }
+                }
+                Array.Sort(row)
+                reference[i] = row[k - 1]
+            }
         }
         let toCandidate = [n]float64
         for j in 0 ... n {
@@ -356,11 +409,18 @@ public shared class SpaceOps {
             afterPosition[changed[i]] = i
         }
         let common = List[string]()
-        for name in original {
-            if afterPosition.ContainsKey(name) {
+        let commonLeft = List[int32]()
+        let commonRight = List[int32]()
+        for i in 0 ... original.Count {
+            let name = original[i]
+            if afterPosition.TryGetValue(name, out let rightIdx) {
                 common.Add(name)
+                commonLeft.Add(i)
+                commonRight.Add(rightIdx)
             }
         }
+        let leftIndices = commonLeft.ToArray()
+        let rightIndices = commonRight.ToArray()
         let rows = List[CounterfactualRow]()
         for r in 0 ... baseLogits.Length {
             OperationScope.Check()
@@ -370,8 +430,8 @@ public shared class SpaceOps {
             let rightBest = Prob.ArgMax(right)
             var maxDelta = 0.0
             var unchanged = true
-            for name in common {
-                let delta = Math.Abs(left[original.IndexOf(name)] - right[afterPosition[name]])
+            for c in 0 ... leftIndices.Length {
+                let delta = Math.Abs(left[leftIndices[c]] - right[rightIndices[c]])
                 if !Double.IsFinite(delta) {
                     throw ArgumentException("Shared logit deltas cannot be represented as finite float64 values")
                 }

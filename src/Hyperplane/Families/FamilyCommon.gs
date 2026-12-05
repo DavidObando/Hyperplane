@@ -120,36 +120,31 @@ public shared class FamilyMath {
     // Debiased expected calibration error over `bins` equal-width confidence bins.
     public func DebiasedEce(p[][]float64, targets[]int32, bins int32 = 15) float64 {
         let n = p.Length
-        let confidence = [n]float64
-        let correct = [n]float64
-        let group = [n]int32
+        let counts = [bins]int32
+        let accs = [bins]float64
+        let confs = [bins]float64
         for i in 0 ... n {
             let best = Prob.ArgMax(p[i])
-            confidence[i] = p[i][best]
-            correct[i] = if best == targets[i] {
-                1.0
-            } else {
-                0.0
+            let conf = p[i][best]
+            let g = Math.Min(int32(conf * float64(bins)), bins - 1)
+            counts[g] += 1
+            if best == targets[i] {
+                accs[g] += 1.0
             }
-            group[i] = Math.Min(int32(confidence[i] * float64(bins)), bins - 1)
+            confs[g] += conf
         }
+        return EceFromBins(counts, accs, confs, n)
+    }
+
+    private func EceFromBins(counts[]int32, accs[]float64, confs[]float64, total int32) float64 {
         var result = 0.0
-        for g in 0 ... bins {
-            var count = 0
-            var acc = 0.0
-            var conf = 0.0
-            for i in 0 ... n {
-                if group[i] == g {
-                    count += 1
-                    acc += correct[i]
-                    conf += confidence[i]
-                }
-            }
+        for g in 0 ... counts.Length {
+            let count = counts[g]
             if count > 0 {
-                let accuracy = acc / float64(count)
+                let accuracy = accs[g] / float64(count)
                 let variance = accuracy * (1.0 - accuracy) / float64(Math.Max(count - 1, 1))
-                let gap = accuracy - conf / float64(count)
-                result += float64(count) / float64(n) * Math.Sqrt(Math.Max(gap * gap - variance, 0.0))
+                let gap = accuracy - confs[g] / float64(count)
+                result += float64(count) / float64(total) * Math.Sqrt(Math.Max(gap * gap - variance, 0.0))
             }
         }
         return result
@@ -160,8 +155,32 @@ public shared class FamilyMath {
         float64,
         []float64
     ) {
+        let bins = 15
+        let n = p.Length
+        let confidence = [n]float64
+        let correct = [n]float64
+        let group = [n]int32
+        let counts = [bins]int32
+        let accs = [bins]float64
+        let confs = [bins]float64
+        for i in 0 ... n {
+            let best = Prob.ArgMax(p[i])
+            let conf = p[i][best]
+            let c = if best == targets[i] {
+                1.0
+            } else {
+                0.0
+            }
+            let g = Math.Min(int32(conf * float64(bins)), bins - 1)
+            confidence[i] = conf
+            correct[i] = c
+            group[i] = g
+            counts[g] += 1
+            accs[g] += c
+            confs[g] += conf
+        }
+        let ece = EceFromBins(counts, accs, confs, n)
         let rng = Rng(seed)
-        let ece = DebiasedEce(p, targets)
         let draws = [repeats]float64
         var positions List[[]int32]? = nil
         if let g = groups {
@@ -169,23 +188,33 @@ public shared class FamilyMath {
         }
         for r in 0 ... repeats {
             OperationScope.Check()
-            let selected = List[int32]()
+            Array.Clear(counts, 0, bins)
+            Array.Clear(accs, 0, bins)
+            Array.Clear(confs, 0, bins)
+            var total = 0
             if let pos = positions {
-                for _ in 0 ... pos.Count {
-                    selected.AddRange(pos[rng.NextInt(pos.Count)])
+                let groupCount = pos.Count
+                for _ in 0 ... groupCount {
+                    let members = pos[rng.NextInt(groupCount)]
+                    for idx in members {
+                        let g = group[idx]
+                        counts[g] += 1
+                        accs[g] += correct[idx]
+                        confs[g] += confidence[idx]
+                    }
+                    total += members.Length
                 }
             } else {
-                for _ in 0 ... p.Length {
-                    selected.Add(rng.NextInt(p.Length))
+                for _ in 0 ... n {
+                    let idx = rng.NextInt(n)
+                    let g = group[idx]
+                    counts[g] += 1
+                    accs[g] += correct[idx]
+                    confs[g] += confidence[idx]
                 }
+                total = n
             }
-            let sp = [selected.Count][]float64
-            let st = [selected.Count]int32
-            for i in 0 ... sp.Length {
-                sp[i] = p[selected[i]]
-                st[i] = targets[selected[i]]
-            }
-            draws[r] = DebiasedEce(sp, st)
+            draws[r] = EceFromBins(counts, accs, confs, total)
         }
         return (ece, []float64{Prob.Quantile(draws, 0.025), Prob.Quantile(draws, 0.975)})
     }

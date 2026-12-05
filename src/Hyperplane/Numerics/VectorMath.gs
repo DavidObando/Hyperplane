@@ -59,9 +59,39 @@ public shared class VectorMath {
     }
 
     public func Dot64(a[]float64, b[]float64) float64 {
+        let n = a.Length
+        if n == 0 {
+            return 0.0
+        }
+        let sa = a.AsSpan()
+        let sb = b.AsSpan(0, n)
+        var i = 0
         var s = 0.0
-        for i in 0 ... a.Length {
-            s += a[i] * b[i]
+        // Fixed-width Vector128 preserves identical reduction order across JIT and NativeAOT.
+        if Vector128.IsHardwareAccelerated && n >= Vector128[float64].Count {
+            let va = MemoryMarshal.Cast[float64, Vector128[float64]](sa)
+            let vb = MemoryMarshal.Cast[float64, Vector128[float64]](sb)
+            let vecCount = va.Length
+            var acc0 = Vector128[float64].Zero
+            var acc1 = Vector128[float64].Zero
+            var v = 0
+            let limit2 = vecCount - 2
+            while v <= limit2 {
+                acc0 += va[v] * vb[v]
+                acc1 += va[v + 1] * vb[v + 1]
+                v += 2
+            }
+            while v < vecCount {
+                acc0 += va[v] * vb[v]
+                v += 1
+            }
+            let sum = acc0 + acc1
+            s = sum.GetElement(0) + sum.GetElement(1)
+            i = vecCount * Vector128[float64].Count
+        }
+        while i < n {
+            s += sa[i] * sb[i]
+            i += 1
         }
         return s
     }

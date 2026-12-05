@@ -77,7 +77,21 @@ public shared class Linalg {
         let d = [n]float64
         let e = [n]float64
         Tred2(v, d, e, n)
-        Tql2(v, d, e, n)
+        // Run Tql2 row-major on V^T so O(n^3) Givens rotations touch contiguous rows, then transpose once.
+        let vt = [n * n]float64
+        for row in 0 ... n {
+            let rowBase = row * n
+            for col in 0 ... n {
+                vt[col * n + row] = v[rowBase + col]
+            }
+        }
+        Tql2(vt, d, e, n)
+        for row in 0 ... n {
+            let rowBase = row * n
+            for col in 0 ... n {
+                v[rowBase + col] = vt[col * n + row]
+            }
+        }
         return (d, v)
     }
 
@@ -240,10 +254,13 @@ public shared class Linalg {
                         c = p / r
                         p = c * d[i] - s * g
                         d[i + 1] = h + s * (c * g + s * d[i])
+                        let rowI = i * n
+                        let rowNext = (i + 1) * n
                         for k in 0 ... n {
-                            h = v[k * n + i + 1]
-                            v[k * n + i + 1] = s * v[k * n + i] + c * h
-                            v[k * n + i] = c * v[k * n + i] - s * h
+                            h = v[rowNext + k]
+                            let vi = v[rowI + k]
+                            v[rowNext + k] = s * vi + c * h
+                            v[rowI + k] = c * vi - s * h
                         }
                         i -= 1
                     }
