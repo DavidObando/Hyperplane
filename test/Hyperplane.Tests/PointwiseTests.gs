@@ -512,4 +512,44 @@ public class PointwiseTests {
         Assert.True(Math.Abs(highPrediction / 200.0 - highObserved / 200.0) < 0.1)
         Assert.True(highPrediction > lowPrediction)
     }
+
+    @Fact
+    public func FamilySnapshotPreservesRawPointwiseCalibrationAndCopiesTagWithoutRevalidation() {
+        let home = Fixture.TempDir()
+        try {
+            let profile = Profile()
+            let service = DecisionService(HeadBundle.Heuristic(4), nil, home, profile)
+            let weights = [12]float64
+            weights[0] = 1.0
+            let unverified = PointwiseFamily("unverified", service.TextTag, weights, 0.0, 1.0, true, JsonObject())
+            Assert.False(unverified.Calibrated)
+            Assert.True(unverified.RawCalibrated)
+            // CommitFamily snapshots via FamilySnapshot.CopyFamily and persists under home; must not bypass Save's guard.
+            Assert.Throws[InvalidOperationException](() -> service.CommitFamily(unverified))
+            Assert.Null(service.Family("unverified"))
+
+            // Legacy pointwise snapshot with raw calibrated=true must keep identity and legacy provenance across CopyFamily.
+            let legacy = PointwiseFamily("legacy", service.TextTag, weights, 0.0, 1.0, true, JsonObject())
+            legacy.MarkLoaded()
+            Assert.Equal("legacy", legacy.Provenance)
+            let copied = (FamilySnapshot.CopyFamily(legacy) as PointwiseFamily)!!
+            Assert.Equal(legacy.Identity, copied.Identity)
+            Assert.Equal("legacy", copied.Provenance)
+            Assert.True(copied.RawCalibrated)
+            Assert.False(copied.Calibrated)
+
+            // CopyFamily detaches VectorTag.Fields via tag.Copy() without re-validating against mutable Profiles registry.
+            let profileId = "snapshot-copy-" + Guid.NewGuid().ToString("N")
+            Profiles.Register(EmbedderProfile(profileId, "test/reader", "rev-1", 4, "p"))
+            let featureTag = VectorTag(profileId, "rev-1", "features", 4, []string{"f0", "f1", "f2", "f3"})
+            let featuresFamily = PointwiseFamily("feat", featureTag, weights, 0.0, 1.0, false, JsonObject())
+            Profiles.Register(EmbedderProfile(profileId, "test/reader", "rev-2", 4, "p"))
+            let copiedFeatures = (FamilySnapshot.CopyFamily(featuresFamily) as PointwiseFamily)!!
+            Assert.Equal("rev-1", copiedFeatures.Tag.Revision)
+            featuresFamily.Tag.Fields[0] = "mutated"
+            Assert.Equal("f0", copiedFeatures.Tag.Fields[0])
+        } finally {
+            Directory.Delete(home, true)
+        }
+    }
 }

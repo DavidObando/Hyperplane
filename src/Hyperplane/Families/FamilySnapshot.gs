@@ -18,7 +18,7 @@ internal shared class FamilySnapshot {
             return family
         }
         let tag = family.Tag
-        let copiedTag = VectorTag(tag.Profile, tag.Revision, tag.Representation, tag.Dimensions, Copy(tag.Fields))
+        let copiedTag = tag.Copy()
         if let source = family as PointwiseFamily {
             let result = PointwiseFamily(
                 source.Name,
@@ -26,16 +26,16 @@ internal shared class FamilySnapshot {
                 Copy(source.Weights),
                 source.Intercept,
                 source.Temperature,
-                source.Calibrated,
+                source.RawCalibrated,
                 source.Report
             )
             FamilyIdentity.CopyProvenance(source.Report, result.Report)
-            if source.VerifiedIdentity != nil && source.VerifiedIdentity == result.Identity {
+            if let verified = source.VerifiedIdentity && verified == result.Identity {
                 if source.Provenance == "fitted" {
-                    result.MarkFitted()
+                    result.MarkFitted(verified)
                 }
                 if source.Provenance == "legacy" {
-                    result.MarkLoaded()
+                    result.MarkLoaded(verified)
                 }
             } else {
                 result.Report.Remove("training_sha256")
