@@ -26,18 +26,51 @@ public shared class Prob {
 
     // softmax(x / temperature).
     public func Softmax(x[]float64, temperature float64 = 1.0)[]float64 {
+        let r = [x.Length]float64
+        SoftmaxInto(x, temperature, r)
+        return r
+    }
+
+    internal func SoftmaxInto(x[]float64, temperature float64, dest[]float64) {
         if !Double.IsFinite(temperature) || temperature <= 0.0 {
             throw ArgumentOutOfRangeException("temperature", "Temperature must be positive and finite")
         }
-        let r = [x.Length]float64
-        for i in 0 ... x.Length {
-            r[i] = x[i] / temperature
+        let n = x.Length
+        if n == 0 {
+            return
         }
-        let lse = LogSumExp(r)
-        for i in 0 ... x.Length {
-            r[i] = Math.Exp(r[i] - lse)
+        var m = Double.NegativeInfinity
+        var hasNaN = false
+        for i in 0 ... n {
+            let scaled = x[i] / temperature
+            dest[i] = scaled
+            if Double.IsNaN(scaled) {
+                hasNaN = true
+            } else if scaled > m {
+                m = scaled
+            }
         }
-        return r
+        if hasNaN {
+            for i in 0 ... n {
+                dest[i] = Double.NaN
+            }
+            return
+        }
+        if Double.IsNegativeInfinity(m) || Double.IsPositiveInfinity(m) {
+            for i in 0 ... n {
+                dest[i] = Math.Exp(dest[i] - m)
+            }
+            return
+        }
+        var sum = 0.0
+        for i in 0 ... n {
+            let e = Math.Exp(dest[i] - m)
+            dest[i] = e
+            sum += e
+        }
+        for i in 0 ... n {
+            dest[i] /= sum
+        }
     }
 
     public func LogSoftmax(x[]float64)[]float64 {
