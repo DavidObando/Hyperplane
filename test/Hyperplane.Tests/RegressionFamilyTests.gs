@@ -261,6 +261,26 @@ public class RegressionFamilyTests {
             let expected = (2.0 / 3.0) * hugeY[i]
             Assert.True(Math.Abs(hugeOof[i] - expected) <= 1e-12 * Math.Abs(expected))
         }
+
+        // Constant wide folds with subnormal alpha must not overflow r[j] / alpha into 0 * Inf = NaN.
+        let constWideX = [][]float64{
+            []float64{1.0, 2.0, 3.0, 4.0},
+            []float64{1.0, 2.0, 3.0, 4.0},
+            []float64{1.0, 2.0, 3.0, 4.0},
+            []float64{1.0, 2.0, 3.0, 4.0}
+        }
+        let constWideY = []float64{1.0, 2.0, 3.0, 4.0}
+        let (_, _, constTable, constOof) = RegressionFamily.ChooseExtended(
+            constWideX,
+            nil,
+            constWideY,
+            "ridge",
+            folds: 2,
+            repeats: 1,
+            alphas: []float64{1e-320}
+        )
+        Assert.True(Double.IsFinite(constTable[0]))
+        Assert.True(VectorMath.IsFinite64(constOof))
     }
 
     @Fact

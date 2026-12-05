@@ -1387,16 +1387,28 @@ public class RegressionFamily : IRegressionFamily {
                 }
             }
             let result = [alphas.Length][]float64
-            let weights = [size]float64
             for a in 0 ... alphas.Length {
-                for j in 0 ... size {
-                    weights[j] = r[j] / (Math.Max(values[j], 0.0) + alphas[a])
-                }
                 result[a] = [test.Length]float64
                 for t in 0 ... test.Length {
                     var s = 0.0
                     for j in 0 ... size {
-                        s += projected[t][j] * weights[j]
+                        let pj = projected[t][j]
+                        let rj = r[j]
+                        if pj == 0.0 || rj == 0.0 {
+                            continue
+                        }
+                        let denom = Math.Max(values[j], 0.0) + alphas[a]
+                        let prod = pj * rj
+                        if Double.IsFinite(prod) && prod != 0.0 {
+                            s += prod / denom
+                        } else {
+                            let w = rj / denom
+                            if Double.IsFinite(w) {
+                                s += pj * w
+                            } else {
+                                s += (pj / denom) * rj
+                            }
+                        }
                     }
                     result[a][t] = s + yMean
                 }
