@@ -1022,6 +1022,7 @@ public class CiderEmbedderTests {
         fallbackOpts.MaxSequencesPerBatch = 8
         let fallbackReader = CiderEmbedder(fallbackBackend, options: fallbackOpts)
         Assert.NotEqual(profiles[2], fallbackReader.Profile)
+        Assert.Equal(2048, fallbackReader.ReaderIdentity!!.BatchSize)
 
         // Per-input truncation stays bound to PerInputTokens (2048), not aggregate NativeContextTokens (8192).
         let longBackend = BudgetPackingBackend(
@@ -1032,6 +1033,7 @@ public class CiderEmbedderTests {
         let longOpts = EmbeddingOptions()
         longOpts.MaxSequencesPerBatch = 8
         let longReader = CiderEmbedder(longBackend, options: longOpts)
+        Assert.Equal(8192, longReader.ReaderIdentity!!.BatchSize)
         let truncated = longReader.EmbedWithInfo([]string{"overlong"})
         Assert.Equal(2500, truncated[0].Info!!.TokenCount)
         Assert.True(truncated[0].Info!!.Truncated)
@@ -1151,6 +1153,7 @@ public class CiderEmbedderTests {
             Assert.Equal(2048, reader.ReaderIdentity!!.Context)
             Assert.Equal(2048, cap.PerInputTokens)
             Assert.Equal(int32(budgets[b]), cap.RequestedTotalTokens)
+            Assert.Equal(cap.PackedTokenBudget, reader.ReaderIdentity!!.BatchSize)
             if cap.ExpansionStatus != "enabled" {
                 allExpanded = false
             } else {

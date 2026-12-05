@@ -31,6 +31,7 @@ IDisposable {
     private let ownsBackend bool
     private let packingCapability bool?
     private let capacity EmbeddingCapacity?
+    private var activeEmbeds int32 = 0
     private var capacityDrifted int32 = 0
     private var disposed int32 = 0
     private var nativeEvaluations int64 = 0L
@@ -264,12 +265,7 @@ IDisposable {
                 }
                 ownedLlama = llama
                 let effectiveBatch = if nBatch > 0U {
-                    let actualBudget = llama.Capacity.PackedTokenBudget
-                    if actualBudget > 0 {
-                        actualBudget
-                    } else {
-                        int32(Math.Min(nBatch, uint32(Int32.MaxValue)))
-                    }
+                    int32(Math.Min(nBatch, uint32(Int32.MaxValue)))
                 } else if nCtx > 0U {
                     int32(Math.Min(nCtx, uint32(Int32.MaxValue)))
                 } else {
@@ -639,6 +635,13 @@ IDisposable {
                     backendName = "cider-backend" + packing
                 }
             }
+            let resolvedBatchSize = if let cap = resolvedCapacity &&
+                cap.RequestedTotalTokens > 0 &&
+                cap.PackedTokenBudget > 0 {
+                cap.PackedTokenBudget
+            } else {
+                nativeBatchSize
+            }
             identity = ReaderIdentity(
                 Digest(prov.ModelHash),
                 EmbeddingMath.FormatPoolingWireName(prov.Pooling),
@@ -646,7 +649,7 @@ IDisposable {
                 backendName,
                 deviceName,
                 context,
-                nativeBatchSize,
+                resolvedBatchSize,
                 if opts.TruncateToContext {
                     "truncate"
                 } else {
@@ -730,12 +733,7 @@ IDisposable {
         if texts.Length == 0 {
             return [0][]float32
         }
-        var result EmbeddingBatchResult
-        try {
-            result = backend.Embed(Inputs(texts), options.Clone(), cancellationToken)
-        } catch (e StateTooLargeException) {
-            throw ContractError("reader_context", "Text exceeds the reader context; enable truncation or shorten it")
-        }
+        let result = InvokeEmbed(Inputs(texts), cancellationToken)
         cancellationToken.ThrowIfCancellationRequested()
         return Finish(texts.Length, result)
     }
@@ -749,12 +747,7 @@ IDisposable {
         if texts.Length == 0 {
             return [0][]float32
         }
-        var result EmbeddingBatchResult
-        try {
-            result = await backend.EmbedAsync(Inputs(texts), options.Clone(), cancellationToken).ConfigureAwait(false)
-        } catch (e StateTooLargeException) {
-            throw ContractError("reader_context", "Text exceeds the reader context; enable truncation or shorten it")
-        }
+        let result = await InvokeEmbedAsync(Inputs(texts), cancellationToken).ConfigureAwait(false)
         cancellationToken.ThrowIfCancellationRequested()
         return Finish(texts.Length, result)
     }
@@ -769,12 +762,7 @@ IDisposable {
             return [0]EmbeddingRow
         }
         let inputs = Inputs(texts)
-        var result EmbeddingBatchResult
-        try {
-            result = backend.Embed(inputs, options.Clone(), cancellationToken)
-        } catch (e StateTooLargeException) {
-            throw ContractError("reader_context", "Text exceeds the reader context; enable truncation or shorten it")
-        }
+        let result = InvokeEmbed(inputs, cancellationToken)
         cancellationToken.ThrowIfCancellationRequested()
         let vectors = Finish(texts.Length, result)
         if let rows = RowsWithInfo(vectors, result) {
@@ -788,21 +776,13 @@ IDisposable {
             cancellationToken.ThrowIfCancellationRequested()
             let count = llama.CountTokens(inputs[i], options.AddSpecialTokens, false)
             cancellationToken.ThrowIfCancellationRequested()
-            var result EmbeddingBatchResult
-            try {
-                result = backend.Embed([]string{inputs[i]}, options.Clone(), cancellationToken)
-            } catch (e StateTooLargeException) {
-                throw ContractError(
-                    "reader_context",
-                    "Text exceeds the reader context; enable truncation or shorten it"
-                )
-            }
+            let rowResult = InvokeEmbed([]string{inputs[i]}, cancellationToken)
             cancellationToken.ThrowIfCancellationRequested()
-            let vector = Finish(1, result)[0]
-            if result.PromptTokens < 0 || result.PromptTokens > count {
+            let vector = Finish(1, rowResult)[0]
+            if rowResult.PromptTokens < 0 || rowResult.PromptTokens > count {
                 throw ContractError("reader_tokens", "The Cider backend returned inconsistent token accounting", 500)
             }
-            rows[i] = EmbeddingRow(vector, EmbeddingInfo(count, result.PromptTokens < count))
+            rows[i] = EmbeddingRow(vector, EmbeddingInfo(count, rowResult.PromptTokens < count))
         }
         return rows
     }
@@ -817,12 +797,7 @@ IDisposable {
             return [0]EmbeddingRow
         }
         let inputs = Inputs(texts)
-        var result EmbeddingBatchResult
-        try {
-            result = await backend.EmbedAsync(inputs, options.Clone(), cancellationToken).ConfigureAwait(false)
-        } catch (e StateTooLargeException) {
-            throw ContractError("reader_context", "Text exceeds the reader context; enable truncation or shorten it")
-        }
+        let result = await InvokeEmbedAsync(inputs, cancellationToken).ConfigureAwait(false)
         cancellationToken.ThrowIfCancellationRequested()
         let vectors = Finish(texts.Length, result)
         if let rows = RowsWithInfo(vectors, result) {
@@ -836,24 +811,37 @@ IDisposable {
             cancellationToken.ThrowIfCancellationRequested()
             let count = llama.CountTokens(inputs[i], options.AddSpecialTokens, false)
             cancellationToken.ThrowIfCancellationRequested()
-            var result EmbeddingBatchResult
-            try {
-                result = await backend.EmbedAsync([]string{inputs[i]}, options.Clone(), cancellationToken)
-                    .ConfigureAwait(false)
-            } catch (e StateTooLargeException) {
-                throw ContractError(
-                    "reader_context",
-                    "Text exceeds the reader context; enable truncation or shorten it"
-                )
-            }
+            let rowResult = await InvokeEmbedAsync([]string{inputs[i]}, cancellationToken).ConfigureAwait(false)
             cancellationToken.ThrowIfCancellationRequested()
-            let vector = Finish(1, result)[0]
-            if result.PromptTokens < 0 || result.PromptTokens > count {
+            let vector = Finish(1, rowResult)[0]
+            if rowResult.PromptTokens < 0 || rowResult.PromptTokens > count {
                 throw ContractError("reader_tokens", "The Cider backend returned inconsistent token accounting", 500)
             }
-            rows[i] = EmbeddingRow(vector, EmbeddingInfo(count, result.PromptTokens < count))
+            rows[i] = EmbeddingRow(vector, EmbeddingInfo(count, rowResult.PromptTokens < count))
         }
         return rows
+    }
+
+    private func InvokeEmbed(inputs[]string, cancellationToken CancellationToken) EmbeddingBatchResult {
+        Interlocked.Increment(ref activeEmbeds)
+        try {
+            return backend.Embed(inputs, options.Clone(), cancellationToken)
+        } catch (e StateTooLargeException) {
+            throw ContractError("reader_context", "Text exceeds the reader context; enable truncation or shorten it")
+        } finally {
+            Interlocked.Decrement(ref activeEmbeds)
+        }
+    }
+
+    private async func InvokeEmbedAsync(inputs[]string, cancellationToken CancellationToken) EmbeddingBatchResult {
+        Interlocked.Increment(ref activeEmbeds)
+        try {
+            return await backend.EmbedAsync(inputs, options.Clone(), cancellationToken).ConfigureAwait(false)
+        } catch (e StateTooLargeException) {
+            throw ContractError("reader_context", "Text exceeds the reader context; enable truncation or shorten it")
+        } finally {
+            Interlocked.Decrement(ref activeEmbeds)
+        }
     }
 
     public func Dispose() {
@@ -926,6 +914,19 @@ IDisposable {
         if let llama = backend as LlamaEmbedder, let context = identity.Context {
             if llama.ContextWindowTokens != context {
                 throw ContractError("reader_provenance", "The reader context changed after initialization", 500)
+            }
+        }
+        // Only read live llama.Capacity while idle (activeEmbeds == 0) so CoalescingEmbedder.Submit
+        // never blocks on Cider's embed semaphore during an in-flight evaluation; Finish validates
+        // result.Capacity directly when active evaluations complete.
+        if let llama = backend as LlamaEmbedder, let expected = capacity {
+            if Volatile.Read(in activeEmbeds) == 0 && llama.Capacity != expected {
+                Volatile.Write(ref capacityDrifted, 1)
+                throw ContractError(
+                    "reader_provenance",
+                    "The reader capacity changed after initialization; recreate the reader before using its vectors",
+                    500
+                )
             }
         }
     }
