@@ -972,9 +972,9 @@ public class CiderEmbedderTests {
                 8,
                 true,
                 if budget > 2048 {
-                    "expanded"
+                    "enabled"
                 } else {
-                    "legacy"
+                    "default"
                 },
                 "gemma-embedding2"
             )
@@ -1003,8 +1003,20 @@ public class CiderEmbedderTests {
         Assert.NotEqual(keys[0], keys[1])
         Assert.NotEqual(keys[1], keys[2])
 
-        // Different expansion status (e.g. fallback vs expanded) with the same requested total tokens binds distinct identity.
-        let fallbackCap = EmbeddingCapacity(2048, 8192, 2048, 2048, 2048, 2048, 2048, 8, true, "fallback", "llama")
+        // Different expansion status (e.g. unsupported-model vs enabled) with the same requested total tokens binds distinct identity.
+        let fallbackCap = EmbeddingCapacity(
+            2048,
+            8192,
+            2048,
+            2048,
+            2048,
+            2048,
+            2048,
+            8,
+            true,
+            "unsupported-model",
+            "llama"
+        )
         let fallbackBackend = BudgetPackingBackend(Prov(dims: 4), fallbackCap, 900)
         let fallbackOpts = EmbeddingOptions()
         fallbackOpts.MaxSequencesPerBatch = 8
@@ -1014,7 +1026,7 @@ public class CiderEmbedderTests {
         // Per-input truncation stays bound to PerInputTokens (2048), not aggregate NativeContextTokens (8192).
         let longBackend = BudgetPackingBackend(
             Prov(dims: 4),
-            EmbeddingCapacity(2048, 8192, 2048, 8192, 8192, 8192, 8192, 8, true, "expanded", "gemma-embedding2"),
+            EmbeddingCapacity(2048, 8192, 2048, 8192, 8192, 8192, 8192, 8, true, "enabled", "gemma-embedding2"),
             2500
         )
         let longOpts = EmbeddingOptions()
@@ -1031,7 +1043,7 @@ public class CiderEmbedderTests {
 
         let dropBackend = BudgetPackingBackend(
             Prov(dims: 4),
-            EmbeddingCapacity(2048, 8192, 2048, 8192, 8192, 8192, 8192, 8, true, "expanded", "gemma-embedding2"),
+            EmbeddingCapacity(2048, 8192, 2048, 8192, 8192, 8192, 8192, 8, true, "enabled", "gemma-embedding2"),
             900
         )
         let dropReader = CiderEmbedder(dropBackend, options: longOpts)
@@ -1053,7 +1065,7 @@ public class CiderEmbedderTests {
             4096,
             8,
             true,
-            "expanded",
+            "enabled",
             "gemma-embedding2"
         )
         let cap8192 = EmbeddingCapacity(
@@ -1066,7 +1078,7 @@ public class CiderEmbedderTests {
             8192,
             8,
             true,
-            "expanded",
+            "enabled",
             "gemma-embedding2"
         )
         let prov = Prov(dims: 4)
@@ -1139,8 +1151,11 @@ public class CiderEmbedderTests {
             Assert.Equal(2048, reader.ReaderIdentity!!.Context)
             Assert.Equal(2048, cap.PerInputTokens)
             Assert.Equal(int32(budgets[b]), cap.RequestedTotalTokens)
-            if cap.ExpansionStatus != "expanded" {
+            if cap.ExpansionStatus != "enabled" {
                 allExpanded = false
+            } else {
+                Assert.True(cap.NativeContextTokens >= int32(budgets[b]))
+                Assert.True(cap.PackedTokenBudget >= int32(budgets[b]))
             }
             let before = reader.NativeEvaluations
             let rows = reader.EmbedWithInfo(states)

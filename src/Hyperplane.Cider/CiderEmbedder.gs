@@ -345,7 +345,17 @@ IDisposable {
         }
 
         private func Probe(backend IEmbeddingBackend, options EmbeddingOptions, prefix string) EmbeddingBatchResult {
-            return backend.Embed([]string{prefix + ProbeText}, options.Clone())
+            let count = if backend is LlamaEmbedder && options.MaxSequencesPerBatch > 1 {
+                options.MaxSequencesPerBatch
+            } else {
+                1
+            }
+            let inputs = [count]string
+            let probe = prefix + ProbeText
+            for i in 0 ... count {
+                inputs[i] = probe
+            }
+            return backend.Embed(inputs, options.Clone())
         }
 
         private func FormatCapacity(cap EmbeddingCapacity) string {
