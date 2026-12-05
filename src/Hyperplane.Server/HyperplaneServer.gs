@@ -737,8 +737,18 @@ public class HyperplaneServer : IDisposable {
             }
             return Encoding.UTF8.GetString(buffer.GetBuffer(), 0, int32(buffer.Length))
         } finally {
-            // Only return the pooled buffer when no abandoned ReadAsync can still write into it.
-            if pendingRead == nil || pendingRead.IsCompleted {
+            // Return the pooled buffer only after any abandoned ReadAsync completes.
+            if let read = pendingRead && !read.IsCompleted {
+                read.ContinueWith(
+                    t -> {
+                        let ignored = t.Exception
+                        System.Buffers.ArrayPool[byte].Shared.Return(chunk)
+                    },
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default
+                )
+            } else {
                 System.Buffers.ArrayPool[byte].Shared.Return(chunk)
             }
         }
