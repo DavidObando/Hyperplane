@@ -12,7 +12,7 @@ public class HeadTests {
         let directory = Environment.GetEnvironmentVariable("HYPERPLANE_VENN1_DIR")
         let bundle = HeadBundle.Load(directory!!)
         let fixture = Fixture.Load("venn1_decisions.json")
-        let labels = []string{"alpha","beta","gamma","delta","epsilon"}
+        let labels = []string{"alpha", "beta", "gamma", "delta", "epsilon"}
         let vectors = fixture["options"]!!.AsArray()
         let options = JsonArray()
         let table = JsonObject()
@@ -33,12 +33,24 @@ public class HeadTests {
         let questions = JsonObject()
         for item in fixture["answers"]!!.AsObject() {
             let question = JsonObject()
-            question["type"] = if item.Key.StartsWith("choice") { "Choice" } else if item.Key.StartsWith("score") { "Score" } else { "Noul" }
+            question["type"] = if item.Key.StartsWith("choice") {
+                "Choice"
+            } else if item.Key.StartsWith("score") {
+                "Score"
+            } else {
+                "Noul"
+            }
             question["instructions_vec"] = Js.Clone(fixture["question"])
             question["options"] = Js.Clone(options)
-            if item.Key == "score_custom" { question["scores"] = Js.Parse("[-2,-0.5,0,1.5,4]") }
-            if item.Key == "choice_thr" { question["threshold"] = 0.99 }
-            if item.Key == "noul_thr" { question["threshold"] = 0.25 }
+            if item.Key == "score_custom" {
+                question["scores"] = Js.Parse("[-2,-0.5,0,1.5,4]")
+            }
+            if item.Key == "choice_thr" {
+                question["threshold"] = 0.99
+            }
+            if item.Key == "noul_thr" {
+                question["threshold"] = 0.25
+            }
             questions[item.Key] = question
         }
         let state = JsonObject()
@@ -60,18 +72,31 @@ public class HeadTests {
         apiQuestions["choice"]!!["criteria"] = criteria
         apiQuestions["score"] = Js.Parse("{\"type\":\"score\",\"instructions\":\"q\"}")
         apiQuestions["score"]!!["criteria"] = levels
-        apiQuestions["noul"] = Js.Parse("{\"type\":\"noul\",\"instructions\":\"q\",\"criteria\":{\"false\":\"opt-0\",\"true\":\"opt-1\"}}")
+        apiQuestions["noul"] = Js.Parse(
+            "{\"type\":\"noul\",\"instructions\":\"q\",\"criteria\":{\"false\":\"opt-0\",\"true\":\"opt-1\"}}"
+        )
         let api = JsonObject()
         api["model"] = "venn-1"
         api["state"] = Js.Clone(state)
         api["questions"] = apiQuestions
         let actual = DecisionsApi.Decide(service, api)["answers"]!!.AsObject()
-        Fixture.JsonClose(fixture["answers"]!!["choice"]!!["probabilities"], actual["choice"]!!["probabilities"], []string{}, tolerance: 1e-6)
-        Assert.Equal(Js.Num(fixture["answers"]!!["score_default"]!!["expected_score"])!!, Js.Num(actual["score"]!!["score"])!!, 6)
+        Fixture.JsonClose(
+            fixture["answers"]!!["choice"]!!["probabilities"],
+            actual["choice"]!!["probabilities"],
+            []string{},
+            tolerance: 1e-6
+        )
+        Assert.Equal(
+            Js.Num(fixture["answers"]!!["score_default"]!!["expected_score"])!!,
+            Js.Num(actual["score"]!!["score"])!!,
+            6
+        )
         Assert.Equal(Js.Num(fixture["api_noul_probability"])!!, Js.Num(actual["noul"]!!["noul"])!!, 6)
     }
 
-    private func TinyHead() CosineAbstentionHead -> CosineAbstentionHead.FromTensors(SafeTensors.Read(Fixture.Path("tiny_head.safetensors")))
+    private func TinyHead() CosineAbstentionHead -> CosineAbstentionHead.FromTensors(
+        SafeTensors.Read(Fixture.Path("tiny_head.safetensors"))
+    )
 
     @Fact
     public func PreparedQuestionMatchesTorchLogitsAndProbabilities() {
@@ -116,6 +141,95 @@ public class HeadTests {
     }
 
     @Fact
+    public func SafeTensorsRejectsOverflowFractionalAndMalformedHeaders() {
+        let build = (headerJson string, payloadLength int32) -> {
+            let header = System.Text.Encoding.UTF8.GetBytes(headerJson)
+            let bytes = [8 + header.Length + payloadLength]byte
+            System
+                .Buffers
+                .Binary
+                .BinaryPrimitives
+                .WriteUInt64LittleEndian(Span[byte](bytes, 0, 8), uint64(header.Length))
+            Array.Copy(header, 0, bytes, 8, header.Length)
+            return bytes
+        }
+        // Shape product overflow (2^32 * 2^32 wraps to 0 in unchecked int64).
+        Assert.Throws[InvalidDataException](
+            () -> SafeTensors.Parse(
+                build("{\"t\":{\"dtype\":\"F32\",\"shape\":[4294967296,4294967296],\"data_offsets\":[0,0]}}", 0)
+            )
+        )
+        // count * width overflow (2^61 + 1) * 8 == 8 in unchecked int64.
+        Assert.Throws[InvalidDataException](
+            () -> SafeTensors.Parse(
+                build("{\"t\":{\"dtype\":\"F64\",\"shape\":[2305843009213693953],\"data_offsets\":[0,8]}}", 8)
+            )
+        )
+        // End offset overflow in start + end.
+        Assert.Throws[InvalidDataException](
+            () -> SafeTensors.Parse(
+                build("{\"t\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,9223372036854775807]}}", 4)
+            )
+        )
+        // Fractional shape and offset values must not silently truncate.
+        Assert.Throws[InvalidDataException](
+            () -> SafeTensors.Parse(build("{\"t\":{\"dtype\":\"F32\",\"shape\":[1.5],\"data_offsets\":[0,4]}}", 4))
+        )
+        Assert.Throws[InvalidDataException](
+            () -> SafeTensors.Parse(build("{\"t\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,4.5]}}", 8))
+        )
+        // Unaligned byte range for F32 (5 % 4 != 0).
+        Assert.Throws[InvalidDataException](
+            () -> SafeTensors.Parse(build("{\"t\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,5]}}", 8))
+        )
+        // Duplicate header keys, duplicate spec keys, and invalid JSON throw InvalidDataException.
+        Assert.Throws[InvalidDataException](
+            () -> SafeTensors.Parse(
+                build(
+                    "{\"t\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,4]},\"t\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,4]}}",
+                    4
+                )
+            )
+        )
+        Assert.Throws[InvalidDataException](
+            () -> SafeTensors.Parse(
+                build("{\"t\":{\"dtype\":\"F32\",\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,4]}}", 4)
+            )
+        )
+        Assert.Throws[InvalidDataException](() -> SafeTensors.Parse(build("{", 0)))
+
+        // Encode validates shape/data length, negative dims, duplicate names, and reserved __metadata__.
+        Assert.Throws[ArgumentException](
+            () -> SafeTensors.Encode([]SafeTensor{SafeTensor("w", []int64{2, 2}, []float32{1, 2})})
+        )
+        Assert.Throws[ArgumentException](
+            () -> SafeTensors.Encode([]SafeTensor{SafeTensor("w", []int64{-1}, []float32{})})
+        )
+        Assert.Throws[ArgumentException](
+            () -> SafeTensors.Encode(
+                []SafeTensor{SafeTensor("w", []int64{1}, []float32{1}), SafeTensor("w", []int64{1}, []float32{2})}
+            )
+        )
+        Assert.Throws[ArgumentException](
+            () -> SafeTensors.Encode([]SafeTensor{SafeTensor("__metadata__", []int64{1}, []float32{1})})
+        )
+
+        // Valid zero-length tensors round-trip cleanly regardless of zero position, preserving int64 dims > 2^53.
+        let empty = SafeTensors.Parse(
+            SafeTensors.Encode(
+                []SafeTensor{
+                    SafeTensor("empty", []int64{0, 9007199254740993L}, []float32{}),
+                    SafeTensor("trailing-zero", []int64{4294967296L, 4294967296L, 0L}, []float32{})
+                }
+            )
+        )
+        Assert.Empty(empty["empty"].Data)
+        Assert.Equal([]int64{0, 9007199254740993L}, empty["empty"].Shape)
+        Assert.Empty(empty["trailing-zero"].Data)
+        Assert.Equal([]int64{4294967296L, 4294967296L, 0L}, empty["trailing-zero"].Shape)
+    }
+
+    @Fact
     public func HeuristicHeadHasConstantNoneLogit() {
         let bundle = HeadBundle.Heuristic(4)
         Assert.True(bundle.IsHeuristic)
@@ -123,7 +237,10 @@ public class HeadTests {
         Assert.Null(service.HeadDirectory)
         Assert.Null(service.HeadConfigSha256)
         Assert.Null(service.HeadWeightsSha256)
-        let prepared = bundle.Head.Prepare([]float32{1, 0, 0, 0}, []([]float32){[]float32{1, 0, 0, 0}, []float32{0, 1, 0, 0}})
+        let prepared = bundle.Head.Prepare(
+            []float32{1, 0, 0, 0},
+            []([]float32){[]float32{1, 0, 0, 0}, []float32{0, 1, 0, 0}}
+        )
         let logits = prepared.Logits([]float32{1, 0, 0, 0})
         Assert.Equal(HeadBundle.BaselineNoneLogitDefault / HeadBundle.BaselineTemperatureDefault, logits[2], 9)
         Assert.True(logits[0] > logits[1])
