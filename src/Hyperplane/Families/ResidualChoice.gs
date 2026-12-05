@@ -57,16 +57,19 @@ internal class ResidualWorkspace {
     public let GTermRefs[][]float64
     public let Feat[][]float64
     public let Pre[][]float64
+    public let PreCdf[][]float64
     public let Act[][]float64
     public let U[]float64
     public let Du[]float64
     public let Cs[]float64
     public let Dcs[]float64
     public let G[]float64
+    public let GCdf[]float64
     public let Z[]float64
     public let QTerm[]float64
     public let GQTerm[]float64
     public let UC[]float64
+    public let Pm[]float64
     public let StateTerm[]float64
     public var ClassTerm[][]float64
     public var GClassTerm[][]float64
@@ -85,6 +88,7 @@ internal class ResidualWorkspace {
         TermRefs = [maxK][]float64
         GTermRefs = [maxK][]float64
         UC = [d]float64
+        Pm = [universalHidden]float64
         StateTerm = [universalHidden]float64
         var hidden = 0
         var rank = 0
@@ -98,6 +102,7 @@ internal class ResidualWorkspace {
         }
         Feat = [maxK][]float64
         Pre = [maxK][]float64
+        PreCdf = [maxK][]float64
         Act = [maxK][]float64
         for i in 0 ... maxK {
             Feat[i] = if mlp {
@@ -106,6 +111,7 @@ internal class ResidualWorkspace {
                 [0]float64
             }
             Pre[i] = [hidden]float64
+            PreCdf[i] = [hidden]float64
             Act[i] = [hidden]float64
         }
         U = [rank]float64
@@ -113,6 +119,7 @@ internal class ResidualWorkspace {
         Cs = [hidden]float64
         Dcs = [hidden]float64
         G = [hidden]float64
+        GCdf = [hidden]float64
         Z = [hidden]float64
         QTerm = [hidden]float64
         GQTerm = [hidden]float64
@@ -196,7 +203,16 @@ internal class UniversalTerms {
     }
 
     // Logits for options `idx[0..k)` then "none" into `out[0..k]`.
-    public func Base(s[]float64, stateTerm[]float64, idx[]int32, k int32, out[]float64, c[]float64) {
+    public func Base(
+        s[]float64,
+        stateTerm[]float64,
+        idx[]int32,
+        k int32,
+        out[]float64,
+        c[]float64,
+        cosOut[]?float64 = nil,
+        pmBuf[]?float64 = nil
+    ) {
         Array.Clear(c, 0, D)
         let inv = 1.0 / float64(k)
         for i in 0 ... k {
@@ -211,7 +227,11 @@ internal class UniversalTerms {
                 let v = o[j] - c[j]
                 n2 += v * v
             }
-            let dot = Kernels.Dot(s, 0, o, 0, D) - sc
+            let so = Kernels.Dot(s, 0, o, 0, D)
+            if let cos = cosOut {
+                cos[i] = so
+            }
+            let dot = so - sc
             out[i] = dot / Math.Max(Math.Sqrt(n2), 1e-12) / t
         }
         var none = Head.NoneIntercept
@@ -223,13 +243,27 @@ internal class UniversalTerms {
             }
             let nq = Math.Max(Math.Sqrt(q2), 1e-12)
             var acc = float64(Head.B2)
-            for h in 0 ... Hu {
-                var pm = 0.0
+            if let pm = pmBuf {
+                Array.Clear(pm, 0, Hu)
                 for i in 0 ... k {
-                    pm += p[idx[i]][h]
+                    let pi = p[idx[i]]
+                    for h in 0 ... Hu {
+                        pm[h] += pi[h]
+                    }
                 }
-                let x = stateTerm[h] + (wq[h] - pm * inv) / nq
-                acc += w2[h] * Prob.Gelu(x)
+                for h in 0 ... Hu {
+                    let x = stateTerm[h] + (wq[h] - pm[h] * inv) / nq
+                    acc += w2[h] * Prob.Gelu(x)
+                }
+            } else {
+                for h in 0 ... Hu {
+                    var pm = 0.0
+                    for i in 0 ... k {
+                        pm += p[idx[i]][h]
+                    }
+                    let x = stateTerm[h] + (wq[h] - pm * inv) / nq
+                    acc += w2[h] * Prob.Gelu(x)
+                }
             }
             none += acc
         }
@@ -500,15 +534,24 @@ public class ResidualChoiceScorer {
 
     // Scores `ws.S` (unit state) against `ws.OptRefs[0..k)` with precomputed `ws.TermRefs` and `ws.QTerm`, adding
     // `ws.Base`; writes `ws.Logits[0..k]`. `padded` means masked options exist (Venn's max then also sees −1).
-    internal func Forward(ws ResidualWorkspace, q[]float64, k int32, padded bool) {
+    internal func Forward(ws ResidualWorkspace, q[]float64, k int32, padded bool, hasCos bool = false) {
         let d = Dimensions
         let s = ws.S
         var c1 = Double.NegativeInfinity
-        for i in 0 ... k {
-            let c = Kernels.Dot(s, 0, ws.OptRefs[i], 0, d)
-            ws.Cos[i] = c
-            if c > c1 {
-                c1 = c
+        if hasCos {
+            for i in 0 ... k {
+                let c = ws.Cos[i]
+                if c > c1 {
+                    c1 = c
+                }
+            }
+        } else {
+            for i in 0 ... k {
+                let c = Kernels.Dot(s, 0, ws.OptRefs[i], 0, d)
+                ws.Cos[i] = c
+                if c > c1 {
+                    c1 = c
+                }
             }
         }
         if padded && c1 < -1.0 {
@@ -526,7 +569,8 @@ public class ResidualChoiceScorer {
                 NoneW1[row + 2 * d] * c1 +
                 NoneW1[row + 2 * d + 1] * c2
             ws.G[h] = g
-            let z = Prob.Gelu(g)
+            let (z, cdf) = Prob.GeluWithCdf(g)
+            ws.GCdf[h] = cdf
             ws.Z[h] = z
             none += NoneW2[h] * z
         }
@@ -562,12 +606,14 @@ public class ResidualChoiceScorer {
             }
             let term = ws.TermRefs[i]
             let pre = ws.Pre[i]
+            let preCdf = ws.PreCdf[i]
             let act = ws.Act[i]
             var r = ScorerB2[0]
             for h in 0 ... Hidden {
                 let v = Kernels.Dot(ScorerW1, h * w4, feat, 0, 2 * d) + ws.Cs[h] + term[h]
                 pre[h] = v
-                let a = Prob.Gelu(v)
+                let (a, cdf) = Prob.GeluWithCdf(v)
+                preCdf[h] = cdf
                 act[h] = a
                 r += ScorerW2[h] * a
             }
@@ -589,7 +635,7 @@ public class ResidualChoiceScorer {
             let gw1 = grads[o]
             for h in 0 ... Hidden {
                 gw2[h] += dn * ws.Z[h]
-                let dg = dn * NoneW2[h] * Prob.GeluGrad(ws.G[h])
+                let dg = dn * NoneW2[h] * Prob.GeluGradFromCdf(ws.G[h], ws.GCdf[h])
                 if dg != 0 {
                     let row = h * width
                     Kernels.Axpy(dg, s, 0, gw1, row, d)
@@ -636,12 +682,13 @@ public class ResidualChoiceScorer {
             }
             gb2[0] += dr
             let pre = ws.Pre[i]
+            let preCdf = ws.PreCdf[i]
             let act = ws.Act[i]
             let feat = ws.Feat[i]
             let gterm = ws.GTermRefs[i]
             for h in 0 ... Hidden {
                 gw2[h] += dr * act[h]
-                let dh = dr * ScorerW2[h] * Prob.GeluGrad(pre[h])
+                let dh = dr * ScorerW2[h] * Prob.GeluGradFromCdf(pre[h], preCdf[h])
                 if dh != 0 {
                     Kernels.Axpy(dh, feat, 0, gw1, h * w4, 2 * d)
                     ws.Dcs[h] += dh
@@ -833,7 +880,7 @@ internal class ResidualContext {
             } else {
                 Universal.StateTerm(ws.S, ws.StateTerm)
             }
-            Universal.Base(ws.S, stateTerm, idx, k, ws.Base, ws.UC)
+            Universal.Base(ws.S, stateTerm, idx, k, ws.Base, ws.UC, ws.Cos, ws.Pm)
             var logits = ws.Base
             if let sc = scorer {
                 for j in 0 ... k {
@@ -842,7 +889,7 @@ internal class ResidualContext {
                     ws.TermRefs[j] = ws.ClassTerm[cls]
                     ws.GTermRefs[j] = ws.GClassTerm[cls]
                 }
-                sc.Forward(ws, Q, k, k < maximum)
+                sc.Forward(ws, Q, k, k < maximum, hasCos: true)
                 logits = ws.Logits
             }
             let target = if e.Target[i] == maximum {
@@ -898,12 +945,21 @@ internal class ResidualContext {
     // Padded logits for every episode (universal head alone when `scorer` is nil).
     public func Predict(scorer ResidualChoiceScorer?, e Episodes)[][]float64 {
         let ws = Workspace(scorer, e.Maximum)
-        let out = [e.Rows.Length][]float64
         let w = [e.Rows.Length]float64
         for i in 0 ... w.Length {
             w[i] = 1.0
         }
-        Run(scorer, e, 0, e.Rows.Length, w, ws, nil, out)
+        return PredictWithWorkspace(scorer, e, ws, w)
+    }
+
+    internal func PredictWithWorkspace(
+        scorer ResidualChoiceScorer?,
+        e Episodes,
+        ws ResidualWorkspace,
+        weights[]float64
+    )[][]float64 {
+        let out = [e.Rows.Length][]float64
+        Run(scorer, e, 0, e.Rows.Length, weights, ws, nil, out)
         return out
     }
 }
@@ -1455,6 +1511,15 @@ public class ResidualChoiceFamily : IChoiceFamily {
             let optimizer = AdamW(parameters, 1e-3, weightDecay)
             let grads = model.ZeroGradients()
             let ws = ctx.Workspace(model, classes.Length)
+            let k2Weights = if let e2 = k2 {
+                let w = [e2.Rows.Length]float64
+                for i in 0 ... w.Length {
+                    w[i] = 1.0
+                }
+                w
+            } else {
+                nil
+            }
             let losses = List[float64]()
             let logits = List[[][]float64]()
             let k2Correct = List[[]bool]()
@@ -1494,7 +1559,7 @@ public class ResidualChoiceFamily : IChoiceFamily {
                     losses.Add(loss)
                     logits.Add(out)
                     if let e2 = k2 {
-                        k2Correct.Add(Correct(ctx.Predict(model, e2), e2.Target))
+                        k2Correct.Add(Correct(ctx.PredictWithWorkspace(model, e2, ws, k2Weights!!), e2.Target))
                     }
                     if loss < best - 1e-5 {
                         best = loss

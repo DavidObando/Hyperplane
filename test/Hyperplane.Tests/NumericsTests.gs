@@ -256,6 +256,68 @@ public class NumericsTests {
         let gelu = Fixture.Vec64(f["gelu"])
         for i in 0 ... x.Length {
             Assert.Equal(gelu[i], Prob.Gelu(x[i]), 12)
+            let (gVal, cdf) = Prob.GeluWithCdf(x[i])
+            Assert.Equal(gelu[i], gVal, 12)
+            Assert.Equal(Prob.GeluGrad(x[i]), Prob.GeluGradFromCdf(x[i], cdf), 14)
+        }
+        // Verify Cody rational Erf accuracy across all four piecewise regions, boundaries, and special values.
+        Assert.True(Double.IsNaN(Prob.Erf(Double.NaN)))
+        Assert.Equal(0L, BitConverter.DoubleToInt64Bits(Prob.Erf(0.0)))
+        Assert.Equal(BitConverter.DoubleToInt64Bits(-0.0), BitConverter.DoubleToInt64Bits(Prob.Erf(-0.0)))
+        Assert.Equal(1.0, Prob.Erf(Double.PositiveInfinity))
+        Assert.Equal(-1.0, Prob.Erf(Double.NegativeInfinity))
+        let testPoints = []float64{
+            -28.0,
+            -27.0,
+            -10.0,
+            -4.5,
+            -4.0,
+            -3.0,
+            -1.0,
+            -0.46875,
+            -0.1,
+            -1e-8,
+            1e-8,
+            0.1,
+            0.46875,
+            0.5,
+            1.0,
+            2.0,
+            3.0,
+            4.0,
+            4.5,
+            10.0,
+            27.0,
+            28.0
+        }
+        for v in testPoints {
+            let actual = Prob.Erf(v)
+            let ax = Math.Abs(v)
+            var expected = 1.0
+            if ax < 3.0 {
+                var term = ax
+                var sum = ax
+                let x2 = ax * ax
+                var n = 0
+                while Math.Abs(term) > 1e-17 * Math.Abs(sum) && n < 200 {
+                    n += 1
+                    term *= -x2 / float64(n)
+                    sum += term / float64(2 * n + 1)
+                }
+                expected = 2.0 / Math.Sqrt(Math.PI) * sum
+            } else if ax <= 27.0 {
+                var cf = ax
+                var k = 60
+                while k >= 1 {
+                    cf = ax + float64(k) * 0.5 / cf
+                    k -= 1
+                }
+                expected = 1.0 - Math.Exp(-ax * ax) / Math.Sqrt(Math.PI) / cf
+            }
+            if v < 0.0 {
+                expected = -expected
+            }
+            Assert.True(Math.Abs(actual - expected) < 1e-14, "Erf($v): actual=$actual expected=$expected")
         }
         Fixture.Close(Fixture.Vec64(f["softmax"]), Prob.Softmax(x, 0.7), 1e-12)
         Assert.Equal(Js.Num(f["logsumexp"])!!, Prob.LogSumExp(x), 12)
