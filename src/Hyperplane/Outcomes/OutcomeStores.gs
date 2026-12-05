@@ -38,8 +38,14 @@ public interface IOutcomeStore {
         [][]Evidence
     ];
 
-    func SearchWithCancellation(queries [][]float32, options []string, k int32, filters JsonObject?, exactMatch bool,
-        cancellationToken CancellationToken) Dictionary[string, [][]Evidence] {
+    func SearchWithCancellation(
+        queries[][]float32,
+        options[]string,
+        k int32,
+        filters JsonObject?,
+        exactMatch bool,
+        cancellationToken CancellationToken
+    ) Dictionary[string, [][]Evidence] {
         using let operation = OperationScope.Enter(cancellationToken)
         let result = Search(queries, options, k, filters, exactMatch)
         OperationScope.Check()
@@ -133,7 +139,15 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
         for option in order {
             OperationScope.Check()
             let p = partitions[option]
-            result[option] = OptionCases(p.Vectors.ToArray(), p.Outcomes.ToArray())
+            let vectors = [p.Vectors.Count][]float32
+            for i in 0 ... p.Vectors.Count {
+                OperationScope.Check()
+                let src = p.Vectors[i]
+                let copy = [src.Length]float32
+                Array.Copy(src, copy, src.Length)
+                vectors[i] = copy
+            }
+            result[option] = OptionCases(vectors, p.Outcomes.ToArray())
         }
         return result
     }
@@ -143,6 +157,18 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
         [][]Evidence
     ] {
         OperationScope.Check()
+        if k < 0 {
+            throw ArgumentOutOfRangeException("k", "k must be non-negative")
+        }
+        for q in queries {
+            OperationScope.Check()
+            if q.Length != Tag.Dimensions || !VectorMath.IsFinite(q) {
+                throw ContractError(
+                    "outcome_query",
+                    "Search queries must be finite ${Tag.Dimensions}-dimensional vectors"
+                )
+            }
+        }
         let result = Dictionary[string, [][]Evidence]()
         using let reader = OperationScope.Acquire(gate)
         for option in options {
@@ -155,6 +181,9 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
                 rows[r] = []Evidence{}
             }
             result[option] = rows
+            if k == 0 {
+                continue
+            }
             let p = partitions.GetValueOrDefault(option)
             if p == nil {
                 continue
@@ -237,7 +266,10 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
             }
             if vector.Length != tag.Dimensions || !VectorMath.IsFinite(vector) ||
                 (tag.Representation != "features" && VectorMath.Norm(vector) <= 1e-12) {
-                throw ContractError("outcome_case", "Case vectors must be finite, match the store tag and be nonzero unless tagged features")
+                throw ContractError(
+                    "outcome_case",
+                    "Case vectors must be finite, match the store tag and be nonzero unless tagged features"
+                )
             }
             if !Double.IsFinite(outcome) {
                 throw ContractError("outcome_case", "Outcomes must be finite")
@@ -245,7 +277,7 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
         }
 
         // SHA-256 of the float16 key of a vector (exact-match lookups).
-        public func Fingerprint(vector []float32) string {
+        public func Fingerprint(vector[]float32) string {
             let bytes = [vector.Length * 2]byte
             for i in 0 ... vector.Length {
                 let bits = BitConverter.HalfToUInt16Bits(Half(vector[i]))
@@ -329,7 +361,21 @@ public class FileOutcomeStore : IWritableOutcomeStore {
                 let o = JsonObject()
                 o["format_version"] = 1
                 o["tag"] = storeTag.ToJson()
-                File.WriteAllText(meta, Js.Write(o, true, true) + "\n")
+                let metaBytes = Encoding.UTF8.GetBytes(Js.Write(o, true, true) + "\n")
+                let pendingMeta = meta + "." + Guid.NewGuid().ToString("N") + ".pending"
+                try {
+                    using let output = FileStream(pendingMeta, FileMode.Create, FileAccess.Write)
+                    output.Write(metaBytes, 0, metaBytes.Length)
+                    output.Flush(true)
+                    output.Dispose()
+                    File.Move(pendingMeta, meta, true)
+                } finally {
+                    try {
+                        if File.Exists(pendingMeta) {
+                            File.Delete(pendingMeta)
+                        }
+                    } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                }
             }
             let store = FileOutcomeStore(directory, storeTag)
             store.Load(!existing)
@@ -378,21 +424,34 @@ public class FileOutcomeStore : IWritableOutcomeStore {
             if int64(row) >= available {
                 break
             }
-            var o JsonObject
+            var parsed JsonObject? = nil
+            var id string? = nil
+            var option string? = nil
+            var outcome float64? = nil
+            var metadata JsonObject? = nil
             try {
-                o = JsonNode.Parse(line)!!.AsObject()
-            } catch (e JsonException) {
+                parsed = Js.Obj(JsonNode.Parse(line))
+                if let obj = parsed {
+                    id = Js.Str(Js.Get(obj, "id"))
+                    option = Js.Str(Js.Get(obj, "option"))
+                    outcome = Js.Num(Js.Get(obj, "outcome"))
+                    metadata = Js.Obj(Js.Get(obj, "metadata"))
+                }
+            } catch (JsonException) {
+                break
+            } catch (ArgumentException) {
+                break
+            }
+            guard let caseId = id, let caseOption = option, let caseOutcome = outcome else {
                 break
             }
             let v = [d]float32
             Buffer.BlockCopy(bytes, row * d * 4, v, 0, d * 4)
-            memory.Add(
-                Js.Str(o["id"])!!,
-                Js.Str(o["option"])!!,
-                v,
-                Js.Num(o["outcome"])!!,
-                Js.Obj(Js.Get(o, "metadata"))
-            )
+            try {
+                memory.Add(caseId, caseOption, v, caseOutcome, metadata)
+            } catch (ContractError) {
+                break
+            }
             row += 1
             position = end + 1
         }

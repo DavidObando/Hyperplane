@@ -1403,4 +1403,26 @@ public class CachedEmbedderTests {
         }
         Assert.Equal(calls, reader.SyncCalls)
     }
+
+    @Fact
+    public func CachedEmbedderIgnoresCorruptNonfiniteOrZeroDiskVectors() {
+        let dir = Fixture.TempDir()
+        try {
+            let reader = CountingReader()
+            let key = EmbeddingKeys.Key(reader.Profile, "poisoned")
+            // Write a NaN .vector file and a zero .f32 file; both must be rejected on reload and re-embedded cleanly.
+            let nanVec = []float32{Single.NaN, 1.0f}
+            let nanBytes = [8]byte
+            Buffer.BlockCopy(nanVec, 0, nanBytes, 0, 8)
+            File.WriteAllBytes(Path.Combine(dir, key + ".vector"), nanBytes)
+            File.WriteAllBytes(Path.Combine(dir, key + ".f32"), [8]byte)
+            let cache = CachedEmbedder(reader, capacity: 65536, directory: dir, allowLegacyProfileKeys: true)
+            let result = cache.Embed([]string{"poisoned"})
+            Assert.Equal(1, reader.SyncCalls)
+            Assert.True(VectorMath.IsFinite(result[0]))
+            Assert.True(VectorMath.Norm(result[0]) > 1e-12)
+        } finally {
+            Directory.Delete(dir, true)
+        }
+    }
 }

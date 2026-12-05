@@ -900,4 +900,109 @@ public class OutcomeTests {
         Assert.Equal(1.0, tau)
         Assert.True(VectorMath.IsFinite64(weights))
     }
+
+    @Fact
+    public func OutcomeStoreExportDetachesVectorsSearchValidatesInputsAndWarmStartChecksOptionValues() {
+        let tag = Tag(4)
+        let store = InMemoryOutcomeStore(tag)
+        store.Add("c1", "a", []float32{1, 0, 0, 0}, 1.0)
+        // Mutating exported vectors must not corrupt the store's live data (use exactMatch: false so Search reads live vectors).
+        let exported = store.Export()
+        exported["a"].Vectors[0][0] = -999.0f
+        let found = store.Search([][]float32{[]float32{1, 0, 0, 0}}, []string{"a"}, 1, nil, false)
+        Assert.Single(found["a"][0])
+        Assert.Equal(0.0, found["a"][0][0].Distance, 9)
+
+        // Search rejects k < 0, returns empty for k == 0 (even with exactMatch), and rejects bad query vectors.
+        Assert.Throws[ArgumentOutOfRangeException](
+            () -> store.Search([][]float32{[]float32{1, 0, 0, 0}}, []string{"a"}, -1, nil, false)
+        )
+        let zero = store.Search([][]float32{[]float32{1, 0, 0, 0}}, []string{"a"}, 0, nil, true)
+        Assert.Empty(zero["a"][0])
+        Assert.Equal(
+            "outcome_query",
+            Assert.Throws[ContractError](() -> store.Search([][]float32{[]float32{1, 0}}, []string{"a"}, 1, nil, false))
+                .Code
+        )
+        Assert.Equal(
+            "outcome_query",
+            Assert.Throws[ContractError](
+                () -> store.Search([][]float32{[]float32{Single.NaN, 0, 0, 0}}, []string{"a"}, 1, nil, false)
+            )
+                .Code
+        )
+
+        // FileOutcomeStore.Load repairs semantically invalid JSON case lines to the consistent prefix.
+        let dir = Fixture.TempDir()
+        try {
+            let fileStore = FileOutcomeStore.Open(dir, tag)
+            fileStore.Add("good", "a", []float32{1, 0, 0, 0}, 0.8)
+            File.AppendAllText(Path.Combine(dir, "cases.jsonl"), "{\"id\":\"\",\"option\":\"a\",\"outcome\":1.0}\n")
+            let extraVec = [16]byte
+            using let vs = FileStream(Path.Combine(dir, "vectors.f32"), FileMode.Append, FileAccess.Write)
+            vs.Write(extraVec, 0, extraVec.Length)
+            vs.Flush(true)
+            vs.Dispose()
+            let reopened = FileOutcomeStore.Open(dir, tag)
+            Assert.Equal(1, reopened.Count)
+        } finally {
+            Directory.Delete(dir, true)
+        }
+
+        // warm_start must reject differing option vector values or differing state dimensions before k-NN labeling.
+        let service = OutcomeService(1)
+        let handle = service.RegisterStore(store)
+        let baseHead = BilinearHead(4, 4, 2)
+        let baseFamily = OutcomeHeadFamily(
+            baseHead,
+            []string{"a", "b"},
+            [][]float32{[]float32{1, 0, 0, 0}, []float32{0, 1, 0, 0}},
+            tag,
+            "bc",
+            "maximize",
+            JsonObject(),
+            JsonObject()
+        )
+        service.AddFamily("base", baseFamily)
+        Assert.Equal(
+            "outcome_request",
+            Assert.Throws[ContractError](
+                () -> service.RegisterFamily(
+                    "next",
+                    handle,
+                    []string{"a", "b"},
+                    [][]float32{[]float32{0, 0, 1, 0}, []float32{0, 0, 0, 1}},
+                    warmStart: "base",
+                    rank: 2
+                )
+            )
+                .Code
+        )
+        let wrongDimHead = BilinearHead(3, 4, 2)
+        let wrongDimFamily = OutcomeHeadFamily(
+            wrongDimHead,
+            []string{"a", "b"},
+            [][]float32{[]float32{1, 0, 0, 0}, []float32{0, 1, 0, 0}},
+            Tag(3),
+            "bc",
+            "maximize",
+            JsonObject(),
+            JsonObject()
+        )
+        service.AddFamily("wrongdim", wrongDimFamily)
+        Assert.Equal(
+            "outcome_request",
+            Assert.Throws[ContractError](
+                () -> service.RegisterFamily(
+                    "next2",
+                    handle,
+                    []string{"a", "b"},
+                    [][]float32{[]float32{1, 0, 0, 0}, []float32{0, 1, 0, 0}},
+                    warmStart: "wrongdim",
+                    rank: 2
+                )
+            )
+                .Code
+        )
+    }
 }

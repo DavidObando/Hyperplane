@@ -225,24 +225,79 @@ public shared class HeadDownloader {
         string
     ] {
         System.IO.Directory.CreateDirectory(target)
-        let http = client ?? HttpClient()
-        for file in Files.Split(',') {
-            let path = Path.Combine(target, file)
-            if File.Exists(path) && PinnedDigest(file) != nil && Hashing.Sha256File(path) == PinnedDigest(file) {
-                continue
-            }
-            let bytes = await http.GetByteArrayAsync(Url(file), cancellationToken)
-            let tmp = path + ".part"
-            await File.WriteAllBytesAsync(tmp, bytes, cancellationToken)
-            File.Move(tmp, path, true)
+        var owned HttpClient? = nil
+        let http = if let c = client {
+            c
+        } else {
+            let created = HttpClient()
+            owned = created
+            created
         }
-        for file in[]string{"config.json", "universal.safetensors"} {
-            if Hashing.Sha256File(Path.Combine(target, file)) != PinnedDigest(file) {
-                throw InvalidDataException("Downloaded head file $file does not match the pinned SHA-256")
+        let staged = Dictionary[string, string]()
+        let contents = Dictionary[string, []byte]()
+        try {
+            let files = Files.Split(',')
+            for file in files {
+                let path = Path.Combine(target, file)
+                let pinned = PinnedDigest(file)
+                if File.Exists(path) && pinned != nil && Hashing.Sha256File(path) == pinned {
+                    contents[file] = await File.ReadAllBytesAsync(path, cancellationToken)
+                    continue
+                }
+                let bytes = await http.GetByteArrayAsync(Url(file), cancellationToken)
+                if let expected = pinned {
+                    if Hashing.Sha256Hex(bytes) != expected {
+                        throw InvalidDataException("Downloaded head file $file does not match the pinned SHA-256")
+                    }
+                }
+                let tmp = path + "." + Guid.NewGuid().ToString("N") + ".part"
+                staged[file] = tmp
+                await File.WriteAllBytesAsync(tmp, bytes, cancellationToken)
+                contents[file] = bytes
+            }
+            // Verify manifest.json against staged/existing bytes before replacing any live files.
+            var manifestNode JsonObject? = nil
+            var digests JsonObject? = nil
+            try {
+                manifestNode = Js.Obj(JsonNode.Parse(System.Text.Encoding.UTF8.GetString(contents["manifest.json"])))
+                if let m = manifestNode {
+                    digests = Js.Obj(Js.Get(m, "sha256"))
+                }
+            } catch (System.Text.Json.JsonException) {
+                throw InvalidDataException("Invalid head manifest")
+            } catch (ArgumentException) {
+                throw InvalidDataException("Invalid head manifest")
+            }
+            guard let manifestDigests = digests else {
+                throw InvalidDataException("Invalid head manifest")
+            }
+            if !manifestDigests.ContainsKey("config.json") || !manifestDigests.ContainsKey("universal.safetensors") {
+                throw InvalidDataException("Head manifest must verify config.json and universal.safetensors")
+            }
+            for kv in manifestDigests {
+                if !contents.TryGetValue(kv.Key, out let artifact) || Hashing.Sha256Hex(artifact) != (
+                    Js.Str(kv.Value) ?? ""
+                ) {
+                    throw InvalidDataException("Downloaded head artifact '${kv.Key}' failed manifest verification")
+                }
+            }
+            for kv in staged {
+                File.Move(kv.Value, Path.Combine(target, kv.Key), true)
+            }
+            HeadBundle.Verify(target)
+            return target
+        } finally {
+            for kv in staged {
+                try {
+                    if File.Exists(kv.Value) {
+                        File.Delete(kv.Value)
+                    }
+                } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
+            if let created = owned {
+                created.Dispose()
             }
         }
-        HeadBundle.Verify(target)
-        return target
     }
 
     private func PinnedDigest(file string) string? {
