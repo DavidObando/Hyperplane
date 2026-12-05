@@ -8,6 +8,6 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Hyperplane.Cider/Hyperplane.Cider.gsproj" />
     <PackageDownload Include="Cider.Native.Runtime.$([System.Runtime.InteropServices.RuntimeInformation]::RuntimeIdentifier)"
-                     Version="[0.1.34]" Condition="'$(CiderUseBundledLlamaRuntime)' != 'false'" />
+                     Version="[0.1.52]" Condition="'$(CiderUseBundledLlamaRuntime)' != 'false'" />
   </ItemGroup>
 </Project>
