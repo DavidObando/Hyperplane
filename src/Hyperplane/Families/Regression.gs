@@ -1098,9 +1098,50 @@ public class RegressionFamily : IRegressionFamily {
         // exp(-gamma · max(|a|² + |b|² - 2a·b, 0)).
         public func Rbf(a[][]float64, b[][]float64, gamma float64)[][]float64 {
             if Object.ReferenceEquals(a, b) {
-                return RbfFromDistances(SquaredDistancesSelf(a), gamma)
+                let n = a.Length
+                let norms = [n]float64
+                for i in 0 ... n {
+                    norms[i] = VectorMath.Dot64(a[i], a[i])
+                }
+                let r = [n][]float64
+                for i in 0 ... n {
+                    r[i] = [n]float64
+                }
+                for i in 0 ... n {
+                    if i == 1 {
+                        OperationProbe.Reach("kernel")
+                    }
+                    OperationScope.Check()
+                    let aa = norms[i]
+                    let rowI = r[i]
+                    rowI[i] = 1.0
+                    for j in i + 1 ... n {
+                        let d2 = Math.Max(aa + norms[j] - 2.0 * VectorMath.Dot64(a[i], a[j]), 0.0)
+                        let v = Math.Exp(-gamma * d2)
+                        rowI[j] = v
+                        r[j][i] = v
+                    }
+                }
+                return r
             }
-            return RbfFromDistances(SquaredDistances(a, b), gamma)
+            let bb = [b.Length]float64
+            for j in 0 ... b.Length {
+                bb[j] = VectorMath.Dot64(b[j], b[j])
+            }
+            let r = [a.Length][]float64
+            for i in 0 ... a.Length {
+                if i == 1 {
+                    OperationProbe.Reach("kernel")
+                }
+                OperationScope.Check()
+                let aa = VectorMath.Dot64(a[i], a[i])
+                let row = [b.Length]float64
+                for j in 0 ... b.Length {
+                    row[j] = Math.Exp(-gamma * Math.Max(aa + bb[j] - 2.0 * VectorMath.Dot64(a[i], b[j]), 0.0))
+                }
+                r[i] = row
+            }
+            return r
         }
 
         private func SquaredDistancesSelf(a[][]float64)[][]float64 {
