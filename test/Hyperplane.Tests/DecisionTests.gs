@@ -779,6 +779,15 @@ public class DecisionTests {
             () -> service.Decide(Js.Parse("{\"state\": $state, \"questions\": {\"q\": $plainQuestion}}"))
         )
         Assert.Equal("family_scorer", missing.Code)
+
+        // When K2Fallback routes a 2-option question to the generic PreparedQuestion, multi-field states also fail closed.
+        let k2Fallback = TestFieldChoiceFamily(service.TextTag, true, "fields_k2", true)
+        service.CommitFamily(k2Fallback)
+        let k2Question = "{\"family\": \"fields_k2\", \"instructions_vec\": [1,1,1,1,1,1,1,1], \"options\": [{\"label\": \"a\", \"vector\": [1,0,0,0,0,0,0,0]}, {\"label\": \"b\", \"vector\": [0,1,0,0,0,0,0,0]}]}"
+        let fallbackError = Assert.Throws[ContractError](
+            () -> service.Decide(Js.Parse("{\"state\": $state, \"questions\": {\"q\": $k2Question}}"))
+        )
+        Assert.Equal("family_scorer", fallbackError.Code)
     }
 }
 
@@ -786,12 +795,14 @@ internal class TestFieldChoiceFamily : IChoiceFamily {
     private let name string
     private let tag VectorTag
     private let supportsFieldScorer bool
+    private let k2Fallback bool
     public var LastFieldCount int32 = 0
 
-    public init(tag VectorTag, supportsFieldScorer bool, name string = "fields") {
+    public init(tag VectorTag, supportsFieldScorer bool, name string = "fields", k2Fallback bool = false) {
         this.name = name
         this.tag = tag
         this.supportsFieldScorer = supportsFieldScorer
+        this.k2Fallback = k2Fallback
     }
 
     public prop Name string -> name
@@ -806,7 +817,7 @@ internal class TestFieldChoiceFamily : IChoiceFamily {
     }
     public prop Temperature float64 -> 1.0
     public prop Calibrated bool -> false
-    public prop K2Fallback bool -> false
+    public prop K2Fallback bool -> k2Fallback
     public prop Fields bool -> true
 
     public func Save(basePath string) JsonObject -> JsonObject()
