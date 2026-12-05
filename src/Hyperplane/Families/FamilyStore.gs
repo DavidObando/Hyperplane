@@ -27,15 +27,21 @@ public class FamilyStore {
     }
 
     // Stage large weights without the registry lock; publication performs only the manifest switch and registry update.
-    internal func CommitWithPublication(family IFamily, publication Action[Action], cancellationToken CancellationToken) JsonObject {
+    internal func CommitWithPublication(
+        family IFamily,
+        publication Action[Action],
+        cancellationToken CancellationToken
+    ) JsonObject {
         using let operation = OperationScope.Enter(cancellationToken)
         let key = Key(family.Name)
         let metadata = Path.Combine(Directory, key + ".json")
         var previous string? = nil
         if File.Exists(metadata) {
-            if let old = Js.Obj(Js.Parse(File.ReadAllText(metadata))) {
-                previous = Js.Str(Js.Get(old, "generation"))
-            }
+            try {
+                if let old = Js.Obj(Js.Parse(File.ReadAllText(metadata))) {
+                    previous = Js.Str(Js.Get(old, "generation"))
+                }
+            } catch (JsonException) { } catch (ArgumentException) { } catch (IOException) { }
         }
         let baseName = key + "-" + Guid.NewGuid().ToString("N")
         let basePath = Path.Combine(Directory, baseName)
@@ -44,7 +50,10 @@ public class FamilyStore {
         try {
             let manifest = family.Save(basePath)
             OperationScope.Check()
-            if family is LinearChoiceFamily || family is ResidualChoiceFamily || family is RegressionFamily || family is PointwiseFamily {
+            if family is LinearChoiceFamily ||
+                family is ResidualChoiceFamily ||
+                family is RegressionFamily ||
+                family is PointwiseFamily {
                 if FamilyIdentity.FromManifest(manifest, family.Report) != family.Identity {
                     throw InvalidOperationException("Family changed while its weights were being staged")
                 }
@@ -62,13 +71,17 @@ public class FamilyStore {
             }
             manifest["generation"] = baseName
             File.WriteAllText(pending, CanonicalJson.Serialize(manifest))
-            publication(() -> {
-                OperationScope.Check()
-                File.Move(pending, metadata, true)
-                published = true
-            })
+            publication(
+                () -> {
+                    OperationScope.Check()
+                    File.Move(pending, metadata, true)
+                    published = true
+                }
+            )
             if let old = previous {
-                RemoveGeneration(old)
+                if IsRemovableGeneration(old, key, baseName) {
+                    RemoveGeneration(old)
+                }
             }
             return manifest
         } catch {
@@ -89,10 +102,12 @@ public class FamilyStore {
         let key = Key(name)
         let metadata = Path.Combine(Directory, key + ".json")
         let existed = File.Exists(metadata)
-        publication(() -> {
-            OperationScope.Check()
-            File.Delete(metadata)
-        })
+        publication(
+            () -> {
+                OperationScope.Check()
+                File.Delete(metadata)
+            }
+        )
         RemoveGeneration(key + "-*")
         return existed
     }
@@ -113,8 +128,8 @@ public class FamilyStore {
                 guard let manifest = Js.Obj(Js.Parse(File.ReadAllText(path))) else {
                     throw InvalidDataException("Invalid family manifest")
                 }
-                let weights = Js.Str(Js.Get(manifest, "generation")) ?? Path.GetFileNameWithoutExtension(path)
-                result.Add(loader(manifest, Path.Combine(Directory, weights)))
+                let weights = ResolveWeightsBasePath(manifest, path)
+                result.Add(loader(manifest, weights))
             } catch (e OperationCanceledException) {
                 rethrow
             } catch (e Exception) {
@@ -160,13 +175,83 @@ public class FamilyStore {
         return result
     }
 
+    private func ResolveWeightsBasePath(manifest JsonObject, manifestPath string) string {
+        var hasGeneration = false
+        var generationNode JsonNode? = nil
+        try {
+            hasGeneration = manifest.ContainsKey("generation")
+            if hasGeneration {
+                generationNode = manifest["generation"]
+            }
+        } catch (ArgumentException) {
+            throw InvalidDataException("Invalid family manifest")
+        }
+        let weights = if hasGeneration {
+            guard let gen = Js.Str(generationNode) else {
+                throw InvalidDataException("Invalid family generation")
+            }
+            if !IsSafeGeneration(gen) {
+                throw InvalidDataException("Invalid family generation")
+            }
+            gen
+        } else {
+            Path.GetFileNameWithoutExtension(manifestPath)
+        }
+        let candidate = Path.Combine(Directory, weights)
+        let root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Directory))
+        if Path.GetDirectoryName(Path.GetFullPath(candidate)) != root {
+            throw InvalidDataException("Invalid family generation")
+        }
+        return candidate
+    }
+
+    private func IsSafeGeneration(name string) bool {
+        if name.Length == 0 || name == "." || name == ".." || Path.IsPathRooted(name) || Path.GetFileName(
+            name
+        ) != name {
+            return false
+        }
+        for c in name {
+            if c == '/' ||
+                c == '\\' ||
+                c == ':' ||
+                c == '*' ||
+                c == '?' ||
+                c == '"' ||
+                c == '<' ||
+                c == '>' ||
+                c == '|' ||
+                int32(c) < 32 {
+                return false
+            }
+        }
+        return true
+    }
+
+    private func IsRemovableGeneration(candidate string, key string, currentBaseName string) bool {
+        if candidate == currentBaseName || !candidate.StartsWith(key + "-", StringComparison.Ordinal) ||
+            candidate.Length <= key.Length +
+            1 {
+            return false
+        }
+        return IsSafeGeneration(candidate)
+    }
+
     private func RemoveGeneration(baseName string) {
         RemoveGenerationWithDelete(baseName, path -> File.Delete(path))
     }
 
     internal func RemoveGenerationWithDelete(baseName string, remove Action[string]) {
+        if baseName.Length == 0 || baseName.Contains('/') || baseName.Contains('\\') || baseName.Contains("..") ||
+            baseName.Contains(':') {
+            return
+        }
+        let root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Directory))
         try {
             for path in System.IO.Directory.GetFiles(Directory, baseName + ".*") {
+                if Path.GetDirectoryName(Path.GetFullPath(path)) != root {
+                    continue
+                }
                 try {
                     remove(path)
                 } catch (IOException) { } catch (UnauthorizedAccessException) { }

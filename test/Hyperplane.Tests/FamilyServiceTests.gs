@@ -2373,6 +2373,75 @@ public class FamilyServiceTests {
         Assert.NotNull(service.Family("healthy"))
     }
 
+    @Fact
+    public func CommitValidatesPreviousGenerationAndRecoversCorruptManifest() {
+        let home = Fixture.TempDir()
+        let familiesDir = Path.Combine(home, "registry", "families")
+        let service = Service(home)
+        service.RegisterFamily("other", ChoiceBody("linear"))
+        service.RegisterFamily("target", ChoiceBody("linear"))
+        let targetKey = Hashing.Sha256Hex("target")
+        let otherKey = Hashing.Sha256Hex("other")
+        let targetManifest = Path.Combine(familiesDir, targetKey + ".json")
+        let otherManifest = Path.Combine(familiesDir, otherKey + ".json")
+        let outsideFile = Path.Combine(home, "registry", "sibling.keep")
+        File.WriteAllText(outsideFile, "keep")
+
+        // Legacy self-matching generation, wildcard, and traversal must never delete the new manifest, weights, or other files.
+        for badGeneration in[]string{targetKey, "*", "../sibling", targetKey + "-*"} {
+            let parsed = Js.Parse(File.ReadAllText(targetManifest))!!.AsObject()
+            parsed["generation"] = badGeneration
+            File.WriteAllText(targetManifest, CanonicalJson.Serialize(parsed))
+            service.RegisterFamily("target", ChoiceBody("linear"))
+            Assert.True(File.Exists(targetManifest), "Manifest was deleted for previous generation '$badGeneration'")
+            Assert.True(
+                File.Exists(otherManifest),
+                "Sibling manifest was deleted for previous generation '$badGeneration'"
+            )
+            Assert.True(File.Exists(outsideFile), "Outside file was deleted for previous generation '$badGeneration'")
+            let reloaded = Service(home)
+            Assert.NotNull(reloaded.Family("target"))
+            Assert.NotNull(reloaded.Family("other"))
+        }
+
+        // Corrupted or duplicate-property existing manifests must not block atomic replacement.
+        for badManifest in[]string{"{truncated", "{\"generation\":\"a\",\"generation\":\"b\"}"} {
+            File.WriteAllText(targetManifest, badManifest)
+            service.RegisterFamily("target", ChoiceBody("linear"))
+            Assert.True(File.Exists(targetManifest))
+            let reloaded = Service(home)
+            Assert.NotNull(reloaded.Family("target"))
+            Assert.NotNull(reloaded.Family("other"))
+        }
+    }
+
+    @Fact
+    public func LoadAllQuarantinesInvalidGenerationValuesWithoutInvokingLoader() {
+        let payloads = List[string]()
+        for rawGeneration in[]string{"\"../escape\"", "\"*\"", "\"\"", "123", "null"} {
+            payloads.Add("{\"name\":\"bad\",\"generation\":$rawGeneration}")
+        }
+        payloads.Add("{\"name\":\"bad\",\"generation\":\"a\",\"generation\":\"b\"}")
+        for payload in payloads {
+            let directory = Fixture.TempDir()
+            let store = FamilyStore(directory)
+            let path = Path.Combine(directory, store.Key("bad") + ".json")
+            File.WriteAllText(path, payload)
+            let failures = List[DecisionDiagnostic]()
+            let loaded = store.LoadAllWithStatus(
+                (manifest, basePath) -> {
+                    Assert.Fail("Loader should not run for invalid manifest $payload")
+                    throw InvalidOperationException("unreachable")
+                },
+                failures
+            )
+            Assert.Empty(loaded)
+            Assert.False(File.Exists(path))
+            Assert.Single(failures)
+            Assert.Equal("quarantined", failures[0].Status)
+        }
+    }
+
     private let labels[]string = []string{"red", "green", "blue"}
 
     private func Service(home string? = nil) DecisionService {
