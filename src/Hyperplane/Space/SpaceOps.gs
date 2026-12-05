@@ -182,13 +182,13 @@ public shared class SpaceOps {
             throw ContractError("set_input", "Membership needs at least two members")
         }
         let d = candidate.Length
-        if d < 1 || !VectorMath.IsFinite(candidate) || VectorMath.Norm(candidate) <= 1e-12 {
-            throw ContractError("set_input", "Membership requires finite nonzero vectors with matching dimensions")
+        if d < 1 || !VectorMath.IsFinite(candidate) {
+            throw ContractError("set_input", "Membership requires finite nonempty vectors with matching dimensions")
         }
         for member in members {
             OperationScope.Check()
-            if member.Length != d || !VectorMath.IsFinite(member) || VectorMath.Norm(member) <= 1e-12 {
-                throw ContractError("set_input", "Membership requires finite nonzero vectors with matching dimensions")
+            if member.Length != d || !VectorMath.IsFinite(member) {
+                throw ContractError("set_input", "Membership requires finite nonempty vectors with matching dimensions")
             }
         }
         let c = VectorMath.Normalize(candidate)
