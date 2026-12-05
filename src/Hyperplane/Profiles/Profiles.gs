@@ -11,7 +11,10 @@ import System.Text.RegularExpressions
 public data class EmbedderProfile(Id string, Reader string, Revision string, Dimensions int32, Prompt string) {
     public func Check(profile string, revision string) {
         if profile != Id || revision != Revision {
-            throw ContractError("profile_mismatch", "Profile mismatch: re-embed and re-register; profiles are not alignments")
+            throw ContractError(
+                "profile_mismatch",
+                "Profile mismatch: re-embed and re-register; profiles are not alignments"
+            )
         }
     }
 }
@@ -65,21 +68,24 @@ public class VectorTag : IEquatable[VectorTag] {
     public let Revision string
     public let Representation string
     public let Dimensions int32
-    public let Fields []string
+    public let Fields[]string
 
-    public init(profile string, revision string, representation string, dimensions int32, fields []?string = nil) {
+    public init(profile string, revision string, representation string, dimensions int32, fields[]?string = nil) {
         Profile = profile
         Revision = revision
         Representation = representation
         Dimensions = dimensions
         Fields = fields ?? []string{}
         if profile.StartsWith("experimental:") {
-            if profile.Length < 14 || profile.Length > 128 || !Regex.IsMatch(revision, "^[0-9a-f]{40}$") {
+            if profile.Length < 14 || profile.Length > 128 || !IsLowerHex40(revision) {
                 throw ContractError("vector_tag", "Experimental readers require a named profile and immutable revision")
             }
         } else {
             guard let known = Profiles.TryGet(profile) else {
-                throw ContractError("vector_tag", "Unknown profile '$profile'; register it or use an experimental: profile")
+                throw ContractError(
+                    "vector_tag",
+                    "Unknown profile '$profile'; register it or use an experimental: profile"
+                )
             }
             known.Check(profile, revision)
         }
@@ -125,11 +131,9 @@ public class VectorTag : IEquatable[VectorTag] {
             if count != 5 {
                 throw ContractError("vector_tag", "Provide the complete vector tag")
             }
-            guard let profile = Js.Str(obj["profile"]),
-                let revision = Js.Str(obj["revision"]),
-                let representation = Js.Str(obj["representation"]),
-                let dims = Js.Int(obj["dimensions"]),
-                let fieldsArr = Js.Arr(obj["fields"]) else {
+            guard let profile = Js.Str(obj["profile"]), let revision = Js.Str(obj["revision"]),
+            let representation = Js.Str(obj["representation"]), let dims = Js.Int(obj["dimensions"]),
+            let fieldsArr = Js.Arr(obj["fields"]) else {
                 throw ContractError("vector_tag", "Invalid vector representation tag")
             }
             let fields = [fieldsArr.Count]string
@@ -156,7 +160,10 @@ public class VectorTag : IEquatable[VectorTag] {
     // Throws unless `other` is exactly this tag.
     public func Check(other VectorTag) {
         if !Equals(other) {
-            throw ContractError("vector_tag_mismatch", "Vector tag mismatch: re-embed the store; layouts are not interchangeable")
+            throw ContractError(
+                "vector_tag_mismatch",
+                "Vector tag mismatch: re-embed the store; layouts are not interchangeable"
+            )
         }
     }
 
@@ -164,7 +171,10 @@ public class VectorTag : IEquatable[VectorTag] {
         guard let o = other else {
             return false
         }
-        if Profile != o.Profile || Revision != o.Revision || Representation != o.Representation || Dimensions != o.Dimensions {
+        if Profile != o.Profile ||
+            Revision != o.Revision ||
+            Representation != o.Representation ||
+            Dimensions != o.Dimensions {
             return false
         }
         if Fields.Length != o.Fields.Length {
@@ -185,7 +195,27 @@ public class VectorTag : IEquatable[VectorTag] {
         return false
     }
 
-    public override func GetHashCode() int32 -> HashCode.Combine(Profile, Revision, Representation, Dimensions, Fields.Length)
+    public override func GetHashCode() int32 -> HashCode.Combine(
+        Profile,
+        Revision,
+        Representation,
+        Dimensions,
+        Fields.Length
+    )
 
     public override func ToString() string -> Js.Write(ToJson(), true)
+
+    private func IsLowerHex40(value string) bool {
+        if value.Length != 40 {
+            return false
+        }
+        for c in value {
+            let isDigit = c >= '0' && c <= '9'
+            let isLowerHex = c >= 'a' && c <= 'f'
+            if !isDigit && !isLowerHex {
+                return false
+            }
+        }
+        return true
+    }
 }

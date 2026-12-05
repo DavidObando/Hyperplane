@@ -832,6 +832,95 @@ public class DecisionTests {
         )
         Assert.Equal("family_scorer", fallbackError.Code)
     }
+
+    @Fact
+    public func ContractHygieneEnforcesThresholdNoneLabelHexRevisionAndCustomScorerLogits() {
+        let f = Fixture.Load("decisions.json")
+        let service = Service(f)
+
+        // VectorTag rejects 40-hex revision with trailing newline.
+        let validHex = "0123456789abcdef0123456789abcdef01234567"
+        Assert.Equal(
+            "vector_tag",
+            Assert.Throws[ContractError](() -> VectorTag("experimental:test", validHex + "\n", "unit", 4)).Code
+        )
+
+        // SetMembership centroid applies threshold abstention.
+        let centroidHigh = service
+            .Decide(
+            Js.Parse(
+                "{\"state\": [[1,0,0,0,0,0,0,0],[0,1,0,0,0,0,0,0],[0,0,1,0,0,0,0,0]], \"questions\": {\"q\": {\"type\": \"SetMembership\", \"method\": \"centroid\", \"threshold\": 0.99}}}"
+            )
+        )["answers"]!!["q"]!!
+        Assert.Equal("none", Js.Str(centroidHigh["answer"]))
+        let centroidLow = service
+            .Decide(
+            Js.Parse(
+                "{\"state\": [[1,0,0,0,0,0,0,0],[0,1,0,0,0,0,0,0],[0,0,1,0,0,0,0,0]], \"questions\": {\"q\": {\"type\": \"SetMembership\", \"method\": \"centroid\", \"threshold\": 0.1}}}"
+            )
+        )["answers"]!!["q"]!!
+        Assert.NotEqual("none", Js.Str(centroidLow["answer"]))
+
+        // NearestReference rejects outcome label "none" so it cannot collide with abstention probabilities.
+        let noneIndex = service.RegisterIndex(
+            Js.Parse("[[1,0,0,0,0,0,0,0],[0,1,0,0,0,0,0,0]]"),
+            Js.Parse("[\"r1\",\"r2\"]"),
+            Js.Parse("[\"none\",\"other\"]")
+        )
+        Assert.Equal(
+            "nearest_labels",
+            Assert.Throws[ContractError](
+                () -> service.Decide(
+                    Js.Parse(
+                        "{\"state\": [1,0,0,0,0,0,0,0], \"questions\": {\"q\": {\"type\": \"NearestReference\", \"index_ref\": \"$noneIndex\"}}}"
+                    )
+                )
+            )
+                .Code
+        )
+
+        // Custom IChoiceScorer returning wrong logit count or NaN is rejected with family_scorer.
+        for badLogits in[][]float64{[]float64{1.0}, []float64{Double.NaN, 0.0, -1.0}} {
+            let badFamily = TestBadLogitFamily(service.TextTag, badLogits)
+            service.CommitFamily(badFamily)
+            let q = "{\"family\": \"bad_logits\", \"instructions_vec\": [1,1,1,1,1,1,1,1], \"options\": [{\"label\": \"a\", \"vector\": [1,0,0,0,0,0,0,0]}, {\"label\": \"b\", \"vector\": [0,1,0,0,0,0,0,0]}]}"
+            let err = Assert.Throws[ContractError](
+                () -> service.Decide(Js.Parse("{\"state\": [1,0,0,0,0,0,0,0], \"questions\": {\"q\": $q}}"))
+            )
+            Assert.Equal("family_scorer", err.Code)
+        }
+    }
+}
+
+internal class TestBadLogitFamily : IChoiceFamily, IChoiceScorer {
+    private let tag VectorTag
+    private let returned[]float64
+
+    public init(tag VectorTag, returned[]float64) {
+        this.tag = tag
+        this.returned = returned
+    }
+
+    public prop Name string -> "bad_logits"
+    public prop Objective string -> "choice"
+    public prop Form string -> "linear"
+    public prop Tag VectorTag -> tag
+    public prop Report JsonObject -> JsonObject()
+    public prop Labels[]string -> []string{"a", "b"}
+    public prop OptionVectors[][]float32 -> [][]float32{
+        []float32{1, 0, 0, 0, 0, 0, 0, 0},
+        []float32{0, 1, 0, 0, 0, 0, 0, 0}
+    }
+    public prop Temperature float64 -> 1.0
+    public prop Calibrated bool -> false
+    public prop K2Fallback bool -> false
+    public prop Fields bool -> false
+
+    public func Save(basePath string) JsonObject -> JsonObject()
+
+    public func Bind(question[]float32, labels[]string, options[][]float32) IChoiceScorer -> this
+
+    public func Logits(state[]float32)[]float64 -> returned
 }
 
 internal class TestFieldChoiceFamily : IChoiceFamily {

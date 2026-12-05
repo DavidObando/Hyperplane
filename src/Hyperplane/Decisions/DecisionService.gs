@@ -3700,7 +3700,7 @@ public class DecisionService {
                     answers[i]["reader_identity"] = actual.ToJson()
                 }
                 answers[i]["id"] = ids[offset + i]
-                list.Add(answers[i])
+                Js.Add(list, answers[i])
             }
             OperationScope.Check()
             let line = Line(offset, list)
@@ -3737,7 +3737,13 @@ public class DecisionService {
             }
             for i in 0 ... count {
                 OperationScope.Check()
-                let row = ChoiceAnswer(r, RowLogits(r.Scorer, rows[offset + i]), tag, inputKind, threshold)
+                let row = ChoiceAnswer(
+                    r,
+                    RowLogits(r.Scorer, rows[offset + i], r.Labels.Length + 1),
+                    tag,
+                    inputKind,
+                    threshold
+                )
                 if let actual = reader {
                     row["reader_identity"] = actual.ToJson()
                 }
@@ -3745,7 +3751,7 @@ public class DecisionService {
                     Served(events, familyName, entry, r, row)
                 }
                 row["id"] = ids[offset + i]
-                list.Add(row)
+                Js.Add(list, row)
             }
             let line = Line(offset, list)
             operation.Dispose()
@@ -3767,14 +3773,24 @@ public class DecisionService {
     }
 
     // The generic head expects unit-norm rows; family scorers handle their own input semantics.
-    private func RowLogits(scorer IChoiceScorer, row[]float32)[]float64 {
+    private func RowLogits(scorer IChoiceScorer, row[]float32, expectedLength int32 = -1)[]float64 {
         if scorer is PreparedQuestion {
             return scorer.Logits(VectorMath.Normalize(row))
         }
         if scorer is LinearChoiceScorer || scorer is ResidualQuestion {
             return scorer.Logits(row)
         }
-        return scorer.Logits(row.ToArray())
+        let logits = scorer.Logits(row.ToArray())
+        if expectedLength > 0 {
+            CheckCustomLogits(logits, expectedLength)
+        }
+        return logits
+    }
+
+    private func CheckCustomLogits(logits[]float64, expectedLength int32) {
+        if logits.Length != expectedLength || !VectorMath.IsFinite64(logits) {
+            throw ContractError("family_scorer", "Custom scorer returned invalid logits")
+        }
     }
 
     private func CopyRows(rows[][]float32)[][]float32 {
@@ -4583,7 +4599,13 @@ public class DecisionService {
             let list = JsonArray()
             let count = Math.Min(cap, values.Rows.Length)
             for i in 0 ... count {
-                let row = ChoiceAnswer(r, RowLogits(r.Scorer, values.Rows[i]), values.Tag, values.InputKind, threshold)
+                let row = ChoiceAnswer(
+                    r,
+                    RowLogits(r.Scorer, values.Rows[i], r.Labels.Length + 1),
+                    values.Tag,
+                    values.InputKind,
+                    threshold
+                )
                 if i == 0 {
                     Served(events, Js.Str(Js.Get(question, "family")) ?? "", entry, r, row)
                 }
@@ -4625,9 +4647,11 @@ public class DecisionService {
             }
         }
         let logits = if let fs = fieldScorer {
-            fs.FieldLogits(CopyRows(values.Rows))
+            let fieldLogits = fs.FieldLogits(CopyRows(values.Rows))
+            CheckCustomLogits(fieldLogits, r.Labels.Length + 1)
+            fieldLogits
         } else {
-            RowLogits(r.Scorer, values.Rows[0])
+            RowLogits(r.Scorer, values.Rows[0], r.Labels.Length + 1)
         }
         OperationScope.Check()
         var p = Prob.Softmax(logits, r.Temperature)
@@ -4775,6 +4799,9 @@ public class DecisionService {
         for i in 0 ... n {
             OperationScope.Check()
             text[i] = IdText(outcomes[i])
+            if text[i] == "none" {
+                throw ContractError("nearest_labels", "Outcome labels cannot be 'none'")
+            }
             if let v = Js.Num(outcomes[i]) {
                 numbers[i] = v
             } else {
@@ -4925,9 +4952,14 @@ public class DecisionService {
         for i in 0 ... p.Length {
             probabilities["$i"] = p[i]
         }
-        result["answer"] = Prob.ArgMax(distance)
+        let confidence = p.Max()
+        if let t = threshold && confidence < t {
+            result["answer"] = "none"
+        } else {
+            result["answer"] = Prob.ArgMax(distance)
+        }
         result["probabilities"] = probabilities
-        result["confidence"] = p.Max()
+        result["confidence"] = confidence
         result["calibrated"] = false
         result["distances"] = Js.FromVector64(distance)
         return result

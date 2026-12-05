@@ -14,7 +14,10 @@ public shared class Quickstart {
         let rng = Rng(0)
         // Past tickets were handled by two teams; each case records how well it went (0..1).
         let teams = []string{"account", "billing"}
-        let cases = [][]string{[]string{"acct-101", "acct-102", "acct-103"}, []string{"bill-201", "bill-202", "bill-203"}}
+        let cases = [][]string{
+            []string{"acct-101", "acct-102", "acct-103"},
+            []string{"bill-201", "bill-202", "bill-203"}
+        }
         let outcomes = [][]float64{[]float64{0.9, 0.8, 1.0}, []float64{0.4, 0.5, 0.3}}
         for t in 0 ... teams.Length {
             for c in 0 ... cases[t].Length {
@@ -34,7 +37,7 @@ public shared class Quickstart {
         state["vector"] = Js.FromVector(ticket)
         state["tag"] = tag.ToJson()
         let states = JsonArray()
-        states.Add(state)
+        Js.Add(states, state)
         let q = JsonObject()
         q["type"] = "nearest_outcome"
         q["store"] = handle
