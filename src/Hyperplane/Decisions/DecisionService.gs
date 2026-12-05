@@ -97,7 +97,34 @@ internal data class ScopedCalibration(
     Report JsonObject,
     Center float64? = nil,
     CenteredIntercept float64? = nil
-)
+) {
+    private var cachedScorerIdentity string? = nil
+
+    public prop ScorerIdentity string {
+        get {
+            let existing = Volatile.Read(in cachedScorerIdentity)
+            if existing != nil {
+                return existing
+            }
+            let identity = JsonObject()
+            identity["format"] = "hyperplane-calibrated-scorer-v1"
+            identity["scope"] = Scope
+            identity["method"] = Method
+            identity["temperature"] = Temperature
+            identity["slope"] = Slope
+            identity["intercept"] = Intercept
+            if Method == "platt" {
+                if let c = Center, let ci = CenteredIntercept {
+                    identity["center"] = c
+                    identity["centered_intercept"] = ci
+                }
+            }
+            let hash = CanonicalJson.Sha256(identity)
+            Volatile.Write(ref cachedScorerIdentity, hash)
+            return hash
+        }
+    }
+}
 
 internal data class InlinePlan(
     Input JsonObject,
@@ -464,9 +491,11 @@ public class DecisionService {
 
     // Called while gate is held (or during construction).
     private func PublishRegistry(resetCache bool = false) {
-        if let current = registry && !resetCache {
+        let current = Volatile.Read(in registry)
+        var next DecisionRegistry
+        if current != nil && !resetCache {
             lock current.CacheGate {
-                registry = DecisionRegistry(
+                next = DecisionRegistry(
                     indexes,
                     questions,
                     families,
@@ -478,7 +507,7 @@ public class DecisionService {
                 )
             }
         } else {
-            registry = DecisionRegistry(
+            next = DecisionRegistry(
                 indexes,
                 questions,
                 families,
@@ -489,13 +518,12 @@ public class DecisionService {
                 prepared
             )
         }
+        Volatile.Write(ref registry, next)
     }
 
     private func Registry() DecisionRegistry {
-        lock gate {
-            OperationScope.Check()
-            return registry!!
-        }
+        OperationScope.Check()
+        return Volatile.Read(in registry)!!
     }
 
     public prop ModelId string -> Profile.Reader
@@ -1229,14 +1257,9 @@ public class DecisionService {
             if let f = familySnapshot {
                 CheckFamilyFeatures(f, heldout.Tag)
             }
-            let fitRows = HashSet[string]()
-            for row in states.Rows {
-                OperationScope.Check()
-                fitRows.Add(CanonicalCalibrationState(row))
-            }
             for row in heldout.Rows {
                 OperationScope.Check()
-                if fitRows.Contains(CanonicalCalibrationState(row)) {
+                if distinctStates.Contains(CanonicalCalibrationState(row)) {
                     throw ContractError("calibration_report", "Report states must be distinct from fitting states")
                 }
             }
@@ -3724,6 +3747,7 @@ public class DecisionService {
         reader ReaderIdentity?
     ) sequence[string] {
         cancellationToken.ThrowIfCancellationRequested()
+        let applicable = ApplicableScoped(r, tag, inputKind)
         var offset = 0
         while offset < rows.Length {
             using let operation = OperationScope.Enter(cancellationToken)
@@ -3737,10 +3761,10 @@ public class DecisionService {
             }
             for i in 0 ... count {
                 OperationScope.Check()
-                let row = ChoiceAnswer(
+                let row = ChoiceAnswerWithScoped(
                     r,
-                    RowLogits(r.Scorer, rows[offset + i], r.Labels.Length + 1),
-                    tag,
+                    RowLogits(r.Scorer, rows[offset + i], r.Labels.Length + 1, normalized: true),
+                    applicable,
                     inputKind,
                     threshold
                 )
@@ -3773,9 +3797,20 @@ public class DecisionService {
     }
 
     // The generic head expects unit-norm rows; family scorers handle their own input semantics.
-    private func RowLogits(scorer IChoiceScorer, row[]float32, expectedLength int32 = -1)[]float64 {
+    private func RowLogits(
+        scorer IChoiceScorer,
+        row[]float32,
+        expectedLength int32 = -1,
+        normalized bool = false
+    )[]float64 {
         if scorer is PreparedQuestion {
-            return scorer.Logits(VectorMath.Normalize(row))
+            return scorer.Logits(
+                if normalized {
+                    row
+                } else {
+                    VectorMath.Normalize(row)
+                }
+            )
         }
         if scorer is LinearChoiceScorer || scorer is ResidualQuestion {
             return scorer.Logits(row)
@@ -3826,6 +3861,15 @@ public class DecisionService {
         return p
     }
 
+    private func ApplicableScoped(r ResolvedQuestion, tag VectorTag?, inputKind string) ScopedCalibration? {
+        if let record = r.Scoped {
+            if record.StateTag == StateTagKey(tag, inputKind) {
+                return record
+            }
+        }
+        return nil
+    }
+
     private func ChoiceAnswer(
         r ResolvedQuestion,
         logits[]float64,
@@ -3833,12 +3877,16 @@ public class DecisionService {
         inputKind string,
         threshold float64?
     ) JsonObject {
-        var applicable ScopedCalibration? = nil
-        if let record = r.Scoped {
-            if record.StateTag == StateTagKey(tag, inputKind) {
-                applicable = record
-            }
-        }
+        return ChoiceAnswerWithScoped(r, logits, ApplicableScoped(r, tag, inputKind), inputKind, threshold)
+    }
+
+    private func ChoiceAnswerWithScoped(
+        r ResolvedQuestion,
+        logits[]float64,
+        applicable ScopedCalibration?,
+        inputKind string,
+        threshold float64?
+    ) JsonObject {
         let p = if let record = applicable {
             ScopedProbabilities(logits, r, record)
         } else {
@@ -3860,20 +3908,7 @@ public class DecisionService {
         )
         ApplyResolvedMetadata(row, r)
         if let record = applicable {
-            let identity = JsonObject()
-            identity["format"] = "hyperplane-calibrated-scorer-v1"
-            identity["scope"] = record.Scope
-            identity["method"] = record.Method
-            identity["temperature"] = record.Temperature
-            identity["slope"] = record.Slope
-            identity["intercept"] = record.Intercept
-            if record.Method == "platt" {
-                if let c = record.Center, let ci = record.CenteredIntercept {
-                    identity["center"] = c
-                    identity["centered_intercept"] = ci
-                }
-            }
-            row["scorer_identity"] = CanonicalJson.Sha256(identity)
+            row["scorer_identity"] = record.ScorerIdentity
             row["calibration_method"] = record.Method
             row["calibration_threshold"] = if let t = threshold {
                 t
@@ -4598,11 +4633,13 @@ public class DecisionService {
             }
             let list = JsonArray()
             let count = Math.Min(cap, values.Rows.Length)
+            let applicable = ApplicableScoped(r, values.Tag, values.InputKind)
+            let normalizedRows = index != nil
             for i in 0 ... count {
-                let row = ChoiceAnswer(
+                let row = ChoiceAnswerWithScoped(
                     r,
-                    RowLogits(r.Scorer, values.Rows[i], r.Labels.Length + 1),
-                    values.Tag,
+                    RowLogits(r.Scorer, values.Rows[i], r.Labels.Length + 1, normalized: normalizedRows),
+                    applicable,
                     values.InputKind,
                     threshold
                 )
@@ -4654,26 +4691,32 @@ public class DecisionService {
             RowLogits(r.Scorer, values.Rows[0], r.Labels.Length + 1)
         }
         OperationScope.Check()
-        var p = Prob.Softmax(logits, r.Temperature)
         let k = logits.Length - 1
-        if kind == "Noul" {
-            let opts = logits.Take(k).ToArray()
-            let none = Prob.Sigmoid((logits[k] - Prob.LogSumExp(opts)) / r.Temperature)
-            let inScope = Prob.Softmax(opts, GenericTemperature)
-            p = [k + 1]float64
-            for i in 0 ... k {
-                p[i] = inScope[i] * (1.0 - none)
-            }
-            p[k] = none
-        }
+        var p[]?float64 = nil
         let answer = if kind == "Choice" {
             ChoiceAnswer(r, logits, values.Tag, values.InputKind, threshold)
         } else {
-            let result = Answer(p, r.Labels, r.Calibrated, threshold)
+            let probs = if kind == "Noul" {
+                let opts = [k]float64
+                Array.Copy(logits, 0, opts, 0, k)
+                let none = Prob.Sigmoid((logits[k] - Prob.LogSumExp(opts)) / r.Temperature)
+                let inScope = Prob.Softmax(opts, GenericTemperature)
+                let noul = [k + 1]float64
+                for i in 0 ... k {
+                    noul[i] = inScope[i] * (1.0 - none)
+                }
+                noul[k] = none
+                noul
+            } else {
+                Prob.Softmax(logits, r.Temperature)
+            }
+            p = probs
+            let result = Answer(probs, r.Labels, r.Calibrated, threshold)
             ApplyResolvedMetadata(result, r)
             result
         }
         if kind == "Score" {
+            let probs = p!!
             var scores = [k]float64
             for i in 0 ... k {
                 scores[i] = float64(i)
@@ -4688,8 +4731,8 @@ public class DecisionService {
             var mass = 0.0
             var total = 0.0
             for i in 0 ... k {
-                mass += p[i]
-                total += p[i] * scores[i]
+                mass += probs[i]
+                total += probs[i] * scores[i]
             }
             answer["expected_score"] = if mass != 0 {
                 JsonValue.Create(total / mass) as JsonNode
@@ -4699,7 +4742,7 @@ public class DecisionService {
             answer["score_conditioned_on_not_none"] = true
         }
         if kind == "Noul" {
-            answer["answer"] = if p[k] >= (threshold ?? 0.5) {
+            answer["answer"] = if p!![k] >= (threshold ?? 0.5) {
                 "none"
             } else {
                 "in_scope"
