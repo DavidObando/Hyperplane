@@ -1084,6 +1084,22 @@ public class ResidualChoiceFamily : IChoiceFamily {
             if maxEpochs < 1 {
                 throw ContractError("family_cv", "max_epochs must be positive")
             }
+            if folds < 2 || folds > 20 {
+                throw ContractError("family_cv", "cv must be {\"folds\": 2..20, \"max_epochs\": 1..100}")
+            }
+            if patience < 1 {
+                throw ContractError("family_cv", "patience must be positive")
+            }
+            if let cw = classWeights {
+                for kv in cw {
+                    if kv.Key < 0 || kv.Key >= labelNames.Length || !Double.IsFinite(kv.Value) || kv.Value <= 0.0 {
+                        throw ContractError(
+                            "family_weights",
+                            "class_weights must map valid label indices to positive finite numbers"
+                        )
+                    }
+                }
+            }
             for l in labels {
                 OperationScope.Check()
                 if l < 0 || l >= labelNames.Length {
@@ -1166,14 +1182,14 @@ public class ResidualChoiceFamily : IChoiceFamily {
                 fitOptions
             )
             var trainGroups[]?string = nil
-            var k = folds
+            var k = Math.Min(folds, train.Length)
             if let g = groups {
                 let tg = [train.Length]string
                 for i in 0 ... train.Length {
                     tg[i] = g[train[i]]
                 }
                 trainGroups = tg
-                k = Math.Min(folds, HashSet[string](tg).Count)
+                k = Math.Min(k, HashSet[string](tg).Count)
             }
             if k < 2 {
                 throw ContractError("family_examples", "Cross-validation needs at least two folds")
@@ -1843,6 +1859,11 @@ public class ResidualQuestion : IChoiceScorer {
 
     // Option logits then "none" for one state (unit-normalized here, like Venn's `pool`).
     public func Logits(state[]float32)[]float64 {
+        if state.Length != Scorer.Dimensions {
+            throw ArgumentException(
+                "State dimension (${state.Length}) does not match scorer dimensions (${Scorer.Dimensions})"
+            )
+        }
         let unit = VectorMath.Normalize(state)
         let ws = local.Value
         let k = options.Length

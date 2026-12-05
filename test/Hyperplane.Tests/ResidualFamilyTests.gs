@@ -15,14 +15,30 @@ public class ResidualFamilyTests {
         let dir = Path.Combine(Environment.CurrentDirectory, "fit-parallel-" + Guid.NewGuid().ToString("N"))
         Directory.CreateDirectory(dir)
         try {
-            var expected []?byte = nil
-            for degree in []int32{1, 2, Math.Max(3, Environment.ProcessorCount)} {
-                let family = ResidualChoiceFamily.Fit("same", Tag(12), head, question, states, labels,
-                    Names(4), options, seed: 3, folds: 2, maxEpochs: 2, fitOptions: FitOptions(degree))
+            var expected[]?byte = nil
+            for degree in[]int32{1, 2, Math.Max(3, Environment.ProcessorCount)} {
+                let family = ResidualChoiceFamily.Fit(
+                    "same",
+                    Tag(12),
+                    head,
+                    question,
+                    states,
+                    labels,
+                    Names(4),
+                    options,
+                    seed: 3,
+                    folds: 2,
+                    maxEpochs: 2,
+                    fitOptions: FitOptions(degree)
+                )
                 let path = Path.Combine(dir, "$degree")
                 family.Save(path)
                 let bytes = File.ReadAllBytes(path + ".safetensors")
-                if let baseline = expected { Assert.Equal(baseline, bytes) } else { expected = bytes }
+                if let baseline = expected {
+                    Assert.Equal(baseline, bytes)
+                } else {
+                    expected = bytes
+                }
             }
         } finally {
             Directory.Delete(dir, true)
@@ -39,21 +55,59 @@ public class ResidualFamilyTests {
             labels[i] = i % 2
             groups[i] = "group-$i"
         }
-        let options = [][]float32{[]float32{1,0}, []float32{0,1}}
+        let options = [][]float32{[]float32{1, 0}, []float32{0, 1}}
         let head = HeadBundle.Heuristic(2).Head
-        let names = []string{"a","b"}
+        let names = []string{"a", "b"}
         let train = [20]int32
-        for i in 0 ... train.Length { train[i] = i }
-        let overlap = FamilySplit(train, []int32{}, []int32{0,1,2})
-        Assert.Equal("family_split", Assert.Throws[ContractError](() -> ResidualChoiceFamily.Fit(
-            "overlap", Tag(2), head, options[0], states, labels, names, options, split: overlap)).Code)
-        let split = FamilySplit(train, []int32{20,21,22,23}, []int32{24,25,26,27,28,29})
+        for i in 0 ... train.Length {
+            train[i] = i
+        }
+        let overlap = FamilySplit(train, []int32{}, []int32{0, 1, 2})
+        Assert.Equal(
+            "family_split",
+            Assert.Throws[ContractError](
+                () -> ResidualChoiceFamily.Fit(
+                    "overlap",
+                    Tag(2),
+                    head,
+                    options[0],
+                    states,
+                    labels,
+                    names,
+                    options,
+                    split: overlap
+                )
+            )
+                .Code
+        )
+        let split = FamilySplit(train, []int32{20, 21, 22, 23}, []int32{24, 25, 26, 27, 28, 29})
         groups[20] = groups[0]
-        Assert.Equal("family_split", Assert.Throws[ContractError](() -> ResidualChoiceFamily.Fit(
-            "leak", Tag(2), head, options[0], states, labels, names, options, split: split, groups: groups)).Code)
+        Assert.Equal(
+            "family_split",
+            Assert.Throws[ContractError](
+                () -> ResidualChoiceFamily.Fit(
+                    "leak",
+                    Tag(2),
+                    head,
+                    options[0],
+                    states,
+                    labels,
+                    names,
+                    options,
+                    split: split,
+                    groups: groups
+                )
+            )
+                .Code
+        )
     }
 
-    private func Tag(dims int32) VectorTag -> VectorTag("experimental:test", "0123456789abcdef0123456789abcdef01234567", "unit", dims)
+    private func Tag(dims int32) VectorTag -> VectorTag(
+        "experimental:test",
+        "0123456789abcdef0123456789abcdef01234567",
+        "unit",
+        dims
+    )
 
     private func FixtureHead(f JsonObject) CosineAbstentionHead {
         let u = f["universal"]!!.AsObject()
@@ -72,7 +126,12 @@ public class ResidualFamilyTests {
 
     private func FixtureScorer(f JsonObject, variant string) ResidualChoiceScorer {
         let v = f["variants"]!![variant]!!.AsObject()
-        let sc = ResidualChoiceScorer(variant == "bilinear", Js.Int(f["dimensions"])!!, Js.Int(f["rank"])!!, Js.Int(f["hidden"])!!)
+        let sc = ResidualChoiceScorer(
+            variant == "bilinear",
+            Js.Int(f["dimensions"])!!,
+            Js.Int(f["rank"])!!,
+            Js.Int(f["hidden"])!!
+        )
         let names = sc.ParameterNames
         let ps = sc.Parameters
         for i in 0 ... names.Length {
@@ -101,7 +160,7 @@ public class ResidualFamilyTests {
         return Episodes(Ints(f["rows"]), options, mask, Ints(f["targets"]), options[0].Length)
     }
 
-    private func Ints(node JsonNode?) []int32 {
+    private func Ints(node JsonNode?)[]int32 {
         let v = Fixture.Vec64(node)
         let r = [v.Length]int32
         for i in 0 ... v.Length {
@@ -119,7 +178,7 @@ public class ResidualFamilyTests {
         let states = Fixture.Mat(f["states"])
         let episodes = FixtureEpisodes(f)
         let weights = Fixture.Vec64(f["weights"])
-        for variant in []string{"bilinear", "mlp"} {
+        for variant in[]string{"bilinear", "mlp"} {
             let v = f["variants"]!![variant]!!.AsObject()
             let sc = FixtureScorer(f, variant)
             let batch = sc.Evaluate(head, question, optionVectors, states, episodes, weights, true)
@@ -151,8 +210,20 @@ public class ResidualFamilyTests {
             labels[i] = names[bound[i]]
             options[i] = optionVectors[bound[i]]
         }
-        for variant in []string{"bilinear", "mlp"} {
-            let family = ResidualChoiceFamily("fixture", Tag(states[0].Length), FixtureScorer(f, variant), head, question, names, optionVectors, 1.0, false, false, JsonObject())
+        for variant in[]string{"bilinear", "mlp"} {
+            let family = ResidualChoiceFamily(
+                "fixture",
+                Tag(states[0].Length),
+                FixtureScorer(f, variant),
+                head,
+                question,
+                names,
+                optionVectors,
+                1.0,
+                false,
+                false,
+                JsonObject()
+            )
             let scorer = family.Bind(question, labels, options)
             let expected = Fixture.Mat64(f["variants"]!![variant]!!["bound_logits"])
             for r in 0 ... states.Length {
@@ -162,7 +233,7 @@ public class ResidualFamilyTests {
     }
 
     // Each class's states sit near the *next* class's option vector, so the universal head is systematically wrong.
-    private func Synthetic(n int32, d int32, classes int32, seed int64) ([][]float32, []int32, [][]float32, []float32) {
+    private func Synthetic(n int32, d int32, classes int32, seed int64)([][]float32, []int32, [][]float32, []float32) {
         let rng = Rng(seed)
         let directions = [classes][]float32
         let options = [classes][]float32
@@ -187,7 +258,7 @@ public class ResidualFamilyTests {
         return (states, labels, options, VectorMath.Normalize(Gaussian(rng, d, 1.0)))
     }
 
-    private func Gaussian(rng Rng, d int32, scale float64) []float32 {
+    private func Gaussian(rng Rng, d int32, scale float64)[]float32 {
         let v = [d]float32
         for j in 0 ... d {
             v[j] = float32(rng.NextNormal() * scale)
@@ -195,7 +266,7 @@ public class ResidualFamilyTests {
         return v
     }
 
-    private func Accuracy(scorer IChoiceScorer, states [][]float32, labels []int32) float64 {
+    private func Accuracy(scorer IChoiceScorer, states[][]float32, labels[]int32) float64 {
         var hits = 0
         for i in 0 ... states.Length {
             if Prob.ArgMax(scorer.Logits(states[i])) == labels[i] {
@@ -205,7 +276,7 @@ public class ResidualFamilyTests {
         return float64(hits) / float64(states.Length)
     }
 
-    private func Names(classes int32) []string {
+    private func Names(classes int32)[]string {
         let r = [classes]string
         for c in 0 ... classes {
             r[c] = "label$c"
@@ -213,12 +284,31 @@ public class ResidualFamilyTests {
         return r
     }
 
-    private func FitSmall(n int32, maxEpochs int32, folds int32) (ResidualChoiceFamily, [][]float32, []int32, CosineAbstentionHead) {
+    private func FitSmall(n int32, maxEpochs int32, folds int32)(
+        ResidualChoiceFamily,
+        [][]float32,
+        []int32,
+        CosineAbstentionHead
+    ) {
         let d = 12
         let classes = 4
         let (states, labels, options, question) = Synthetic(n, d, classes, 5)
         let head = CosineAbstentionHead(0.5, 0.0, d, 8)
-        let family = ResidualChoiceFamily.Fit("toy", Tag(d), head, question, states, labels, Names(classes), options, 0, nil, nil, folds, maxEpochs)
+        let family = ResidualChoiceFamily.Fit(
+            "toy",
+            Tag(d),
+            head,
+            question,
+            states,
+            labels,
+            Names(classes),
+            options,
+            0,
+            nil,
+            nil,
+            folds,
+            maxEpochs
+        )
         let (testStates, testLabels, _, _) = Synthetic(200, d, classes, 5)
         return (family, testStates, testLabels, head)
     }
@@ -238,7 +328,112 @@ public class ResidualFamilyTests {
         Assert.Equal(12, Js.Arr(report["cv_loss_by_weight_decay"]!!["0.01"])!!.Count)
         Assert.Equal(2, Js.Arr(report["k2_gain_ci95"])!!.Count)
         Assert.False(family.K2Fallback)
-        Assert.True(Js.Num(report["cv_accuracy"])!! > 0.5)
+        Assert.True(Js.Num(report["cv_accuracy"])!!> 0.5)
+        // ResidualQuestion.Logits rejects mismatched state dimensions.
+        let bound = family.Bind(family.Question, names, family.OptionVectors)
+        Assert.Throws[ArgumentException](() -> bound.Logits([]float32{1, 0}))
+    }
+
+    @Fact
+    public func FitValidatesPatienceFoldsClassWeightsAndClampsUngroupedFolds() {
+        let (states, labels, options, question) = Synthetic(10, 4, 2, 11)
+        let head = CosineAbstentionHead(0.5, 0.0, 4, 4)
+        let names = Names(2)
+
+        Assert.Equal(
+            "family_cv",
+            Assert.Throws[ContractError](
+                () -> ResidualChoiceFamily.Fit(
+                    "bad",
+                    Tag(4),
+                    head,
+                    question,
+                    states,
+                    labels,
+                    names,
+                    options,
+                    maxEpochs: 2,
+                    patience: 0
+                )
+            )
+                .Code
+        )
+        Assert.Equal(
+            "family_cv",
+            Assert.Throws[ContractError](
+                () -> ResidualChoiceFamily.Fit(
+                    "bad",
+                    Tag(4),
+                    head,
+                    question,
+                    states,
+                    labels,
+                    names,
+                    options,
+                    folds: 1,
+                    maxEpochs: 2
+                )
+            )
+                .Code
+        )
+        let badClassKey = Dictionary[int32, float64]()
+        badClassKey[99] = 1.0
+        Assert.Equal(
+            "family_weights",
+            Assert.Throws[ContractError](
+                () -> ResidualChoiceFamily.Fit(
+                    "bad",
+                    Tag(4),
+                    head,
+                    question,
+                    states,
+                    labels,
+                    names,
+                    options,
+                    maxEpochs: 2,
+                    classWeights: badClassKey
+                )
+            )
+                .Code
+        )
+        let badClassWeight = Dictionary[int32, float64]()
+        badClassWeight[0] = -1.0
+        Assert.Equal(
+            "family_weights",
+            Assert.Throws[ContractError](
+                () -> ResidualChoiceFamily.Fit(
+                    "bad",
+                    Tag(4),
+                    head,
+                    question,
+                    states,
+                    labels,
+                    names,
+                    options,
+                    maxEpochs: 2,
+                    classWeights: badClassWeight
+                )
+            )
+                .Code
+        )
+
+        // With 4 ungrouped train rows and folds=5, k must clamp to 4 instead of emitting an empty 5th fold.
+        let split = FamilySplit([]int32{0, 1, 2, 3}, []int32{4, 5, 6, 7}, []int32{8, 9})
+        let fitted = ResidualChoiceFamily.Fit(
+            "clamped",
+            Tag(4),
+            head,
+            question,
+            states,
+            labels,
+            names,
+            options,
+            seed: 0,
+            split: split,
+            folds: 5,
+            maxEpochs: 2
+        )
+        Assert.StartsWith("4-fold", Js.Str(fitted.Report["settings"]!!["chosen_by"])!!)
     }
 
     @Fact
@@ -303,8 +498,16 @@ public class ResidualFamilyTests {
         Assert.Equal(1.25, loaded.Temperature)
         Assert.True(loaded.Calibrated)
         Assert.Equal(names, loaded.Labels)
-        let a = family.Bind(question, []string{"d", "a", "c"}, [][]float32{optionVectors[3], optionVectors[0], optionVectors[2]})
-        let b = loaded.Bind(question, []string{"d", "a", "c"}, [][]float32{optionVectors[3], optionVectors[0], optionVectors[2]})
+        let a = family.Bind(
+            question,
+            []string{"d", "a", "c"},
+            [][]float32{optionVectors[3], optionVectors[0], optionVectors[2]}
+        )
+        let b = loaded.Bind(
+            question,
+            []string{"d", "a", "c"},
+            [][]float32{optionVectors[3], optionVectors[0], optionVectors[2]}
+        )
         for s in states {
             Assert.Equal(a.Logits(s), b.Logits(s))
         }

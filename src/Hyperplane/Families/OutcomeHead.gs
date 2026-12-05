@@ -511,7 +511,7 @@ public shared class OutcomeHeads {
             }
         }
         var tau = Prob.Std(train.ToArray())
-        if tau == 0 || Double.IsNaN(tau) {
+        if !Double.IsFinite(tau) || tau == 0 {
             tau = 1.0
         }
         let sign = if goal == "maximize" {

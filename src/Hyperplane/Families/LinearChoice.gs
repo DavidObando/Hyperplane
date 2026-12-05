@@ -479,6 +479,14 @@ public class LinearChoiceFamily : IChoiceFamily {
                 }
             }
             let penalties = cs ?? DefaultCs
+            if penalties.Length < 1 {
+                throw ContractError("family_grid", "Provide at least one positive finite C penalty")
+            }
+            for c in penalties {
+                if !Double.IsFinite(c) || c <= 0.0 {
+                    throw ContractError("family_grid", "C penalties must be positive finite numbers")
+                }
+            }
             let train = parts.Train
             let selection = parts.Selection
             let reportRows = parts.Report
@@ -492,11 +500,11 @@ public class LinearChoiceFamily : IChoiceFamily {
                 }
             }
             var trainGroups[]?string = nil
-            var k = folds
+            var k = Math.Min(folds, train.Length)
             if let g = groups {
                 let tg = FamilyArrays.PickStrings(g, train)
                 trainGroups = tg
-                k = Math.Min(folds, HashSet[string](tg).Count)
+                k = Math.Min(k, HashSet[string](tg).Count)
             }
             if k < 2 {
                 throw ContractError("family_examples", "Cross-validation needs at least two folds")
