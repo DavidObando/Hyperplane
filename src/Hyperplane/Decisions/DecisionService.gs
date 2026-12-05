@@ -4548,11 +4548,19 @@ public class DecisionService {
             ApplyResolvedMetadata(result, r)
             return result
         }
+        var fieldScorer IFieldChoiceScorer? = nil
         if values.Plural {
             if let cf = choiceFamily {
                 if !cf.Fields {
                     throw ContractError("family_state", "This family was registered with single-vector states")
                 }
+                if index != nil {
+                    throw ContractError("family_state", "Multi-vector families cannot consume single-vector index rows")
+                }
+                guard let fs = r.Scorer as IFieldChoiceScorer else {
+                    throw ContractError("family_scorer", "Multi-vector families require an IFieldChoiceScorer")
+                }
+                fieldScorer = fs
             } else {
                 throw ContractError(
                     "unsupported_input",
@@ -4564,7 +4572,11 @@ public class DecisionService {
                 throw ContractError("family_state", "This family requires multi-vector states")
             }
         }
-        let logits = RowLogits(r.Scorer, values.Rows[0])
+        let logits = if let fs = fieldScorer {
+            fs.FieldLogits(CopyRows(values.Rows))
+        } else {
+            RowLogits(r.Scorer, values.Rows[0])
+        }
         OperationScope.Check()
         var p = Prob.Softmax(logits, r.Temperature)
         let k = logits.Length - 1

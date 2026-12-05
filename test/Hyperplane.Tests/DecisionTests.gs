@@ -743,4 +743,109 @@ public class DecisionTests {
             Directory.Delete(home, true)
         }
     }
+
+    @Fact
+    public func MultiFieldChoiceFamilyReceivesAllFieldVectorsAndRejectsIncompatibleScorers() {
+        let f = Fixture.Load("decisions.json")
+        let service = Service(f)
+        let fieldFamily = TestFieldChoiceFamily(service.TextTag, true)
+        service.CommitFamily(fieldFamily)
+        let question = "{\"family\": \"fields\", \"instructions_vec\": [1,1,1,1,1,1,1,1], \"options\": [{\"label\": \"a\", \"vector\": [1,0,0,0,0,0,0,0]}, {\"label\": \"b\", \"vector\": [0,1,0,0,0,0,0,0]}]}"
+        let state = "[[1,0,0,0,0,0,0,0],[0,1,0,0,0,0,0,0]]"
+        let response = service.Decide(Js.Parse("{\"state\": $state, \"questions\": {\"q\": $question}}"))
+        Assert.Equal("b", Js.Str(response["answers"]!!["q"]!!["answer"]))
+        Assert.Equal(2, fieldFamily.LastFieldCount)
+
+        // Single-vector state is rejected.
+        let single = Assert.Throws[ContractError](
+            () -> service.Decide(Js.Parse("{\"state\": [1,0,0,0,0,0,0,0], \"questions\": {\"q\": $question}}"))
+        )
+        Assert.Equal("family_state", single.Code)
+
+        // Single-vector index_ref is rejected for multi-field families.
+        let handle = service.RegisterIndex(Js.Parse(state), Js.Parse("[\"r1\",\"r2\"]"))
+        let fromIndex = Assert.Throws[ContractError](
+            () -> service.Decide(
+                Js.Parse("{\"state\": {\"index_ref\": \"$handle\"}, \"questions\": {\"q\": $question}}")
+            )
+        )
+        Assert.Equal("family_state", fromIndex.Code)
+
+        // A Fields == true family whose scorer does not implement IFieldChoiceScorer fails closed instead of dropping Rows[1..].
+        let broken = TestFieldChoiceFamily(service.TextTag, false, "fields_plain")
+        service.CommitFamily(broken)
+        let plainQuestion = "{\"family\": \"fields_plain\", \"instructions_vec\": [1,1,1,1,1,1,1,1], \"options\": [{\"label\": \"a\", \"vector\": [1,0,0,0,0,0,0,0]}, {\"label\": \"b\", \"vector\": [0,1,0,0,0,0,0,0]}]}"
+        let missing = Assert.Throws[ContractError](
+            () -> service.Decide(Js.Parse("{\"state\": $state, \"questions\": {\"q\": $plainQuestion}}"))
+        )
+        Assert.Equal("family_scorer", missing.Code)
+
+        // When K2Fallback routes a 2-option question to the generic PreparedQuestion, multi-field states also fail closed.
+        let k2Fallback = TestFieldChoiceFamily(service.TextTag, true, "fields_k2", true)
+        service.CommitFamily(k2Fallback)
+        let k2Question = "{\"family\": \"fields_k2\", \"instructions_vec\": [1,1,1,1,1,1,1,1], \"options\": [{\"label\": \"a\", \"vector\": [1,0,0,0,0,0,0,0]}, {\"label\": \"b\", \"vector\": [0,1,0,0,0,0,0,0]}]}"
+        let fallbackError = Assert.Throws[ContractError](
+            () -> service.Decide(Js.Parse("{\"state\": $state, \"questions\": {\"q\": $k2Question}}"))
+        )
+        Assert.Equal("family_scorer", fallbackError.Code)
+    }
+}
+
+internal class TestFieldChoiceFamily : IChoiceFamily {
+    private let name string
+    private let tag VectorTag
+    private let supportsFieldScorer bool
+    private let k2Fallback bool
+    public var LastFieldCount int32 = 0
+
+    public init(tag VectorTag, supportsFieldScorer bool, name string = "fields", k2Fallback bool = false) {
+        this.name = name
+        this.tag = tag
+        this.supportsFieldScorer = supportsFieldScorer
+        this.k2Fallback = k2Fallback
+    }
+
+    public prop Name string -> name
+    public prop Objective string -> "choice"
+    public prop Form string -> "linear"
+    public prop Tag VectorTag -> tag
+    public prop Report JsonObject -> JsonObject()
+    public prop Labels[]string -> []string{"a", "b"}
+    public prop OptionVectors[][]float32 -> [][]float32{
+        []float32{1, 0, 0, 0, 0, 0, 0, 0},
+        []float32{0, 1, 0, 0, 0, 0, 0, 0}
+    }
+    public prop Temperature float64 -> 1.0
+    public prop Calibrated bool -> false
+    public prop K2Fallback bool -> k2Fallback
+    public prop Fields bool -> true
+
+    public func Save(basePath string) JsonObject -> JsonObject()
+
+    public func Bind(question[]float32, labels[]string, options[][]float32) IChoiceScorer {
+        if supportsFieldScorer {
+            return TestFieldScorer(this)
+        }
+        return TestPlainScorer()
+    }
+}
+
+internal class TestFieldScorer : IFieldChoiceScorer {
+    private let owner TestFieldChoiceFamily
+    public init(owner TestFieldChoiceFamily) {
+        this.owner = owner
+    }
+
+    public func Logits(state[]float32)[]float64 -> throw InvalidOperationException("FieldLogits should be called")
+
+    public func FieldLogits(fields[][]float32)[]float64 {
+        owner.LastFieldCount = fields.Length
+        // Pick "b" based on the second field vector so dropping Rows[1..] would fail the assertion.
+        let second = fields[1]
+        return []float64{float64(second[0]) * 5.0, float64(second[1]) * 5.0, -5.0}
+    }
+}
+
+internal class TestPlainScorer : IChoiceScorer {
+    public func Logits(state[]float32)[]float64 -> []float64{1.0, 0.0, -5.0}
 }
