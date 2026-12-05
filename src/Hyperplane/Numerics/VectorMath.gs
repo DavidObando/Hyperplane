@@ -1,53 +1,55 @@
 package Hyperplane
 
 import System
-import System.Numerics
 import System.Runtime.InteropServices
+import System.Runtime.Intrinsics
 
 // Dense vector helpers. Vectors are float32 at the API boundary; reductions accumulate in float64.
 public shared class VectorMath {
     public func Dot(a[]float32, b[]float32) float64 {
-        return DotSpan(a.AsSpan(), b.AsSpan())
+        return DotSpan(a.AsSpan(), b.AsSpan(), 0.0)
     }
 
-    internal func DotSpan(a ReadOnlySpan[float32], b ReadOnlySpan[float32]) float64 {
+    internal func DotSpan(a ReadOnlySpan[float32], b ReadOnlySpan[float32], initial float64 = 0.0) float64 {
         let n = a.Length
         if n == 0 {
-            return 0.0
+            return initial
         }
         let sb = b.Slice(0, n)
         var i = 0
-        var s = 0.0
-        if Vector.IsHardwareAccelerated && n >= Vector[float32].Count {
-            let va = MemoryMarshal.Cast[float32, Vector[float32]](a)
-            let vb = MemoryMarshal.Cast[float32, Vector[float32]](sb)
+        var s = initial
+        // Use fixed-width Vector128 so JIT and NativeAOT share identical reduction order and bit-exact results.
+        if Vector128.IsHardwareAccelerated && n >= Vector128[float32].Count {
+            let va = MemoryMarshal.Cast[float32, Vector128[float32]](a)
+            let vb = MemoryMarshal.Cast[float32, Vector128[float32]](sb)
             let vecCount = va.Length
-            var accLo0 = Vector[float64].Zero
-            var accHi0 = Vector[float64].Zero
-            var accLo1 = Vector[float64].Zero
-            var accHi1 = Vector[float64].Zero
+            var accLo0 = Vector128.Create(initial, 0.0)
+            var accHi0 = Vector128[float64].Zero
+            var accLo1 = Vector128[float64].Zero
+            var accHi1 = Vector128[float64].Zero
             var v = 0
             let limit2 = vecCount - 2
             while v <= limit2 {
-                Vector.Widen(va[v], out let aLo0, out let aHi0)
-                Vector.Widen(vb[v], out let bLo0, out let bHi0)
+                let (aLo0, aHi0) = Vector128.Widen(va[v])
+                let (bLo0, bHi0) = Vector128.Widen(vb[v])
                 accLo0 += aLo0 * bLo0
                 accHi0 += aHi0 * bHi0
-                Vector.Widen(va[v + 1], out let aLo1, out let aHi1)
-                Vector.Widen(vb[v + 1], out let bLo1, out let bHi1)
+                let (aLo1, aHi1) = Vector128.Widen(va[v + 1])
+                let (bLo1, bHi1) = Vector128.Widen(vb[v + 1])
                 accLo1 += aLo1 * bLo1
                 accHi1 += aHi1 * bHi1
                 v += 2
             }
             while v < vecCount {
-                Vector.Widen(va[v], out let aLo, out let aHi)
-                Vector.Widen(vb[v], out let bLo, out let bHi)
+                let (aLo, aHi) = Vector128.Widen(va[v])
+                let (bLo, bHi) = Vector128.Widen(vb[v])
                 accLo0 += aLo * bLo
                 accHi0 += aHi * bHi
                 v += 1
             }
-            s = Vector.Sum((accLo0 + accHi0) + (accLo1 + accHi1))
-            i = vecCount * Vector[float32].Count
+            let sum = (accLo0 + accHi0) + (accLo1 + accHi1)
+            s = sum.GetElement(0) + sum.GetElement(1)
+            i = vecCount * Vector128[float32].Count
         }
         while i < n {
             s += float64(a[i]) * float64(sb[i])

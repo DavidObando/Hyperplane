@@ -221,7 +221,7 @@ public class PreparedQuestion : IChoiceScorer {
             let qSpan = p.Question.AsSpan()
             for j in 0 ... head.Hidden {
                 let row = j * width + d
-                QuestionBias[j] = float64(head.B1[j]) + VectorMath.DotSpan(head.W1.AsSpan(row, d), qSpan)
+                QuestionBias[j] = VectorMath.DotSpan(head.W1.AsSpan(row, d), qSpan, float64(head.B1[j]))
             }
         }
     }
@@ -257,7 +257,7 @@ public class PreparedQuestion : IChoiceScorer {
             let stateSpan = state.AsSpan()
             var acc = float64(Head.B2)
             for j in 0 ... Head.Hidden {
-                let h = QuestionBias[j] + VectorMath.DotSpan(Head.W1.AsSpan(j * width, d), stateSpan)
+                let h = VectorMath.DotSpan(Head.W1.AsSpan(j * width, d), stateSpan, QuestionBias[j])
                 acc += float64(Head.W2[j]) * Prob.Gelu(h)
             }
             none += acc
