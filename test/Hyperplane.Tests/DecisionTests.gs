@@ -383,13 +383,17 @@ public class DecisionTests {
         Assert.Throws[ArgumentException](() -> SpaceOps.PopulationShift([][]float32{[0]float32, [0]float32}, small))
 
         // Membership clamps float32 rounding so Distance >= 0, accepts finite zero feature vectors, and rejects NaN/mismatched vectors.
-        let ones = []float32{1, 1, 1}
+        let ones = []float32{1, 1, 1, 1, 1, 1}
+        let unitOnes = VectorMath.Normalize(ones)
+        Assert.True(VectorMath.Dot(unitOnes, unitOnes) > 1.0)
         let membership = SpaceOps.Membership(ones, [][]float32{ones, ones, ones})
         Assert.True(membership.Distance >= 0.0)
         Assert.True(membership.IsMember)
-        let zeroCandidate = SpaceOps.Membership([]float32{0, 0, 0}, [][]float32{ones, ones})
+        let zeroCandidate = SpaceOps.Membership([]float32{0, 0, 0, 0, 0, 0}, [][]float32{ones, ones})
         Assert.Equal(1.0, zeroCandidate.Distance, 12)
-        Assert.Throws[ContractError](() -> SpaceOps.Membership([]float32{Single.NaN, 1, 1}, [][]float32{ones, ones}))
+        Assert.Throws[ContractError](
+            () -> SpaceOps.Membership([]float32{Single.NaN, 1, 1, 1, 1, 1}, [][]float32{ones, ones})
+        )
         Assert.Throws[ContractError](() -> SpaceOps.Membership([]float32{1, 1}, [][]float32{ones, ones}))
 
         // LeaveOneOutDistances and KnnOutlierScores reject degenerate, nonfinite, and mismatched inputs.
