@@ -251,8 +251,8 @@ public shared class HeadDownloader {
                     }
                 }
                 let tmp = path + "." + Guid.NewGuid().ToString("N") + ".part"
-                await File.WriteAllBytesAsync(tmp, bytes, cancellationToken)
                 staged[file] = tmp
+                await File.WriteAllBytesAsync(tmp, bytes, cancellationToken)
                 contents[file] = bytes
             }
             // Verify manifest.json against staged/existing bytes before replacing any live files.

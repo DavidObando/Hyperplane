@@ -906,10 +906,10 @@ public class OutcomeTests {
         let tag = Tag(4)
         let store = InMemoryOutcomeStore(tag)
         store.Add("c1", "a", []float32{1, 0, 0, 0}, 1.0)
-        // Mutating exported vectors must not corrupt the store's live data.
+        // Mutating exported vectors must not corrupt the store's live data (use exactMatch: false so Search reads live vectors).
         let exported = store.Export()
         exported["a"].Vectors[0][0] = -999.0f
-        let found = store.Search([][]float32{[]float32{1, 0, 0, 0}}, []string{"a"}, 1, nil, true)
+        let found = store.Search([][]float32{[]float32{1, 0, 0, 0}}, []string{"a"}, 1, nil, false)
         Assert.Single(found["a"][0])
         Assert.Equal(0.0, found["a"][0][0].Distance, 9)
 
