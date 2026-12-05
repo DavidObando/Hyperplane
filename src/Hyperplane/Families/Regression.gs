@@ -663,51 +663,46 @@ public class RegressionFamily : IRegressionFamily {
                 trace += gram[i * d + i]
             }
             if WeakRidgePenalty(alpha, trace) {
-                return ColumnSvdRidge(x, y, mean, yMean, alpha, trace)
+                return ColumnSvdRidge(x, y, mean, yMean, alpha)
             }
             var coef[]float64 = []float64{}
             try {
                 coef = SolveRidge(gram, rhs, d, alpha)
             } catch (e InvalidOperationException) {
-                return ColumnSvdRidge(x, y, mean, yMean, alpha, trace)
+                return ColumnSvdRidge(x, y, mean, yMean, alpha)
             }
             for value in coef {
                 if !Double.IsFinite(value) {
-                    return ColumnSvdRidge(x, y, mean, yMean, alpha, trace)
+                    return ColumnSvdRidge(x, y, mean, yMean, alpha)
                 }
             }
             return coef
         }
 
         // One-sided Jacobi SVD of Xc (n x d, d <= n), rotating its columns and right singular vectors together.
-        private func ColumnSvdRidge(
-            x[][]float64,
-            y[]float64,
-            mean[]float64,
-            yMean float64,
-            alpha float64,
-            trace float64
-        )[]float64 {
-            let (cols, v, yc, rankSquared) = OrthogonalizeRidgeColumns(x, y, mean, yMean, trace)
-            return SolveOrthogonalRidgeColumns(cols, v, yc, alpha, rankSquared)
+        private func ColumnSvdRidge(x[][]float64, y[]float64, mean[]float64, yMean float64, alpha float64)[]float64 {
+            let (cols, v, yc, colRankSq) = OrthogonalizeRidgeColumns(x, y, mean, yMean)
+            return SolveOrthogonalRidgeColumns(cols, v, yc, alpha, colRankSq)
         }
 
-        private func OrthogonalizeRidgeColumns(x[][]float64, y[]float64, mean[]float64, yMean float64, trace float64)(
+        private func OrthogonalizeRidgeColumns(x[][]float64, y[]float64, mean[]float64, yMean float64)(
             [][]float64,
             [][]float64,
             []float64,
-            float64
+            []float64
         ) {
             let n = x.Length
             let d = mean.Length
             let cols = [d][]float64
             let v = [d][]float64
+            let scaleSq = [d]float64
             for j in 0 ... d {
                 OperationScope.Check()
                 cols[j] = [n]float64
                 for i in 0 ... n {
                     cols[j][i] = x[i][j] - mean[j]
                 }
+                scaleSq[j] = VectorMath.Dot64(cols[j], cols[j])
                 v[j] = [d]float64
                 v[j][j] = 1.0
             }
@@ -717,7 +712,7 @@ public class RegressionFamily : IRegressionFamily {
             }
             let eps = 2.220446049250313e-16
             let tolerance = eps * float64(Math.Max(n, d))
-            let rankSquared = trace * tolerance * tolerance
+            let tolSq = tolerance * tolerance
             var converged = false
             for sweep in 0 ... 64 {
                 var changed = false
@@ -726,13 +721,16 @@ public class RegressionFamily : IRegressionFamily {
                         OperationScope.Check()
                         let aa = VectorMath.Dot64(cols[p], cols[p])
                         let bb = VectorMath.Dot64(cols[q], cols[q])
-                        if aa <= rankSquared || bb <= rankSquared {
+                        if aa <= scaleSq[p] * tolSq || bb <= scaleSq[q] * tolSq {
                             continue
                         }
                         let ab = VectorMath.Dot64(cols[p], cols[q])
                         if Math.Abs(ab) <= 8 * eps * Math.Sqrt(aa) * Math.Sqrt(bb) {
                             continue
                         }
+                        let combined = Math.Max(scaleSq[p], scaleSq[q])
+                        scaleSq[p] = combined
+                        scaleSq[q] = combined
                         let tau = (bb - aa) / (2 * ab)
                         let magnitude = Math.Abs(tau)
                         let t = if magnitude > 1 {
@@ -765,7 +763,11 @@ public class RegressionFamily : IRegressionFamily {
             if !converged {
                 throw InvalidOperationException("Ridge SVD did not converge")
             }
-            return (cols, v, yc, rankSquared)
+            let colRankSq = [d]float64
+            for j in 0 ... d {
+                colRankSq[j] = scaleSq[j] * tolSq
+            }
+            return (cols, v, yc, colRankSq)
         }
 
         private func SolveOrthogonalRidgeColumns(
@@ -773,14 +775,14 @@ public class RegressionFamily : IRegressionFamily {
             v[][]float64,
             yc[]float64,
             alpha float64,
-            rankSquared float64
+            colRankSq[]float64
         )[]float64 {
             let d = cols.Length
             let coef = [d]float64
             for j in 0 ... d {
                 OperationScope.Check()
                 let squared = VectorMath.Dot64(cols[j], cols[j])
-                if squared <= rankSquared {
+                if squared <= colRankSq[j] {
                     continue
                 }
                 let gain = VectorMath.Dot64(cols[j], yc) / (squared + alpha)
@@ -1269,11 +1271,11 @@ public class RegressionFamily : IRegressionFamily {
                     smallestAlpha = Math.Min(smallestAlpha, alpha)
                 }
                 if WeakRidgePenalty(smallestAlpha, trace) {
-                    let (cols, v, yc, rankSquared) = OrthogonalizeRidgeColumns(train, y, xMean, yMean, trace)
+                    let (cols, v, yc, colRankSq) = OrthogonalizeRidgeColumns(train, y, xMean, yMean)
                     let stable = [alphas.Length][]float64
                     for a in 0 ... alphas.Length {
-                        let coef = SolveOrthogonalRidgeColumns(cols, v, yc, alphas[a], rankSquared)
-                        stable[a] = Predict(coef, RidgeIntercept(xMean, yMean, coef), test)
+                        let coef = SolveOrthogonalRidgeColumns(cols, v, yc, alphas[a], colRankSq)
+                        stable[a] = Predict(coef, yMean, tc)
                     }
                     return stable
                 }
@@ -1339,7 +1341,7 @@ public class RegressionFamily : IRegressionFamily {
                     let stable = [alphas.Length][]float64
                     for a in 0 ... alphas.Length {
                         let coef = SolveOrthogonalRidgeRows(xc, yc, alphas[a], rankSquared)
-                        stable[a] = Predict(coef, RidgeIntercept(xMean, yMean, coef), test)
+                        stable[a] = Predict(coef, yMean, tc)
                     }
                     return stable
                 }

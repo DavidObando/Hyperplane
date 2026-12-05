@@ -176,6 +176,40 @@ public class RegressionFamilyTests {
         }
         Fixture.Close(direct, oof, 1e-8)
         Assert.Equal(RegressionFamily.Rmse(y, direct), table[0], 8)
+
+        // Independently resolved orthogonal small-scale columns must not be discarded by trace-based rank cutoff.
+        let smallColX = [128][]float64
+        let smallColY = [128]float64
+        let pattern = [][]float64{
+            []float64{1.0, 1e-14},
+            []float64{-1.0, 1e-14},
+            []float64{1.0, -1e-14},
+            []float64{-1.0, -1e-14}
+        }
+        let targetPattern = []float64{1.0, 1.0, -1.0, -1.0}
+        for i in 0 ... 128 {
+            smallColX[i] = pattern[i % 4]
+            smallColY[i] = targetPattern[i % 4]
+        }
+        let (smallCoef, smallIntercept) = RegressionFamily.FitRidge(smallColX, smallColY, 1e-30)
+        Assert.Equal(0.0, smallCoef[0], 6)
+        Assert.True(Math.Abs(smallCoef[1] - 1e14) < 1e10)
+        Assert.Equal(0.0, smallIntercept, 9)
+        let smallRmse = RegressionFamily.Rmse(smallColY, RegressionFamily.Predict(smallCoef, smallIntercept, smallColX))
+        Assert.True(smallRmse < 1e-4, "Small orthogonal column was dropped: RMSE=$smallRmse")
+
+        // FoldPredictions must predict from centered test rows tc + yMean so shifted inputs near 1e16 avoid cancellation.
+        let shiftedX = [12][]float64
+        let shiftedY = [12]float64
+        let offsets = []float64{-2.0, -2.0, -2.0, -2.0, 0.0, 0.0, 0.0, 0.0, 2.0, 2.0, 2.0, 2.0}
+        for i in 0 ... 12 {
+            shiftedX[i] = []float64{1e16 + offsets[i]}
+            shiftedY[i] = 0.1 + offsets[i]
+        }
+        let (_, _, shiftedOof) = RegressionFamily.ChooseAlpha(shiftedX, shiftedY, 4, 1, []float64{1e-16})
+        for i in 4 ... 8 {
+            Assert.Equal(0.1, shiftedOof[i], 6)
+        }
     }
 
     @Fact
