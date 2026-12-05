@@ -246,8 +246,8 @@ measurement is not evidence that other quantizations, devices, texts or decision
 
 ## Native runtime
 
-`FromGguf` uses Cider.Native 0.1.34, which needs libllama. Explicitly reference
-`Cider.Native.Runtime.<rid>` version `0.1.34` for each deployed RID (`linux-x64`, `linux-arm64`,
+`FromGguf` uses Cider.Native 0.1.52, which needs libllama. Explicitly reference
+`Cider.Native.Runtime.<rid>` version `0.1.52` for each deployed RID (`linux-x64`, `linux-arm64`,
 `linux-musl-*`, `win-x64`, `win-arm64`, `osx-*`): automatic transitive download can be missed on the first
 restore, and a warning is not evidence of a matching runtime. This repository's native tests and throughput
 harness explicitly download the matching host runtime. See Cider.Native's README to supply your own build
