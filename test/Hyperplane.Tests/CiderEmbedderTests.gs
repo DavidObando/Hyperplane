@@ -1163,6 +1163,71 @@ public class CiderEmbedderTests {
             "reader_tokens",
             Assert.Throws[ContractError](() -> reader.TryReuseBatchWithCounts(pairVec, []int32{-1, 30}, 20)).Code
         )
+
+        // Exercise both public EmbedWithInfo and EmbedWithInfoAsync end-to-end when RowTokens is null.
+        let endToEndBackend = FakeCiderBackend(Prov(dims: 2))
+        endToEndBackend.RowTokens = nil
+        using let endToEnd = CiderEmbedder(endToEndBackend, endToEndBackend.Provenance)
+        endToEnd.FallbackTokenCounter = (text, _) -> if text == "long" {
+            2500
+        } else {
+            10
+        }
+
+        // Single-row truncated: 1 backend call (reuses vector), reports Truncated == true.
+        endToEndBackend.PromptTokens = 2048
+        let syncSingle = endToEnd.EmbedWithInfo([]string{"long"})
+        Assert.Equal(1, endToEndBackend.Calls)
+        Assert.Equal(2500, syncSingle[0].Info!!.TokenCount)
+        Assert.Equal(true, syncSingle[0].Info!!.Truncated)
+
+        let asyncSingle = endToEnd.EmbedWithInfoAsync([]string{"long"}).GetAwaiter().GetResult()
+        Assert.Equal(2, endToEndBackend.Calls)
+        Assert.Equal(2500, asyncSingle[0].Info!!.TokenCount)
+        Assert.Equal(true, asyncSingle[0].Info!!.Truncated)
+
+        // Multi-row untruncated: 1 backend call each (reuses full batch).
+        endToEndBackend.PromptTokens = 20
+        let syncBatch = endToEnd.EmbedWithInfo([]string{"a", "b"})
+        Assert.Equal(3, endToEndBackend.Calls)
+        Assert.Equal(false, syncBatch[0].Info!!.Truncated)
+        Assert.Equal(false, syncBatch[1].Info!!.Truncated)
+
+        let asyncBatch = endToEnd.EmbedWithInfoAsync([]string{"a", "b"}).GetAwaiter().GetResult()
+        Assert.Equal(4, endToEndBackend.Calls)
+        Assert.Equal(false, asyncBatch[0].Info!!.Truncated)
+        Assert.Equal(false, asyncBatch[1].Info!!.Truncated)
+
+        // Multi-row truncated: falls back to per-row attribution (1 batch + 2 single-row calls).
+        endToEndBackend.PromptTokens = 10
+        let beforeFallback = endToEndBackend.Calls
+        let syncFallback = endToEnd.EmbedWithInfo([]string{"short", "long"})
+        Assert.Equal(beforeFallback + 3, endToEndBackend.Calls)
+        Assert.Equal(false, syncFallback[0].Info!!.Truncated)
+        Assert.Equal(true, syncFallback[1].Info!!.Truncated)
+
+        let beforeAsyncFallback = endToEndBackend.Calls
+        let asyncFallback = endToEnd.EmbedWithInfoAsync([]string{"short", "long"}).GetAwaiter().GetResult()
+        Assert.Equal(beforeAsyncFallback + 3, endToEndBackend.Calls)
+        Assert.Equal(false, asyncFallback[0].Info!!.Truncated)
+        Assert.Equal(true, asyncFallback[1].Info!!.Truncated)
+
+        // Cancellation triggered during the final CountTokens call must throw before returning reused rows.
+        using let cts = CancellationTokenSource()
+        endToEndBackend.PromptTokens = 10
+        endToEnd.FallbackTokenCounter = (_, _) -> {
+            cts.Cancel()
+            return 10
+        }
+        Assert.ThrowsAny[OperationCanceledException](() -> endToEnd.EmbedWithInfo([]string{"short"}, cts.Token))
+        using let ctsAsync = CancellationTokenSource()
+        endToEnd.FallbackTokenCounter = (_, _) -> {
+            ctsAsync.Cancel()
+            return 10
+        }
+        Assert.ThrowsAny[OperationCanceledException](
+            () -> endToEnd.EmbedWithInfoAsync([]string{"short"}, ctsAsync.Token).GetAwaiter().GetResult()
+        )
     }
 
     @GgufFact

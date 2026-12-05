@@ -36,6 +36,7 @@ IDisposable {
     private var capacityDrifted int32 = 0
     private var disposed int32 = 0
     private var nativeEvaluations int64 = 0L
+    internal var FallbackTokenCounter((string, bool) -> int32)? = nil
 
     shared {
         // Every derived profile id starts with this prefix.
@@ -769,10 +770,11 @@ IDisposable {
         if let rows = RowsWithInfo(vectors, result) {
             return rows
         }
-        guard let llama = backend as LlamaEmbedder else {
+        let counter = ResolveTokenCounter()
+        guard let countFn = counter else {
             return EmbeddingInformation.Wrap(vectors)
         }
-        let counts = CountInputTokens(llama, inputs, cancellationToken)
+        let counts = CountInputTokens(countFn, inputs, cancellationToken)
         if let reused = TryReuseBatchWithCounts(vectors, counts, result.PromptTokens) {
             return reused
         }
@@ -807,10 +809,11 @@ IDisposable {
         if let rows = RowsWithInfo(vectors, result) {
             return rows
         }
-        guard let llama = backend as LlamaEmbedder else {
+        let counter = ResolveTokenCounter()
+        guard let countFn = counter else {
             return EmbeddingInformation.Wrap(vectors)
         }
-        let counts = CountInputTokens(llama, inputs, cancellationToken)
+        let counts = CountInputTokens(countFn, inputs, cancellationToken)
         if let reused = TryReuseBatchWithCounts(vectors, counts, result.PromptTokens) {
             return reused
         }
@@ -829,11 +832,23 @@ IDisposable {
         return rows
     }
 
-    private func CountInputTokens(llama LlamaEmbedder, inputs[]string, cancellationToken CancellationToken)[]int32 {
+    private func ResolveTokenCounter()((string, bool) -> int32)? {
+        if let llama = backend as LlamaEmbedder {
+            return (text, addSpecial) -> llama.CountTokens(text, addSpecial, false)
+        }
+        return FallbackTokenCounter
+    }
+
+    private func CountInputTokens(
+        countTokens(string, bool) -> int32,
+        inputs[]string,
+        cancellationToken CancellationToken
+    )[]int32 {
         let counts = [inputs.Length]int32
         for i in 0 ... inputs.Length {
             cancellationToken.ThrowIfCancellationRequested()
-            counts[i] = llama.CountTokens(inputs[i], options.AddSpecialTokens, false)
+            counts[i] = countTokens(inputs[i], options.AddSpecialTokens)
+            cancellationToken.ThrowIfCancellationRequested()
         }
         return counts
     }
