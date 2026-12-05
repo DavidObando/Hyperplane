@@ -81,18 +81,60 @@ public class PointwiseFamily : IFamily {
 
     public func Probability(context[]float32, candidate[]float32) float64 {
         CheckVectors(tag, context, candidate)
-        return Score(Features(context, candidate, tag.Dimensions))
+        let normCtx = VectorMath.Normalize(context)
+        let normCand = VectorMath.Normalize(candidate)
+        return ScoreNormalized(normCtx, ContextScore(normCtx), normCand)
     }
 
     internal func IndexProbability(context[]float32, candidate[]float32) float64 {
         CheckVectors(tag, context, candidate)
-        return Score(Assemble(VectorMath.Normalize(context), candidate, tag.Dimensions))
+        let normCtx = VectorMath.Normalize(context)
+        return ScoreNormalized(normCtx, ContextScore(normCtx), candidate)
     }
 
-    private func Score(x[]float64) float64 {
+    internal func PrepareContext(context[]float32)([]float32, float64) {
+        CheckVector(tag, context)
+        let normCtx = VectorMath.Normalize(context)
+        return (normCtx, ContextScore(normCtx))
+    }
+
+    internal func PreparedProbability(
+        normalizedContext[]float32,
+        contextScore float64,
+        candidate[]float32,
+        candidateNormalized bool
+    ) float64 {
+        CheckVector(tag, candidate)
+        let normCand = if candidateNormalized {
+            candidate
+        } else {
+            VectorMath.Normalize(candidate)
+        }
+        return ScoreNormalized(normalizedContext, contextScore, normCand)
+    }
+
+    private func ContextScore(normalizedContext[]float32) float64 {
+        let d = tag.Dimensions
         var score = intercept
-        for i in 0 ... weights.Length {
-            score += weights[i] * x[i]
+        for i in 0 ... d {
+            score += weights[i] * float64(normalizedContext[i])
+        }
+        return score
+    }
+
+    private func ScoreNormalized(
+        normalizedContext[]float32,
+        contextScore float64,
+        normalizedCandidate[]float32
+    ) float64 {
+        let d = tag.Dimensions
+        var score = contextScore
+        for i in 0 ... d {
+            score += weights[d + i] * float64(normalizedCandidate[i])
+        }
+        let d2 = 2 * d
+        for i in 0 ... d {
+            score += weights[d2 + i] * (float64(normalizedContext[i]) * float64(normalizedCandidate[i]))
         }
         if !Double.IsFinite(score) {
             throw ContractError("pointwise_score", "Pointwise model produced a non-finite score")
@@ -184,17 +226,20 @@ public class PointwiseFamily : IFamily {
             return result
         }
 
-        private func CheckVectors(tag VectorTag, context[]float32, candidate[]float32) {
-            for row in[][]float32{context, candidate} {
-                if row.Length != tag.Dimensions || !VectorMath.IsFinite(row) {
-                    throw ContractError("pointwise_vector", "Context and candidate must match the family tag")
-                }
-                let norm = VectorMath.Norm(row)
-                if (tag.Representation != "features" && norm <= 1e-12) ||
-                    (tag.Representation == "features" && norm > 0 && norm <= 1e-12) {
-                    throw ContractError("pointwise_vector", "Invalid context or candidate vector norm")
-                }
+        private func CheckVector(tag VectorTag, row[]float32) {
+            if row.Length != tag.Dimensions || !VectorMath.IsFinite(row) {
+                throw ContractError("pointwise_vector", "Context and candidate must match the family tag")
             }
+            let norm = VectorMath.Norm(row)
+            if (tag.Representation != "features" && norm <= 1e-12) ||
+                (tag.Representation == "features" && norm > 0 && norm <= 1e-12) {
+                throw ContractError("pointwise_vector", "Invalid context or candidate vector norm")
+            }
+        }
+
+        private func CheckVectors(tag VectorTag, context[]float32, candidate[]float32) {
+            CheckVector(tag, context)
+            CheckVector(tag, candidate)
         }
 
         public func Load(manifest JsonObject, basePath string) PointwiseFamily {
@@ -252,8 +297,7 @@ public class PointwiseFamily : IFamily {
                 OperationScope.Check()
                 CheckVectors(tag, contexts[i], candidates[i])
             }
-            let split = PointwiseSplit.Create(contexts, candidates, labels, groups, seed)
-            let componentIds = PointwiseSplit.Components(contexts, candidates, labels, groups)
+            let (split, componentIds) = PointwiseSplit.CreateWithComponents(contexts, candidates, labels, groups, seed)
             let features = [labels.Length][]float64
             for i in 0 ... labels.Length {
                 OperationScope.Check()

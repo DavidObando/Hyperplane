@@ -4613,7 +4613,6 @@ public class DecisionService {
             }
         }
         let seen = HashSet[string](StringComparer.Ordinal)
-        let ranked = List[PointwiseRankItem]()
         for i in 0 ... ids.Length {
             OperationScope.Check()
             if ids[i].Length == 0 || ids[i].Length > 256 || !seen.Add(ids[i]) {
@@ -4622,11 +4621,13 @@ public class DecisionService {
                     "Candidate ids must be distinct nonempty strings of at most 256 characters"
                 )
             }
-            let probability = if index != nil {
-                family.IndexProbability(context.Rows[0], values.Rows[i])
-            } else {
-                family.Probability(context.Rows[0], values.Rows[i])
-            }
+        }
+        let (normContext, contextScore) = family.PrepareContext(context.Rows[0])
+        let candidateNormalized = index != nil
+        let ranked = List[PointwiseRankItem](ids.Length)
+        for i in 0 ... ids.Length {
+            OperationScope.Check()
+            let probability = family.PreparedProbability(normContext, contextScore, values.Rows[i], candidateNormalized)
             ranked.Add(PointwiseRankItem(ids[i], probability))
         }
         let ordered = ranked
@@ -4637,7 +4638,11 @@ public class DecisionService {
         for item in ordered {
             total += item.Probability
         }
-        let calibrated = family.Calibrated && family.Provenance == "fitted"
+        let snapshotId = SnapshotIdentity(snapshot, family)
+        let calibrated = family.RawCalibrated &&
+            family.Provenance == "fitted" &&
+            family.VerifiedIdentity != nil &&
+            family.VerifiedIdentity == snapshotId
         let resultRows = JsonArray()
         for item in ordered {
             OperationScope.Check()
@@ -4656,7 +4661,7 @@ public class DecisionService {
         result["rows"] = resultRows
         result["calibrated"] = calibrated
         result["rank_weight_scope"] = "normalized pointwise scores; not a posterior"
-        ApplyFamilyIdentity(result, SnapshotIdentity(snapshot, family), FamilyProvenance(family))
+        ApplyFamilyIdentity(result, snapshotId, FamilyProvenance(family))
         return result
     }
 
