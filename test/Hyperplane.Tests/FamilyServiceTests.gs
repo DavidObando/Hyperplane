@@ -2387,7 +2387,7 @@ public class FamilyServiceTests {
         let outsideFile = Path.Combine(home, "registry", "sibling.keep")
         File.WriteAllText(outsideFile, "keep")
 
-        // Legacy self-matching generation, wildcard, and traversal must never delete the new manifest or other files.
+        // Legacy self-matching generation, wildcard, and traversal must never delete the new manifest, weights, or other files.
         for badGeneration in[]string{targetKey, "*", "../sibling", targetKey + "-*"} {
             let parsed = Js.Parse(File.ReadAllText(targetManifest))!!.AsObject()
             parsed["generation"] = badGeneration
@@ -2399,6 +2399,9 @@ public class FamilyServiceTests {
                 "Sibling manifest was deleted for previous generation '$badGeneration'"
             )
             Assert.True(File.Exists(outsideFile), "Outside file was deleted for previous generation '$badGeneration'")
+            let reloaded = Service(home)
+            Assert.NotNull(reloaded.Family("target"))
+            Assert.NotNull(reloaded.Family("other"))
         }
 
         // Corrupted or duplicate-property existing manifests must not block atomic replacement.
@@ -2406,10 +2409,10 @@ public class FamilyServiceTests {
             File.WriteAllText(targetManifest, badManifest)
             service.RegisterFamily("target", ChoiceBody("linear"))
             Assert.True(File.Exists(targetManifest))
+            let reloaded = Service(home)
+            Assert.NotNull(reloaded.Family("target"))
+            Assert.NotNull(reloaded.Family("other"))
         }
-        let reloaded = Service(home)
-        Assert.NotNull(reloaded.Family("target"))
-        Assert.NotNull(reloaded.Family("other"))
     }
 
     @Fact
