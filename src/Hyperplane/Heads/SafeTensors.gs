@@ -86,6 +86,7 @@ public shared class SafeTensors {
                 let shape = [shapeArr.Count]int64
                 var count int64 = 1
                 var hasZero = false
+                var overflow = false
                 for i in 0 ... shapeArr.Count {
                     guard let dim = Js.Int64(shapeArr[i]) else {
                         throw InvalidDataException("Invalid safetensors shape for '${kv.Key}'")
@@ -96,13 +97,18 @@ public shared class SafeTensors {
                     shape[i] = dim
                     if dim == 0 {
                         hasZero = true
-                        count = 0
-                    } else if !hasZero {
+                    } else if !overflow {
                         if count > Int64.MaxValue / dim {
-                            throw InvalidDataException("safetensors data for '${kv.Key}' is out of range")
+                            overflow = true
+                        } else {
+                            count *= dim
                         }
-                        count *= dim
                     }
+                }
+                if hasZero {
+                    count = 0
+                } else if overflow {
+                    throw InvalidDataException("safetensors data for '${kv.Key}' is out of range")
                 }
                 if count != expectedCount {
                     throw InvalidDataException("safetensors data for '${kv.Key}' is out of range")
@@ -153,19 +159,25 @@ public shared class SafeTensors {
             }
             var count int64 = 1
             var hasZero = false
+            var overflow = false
             for s in t.Shape {
                 if s < 0 {
                     throw ArgumentException("Invalid safetensors shape for '${t.Name}'")
                 }
                 if s == 0 {
                     hasZero = true
-                    count = 0
-                } else if !hasZero {
+                } else if !overflow {
                     if count > Int64.MaxValue / s {
-                        throw ArgumentException("safetensors shape overflows for '${t.Name}'")
+                        overflow = true
+                    } else {
+                        count *= s
                     }
-                    count *= s
                 }
+            }
+            if hasZero {
+                count = 0
+            } else if overflow {
+                throw ArgumentException("safetensors shape overflows for '${t.Name}'")
             }
             if count != int64(t.Data.Length) {
                 throw ArgumentException("safetensors data length does not match shape for '${t.Name}'")
