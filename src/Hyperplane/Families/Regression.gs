@@ -374,13 +374,16 @@ public class RegressionFamily : IRegressionFamily {
             let calibrated = Js.Bool(scalars["calibrated"]), let report = Js.Obj(manifest["report"]) else {
                 throw InvalidDataException("Incomplete regression family manifest")
             }
-            if offsets.Length != 2 || (form != "ridge" && form != "kernel_ridge") {
+            if offsets.Length != 2 || !VectorMath.IsFinite64(offsets) ||
+                offsets[0] > offsets[1] ||
+                (form != "ridge" && form != "kernel_ridge") {
                 throw InvalidDataException("Invalid regression family manifest")
             }
             let inputs = FamilyArrays.Strings(manifest["inputs"])
             let names = List[string]()
             let shapes = List[[]int32]()
-            var total = 0
+            let sizes = List[int32]()
+            var total int64 = 0
             for node in arrays {
                 guard let entry = Js.Obj(node), let arrayName = Js.Str(entry["name"]), let shapeNode = Js.Arr(
                     entry["shape"]
@@ -388,28 +391,47 @@ public class RegressionFamily : IRegressionFamily {
                     throw InvalidDataException("Invalid regression family array table")
                 }
                 let shape = [shapeNode.Count]int32
-                var size = 1
+                var size int64 = 1
+                var hasZero = false
+                var overflow = false
                 for i in 0 ... shape.Length {
                     shape[i] = Js.Int(shapeNode[i]) ??
                         throw InvalidDataException("Invalid regression family array table")
                     if shape[i] < 0 {
                         throw InvalidDataException("Invalid regression family array table")
                     }
-                    size *= shape[i]
+                    if shape[i] == 0 {
+                        hasZero = true
+                    } else if !overflow {
+                        if size > int64(Int32.MaxValue) / int64(shape[i]) {
+                            overflow = true
+                        } else {
+                            size *= int64(shape[i])
+                        }
+                    }
+                }
+                if hasZero {
+                    size = 0
+                } else if overflow {
+                    throw InvalidDataException("Invalid regression family array table")
+                }
+                if total + size > int64(Int32.MaxValue) {
+                    throw InvalidDataException("Invalid regression family array table")
                 }
                 names.Add(arrayName)
                 shapes.Add(shape)
+                sizes.Add(int32(size))
                 total += size
             }
-            let flat = FamilyArrays.ReadFloat64(basePath + WeightsSuffix, total, Js.Str(weights["sha256"]))
+            let flat = FamilyArrays.ReadFloat64(basePath + WeightsSuffix, int32(total), Js.Str(weights["sha256"]))
+            if !VectorMath.IsFinite64(flat) {
+                throw InvalidDataException("Regression family weights must be finite")
+            }
             var offset = 0
             let found = Dictionary[string, []float64]()
             let rowsOf = Dictionary[string, []int32]()
             for i in 0 ... names.Count {
-                var size = 1
-                for s in shapes[i] {
-                    size *= s
-                }
+                let size = sizes[i]
                 let part = [size]float64
                 Array.Copy(flat, offset, part, 0, size)
                 offset += size
@@ -431,18 +453,28 @@ public class RegressionFamily : IRegressionFamily {
                     }
                     kernelX = rows
                 }
+                let interceptVal = Js.Num(scalars["intercept"])
+                let muVal = Js.Num(scalars["mu"])
+                let gammaVal = Js.Num(scalars["gamma"])
+                let scaleVal = Js.Num(scalars["scale"])
+                if (interceptVal != nil && !Double.IsFinite(interceptVal)) ||
+                    (muVal != nil && !Double.IsFinite(muVal)) ||
+                    (gammaVal != nil && !Double.IsFinite(gammaVal)) ||
+                    (scaleVal != nil && !Double.IsFinite(scaleVal)) {
+                    throw InvalidDataException("Regression family scalars must be finite")
+                }
                 head = RegressionHead(
                     form,
                     true,
                     Optional(found, "coef"),
-                    Js.Num(scalars["intercept"]),
+                    interceptVal,
                     kernelX,
                     Optional(found, "dual"),
-                    Js.Num(scalars["mu"]),
-                    Js.Num(scalars["gamma"]),
+                    muVal,
+                    gammaVal,
                     Optional(found, "extra_mean"),
                     Optional(found, "extra_sd"),
-                    Js.Num(scalars["scale"]),
+                    scaleVal,
                     inputs,
                     offsets,
                     calibrated
@@ -450,6 +482,9 @@ public class RegressionFamily : IRegressionFamily {
             } else {
                 guard let coef = Optional(found, "coef"), let intercept = Optional(found, "intercept") else {
                     throw InvalidDataException("Invalid regression family array table")
+                }
+                if intercept.Length != 1 {
+                    throw InvalidDataException("Invalid regression family intercept shape")
                 }
                 head = RegressionHead(
                     form,
