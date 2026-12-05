@@ -212,6 +212,12 @@ public class DecisionTests {
         service.Decide(textQuestion)
         Assert.Equal(1, reader.SyncCalls)
 
+        // Descriptive option text must not allow a non-array vector field to be interpreted as text.
+        let badVectorOpt = Js.Parse(
+            "{\"state\":[1,0],\"questions\":{\"q\":{\"instructions_vec\":[1,0],\"options\":[{\"label\":\"a\",\"vector\":\"alpha\",\"text\":\"desc\"},{\"label\":\"b\",\"vector\":[0,1]}]}}}"
+        )
+        Assert.Equal("invalid_vector", Assert.Throws[ContractError](() -> service.Decide(badVectorOpt)).Code)
+
         // DecisionsApi.Decide batches all option texts across questions into one Embed call
         // instead of one Embed call per option.
         let apiReader = CountingReader()

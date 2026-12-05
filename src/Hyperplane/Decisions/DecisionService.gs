@@ -5280,7 +5280,8 @@ public class DecisionService {
                 if item.ContainsKey("vector") {
                     if !item.ContainsKey("text") {
                         item as JsonNode
-                    } else if item.Count == 2 || (item.Count == 3 && item.ContainsKey("label")) {
+                    } else if Js.Arr(item["vector"]) != nil &&
+                        (item.Count == 2 || (item.Count == 3 && item.ContainsKey("label"))) {
                         item["vector"]
                     } else {
                         let vectorInput = item.DeepClone().AsObject()
