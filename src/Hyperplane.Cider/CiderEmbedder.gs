@@ -30,6 +30,7 @@ IDisposable {
     private let venn1 bool
     private let ownsBackend bool
     private let packingCapability bool?
+    private let capacity EmbeddingCapacity?
     private var disposed int32 = 0
     private var nativeEvaluations int64 = 0L
 
@@ -103,6 +104,37 @@ IDisposable {
             )
         }
 
+        public func FromGguf(
+            modelOrPath string,
+            maxSequencesPerBatch int32,
+            nBatch uint32,
+            assertVenn1 bool = false,
+            promptPrefix string? = nil,
+            promptName string? = nil,
+            profileId string? = nil,
+            pooling EmbeddingPooling = EmbeddingPooling.Auto,
+            nGpuLayers int32 = -1,
+            nCtx uint32 = 2048U,
+            modelsRoot string? = nil,
+            truncateToContext bool = true
+        ) CiderEmbedder {
+            return FromGguf(
+                modelOrPath,
+                nil,
+                maxSequencesPerBatch,
+                nBatch,
+                assertVenn1,
+                promptPrefix,
+                promptName,
+                profileId,
+                pooling,
+                nGpuLayers,
+                nCtx,
+                modelsRoot,
+                truncateToContext
+            )
+        }
+
         // When supplied, device controls placement (including GPU layers) instead of nGpuLayers.
         public func FromGguf(
             modelOrPath string,
@@ -121,6 +153,7 @@ IDisposable {
                 modelOrPath,
                 device,
                 1,
+                0U,
                 assertVenn1,
                 promptPrefix,
                 promptName,
@@ -147,6 +180,41 @@ IDisposable {
             modelsRoot string? = nil,
             truncateToContext bool = true
         ) CiderEmbedder {
+            return FromGguf(
+                modelOrPath,
+                device,
+                maxSequencesPerBatch,
+                0U,
+                assertVenn1,
+                promptPrefix,
+                promptName,
+                profileId,
+                pooling,
+                nGpuLayers,
+                nCtx,
+                modelsRoot,
+                truncateToContext
+            )
+        }
+
+        // Decouples the native aggregate packing token budget (`nBatch`) from per-input `nCtx` via Cider's
+        // `LlamaEmbeddingCapacityOptions`. `nBatch == 0` preserves legacy allocation (`nCtx`); nonzero `nBatch`
+        // requires `maxSequencesPerBatch > 1` and must be in `[nCtx, LlamaEmbeddingCapacityOptions.MaxTotalTokens]`.
+        public func FromGguf(
+            modelOrPath string,
+            device LlamaDeviceOptions?,
+            maxSequencesPerBatch int32,
+            nBatch uint32,
+            assertVenn1 bool = false,
+            promptPrefix string? = nil,
+            promptName string? = nil,
+            profileId string? = nil,
+            pooling EmbeddingPooling = EmbeddingPooling.Auto,
+            nGpuLayers int32 = -1,
+            nCtx uint32 = 2048U,
+            modelsRoot string? = nil,
+            truncateToContext bool = true
+        ) CiderEmbedder {
             let opts = EmbeddingOptions()
             opts.Pooling = pooling
             opts.TruncateToContext = truncateToContext
@@ -155,29 +223,75 @@ IDisposable {
             if maxSequencesPerBatch > 1 && nCtx == 0U {
                 throw ArgumentOutOfRangeException("nCtx", "Packed native readers require a positive context/batch size")
             }
-            let llama = LlamaEmbedder(
-                modelOrPath,
-                nGpuLayers: nGpuLayers,
-                nCtx: nCtx,
-                nBatch: nCtx,
-                modelsRoot: modelsRoot,
-                device: device
-            )
-            return CiderEmbedder(
-                llama,
-                nil,
-                assertVenn1,
-                promptPrefix,
-                promptName,
-                profileId,
-                opts,
-                true,
-                if nCtx > 0U {
+            if nBatch > 0U {
+                if maxSequencesPerBatch <= 1 {
+                    throw ArgumentException(
+                        "An explicit nBatch token budget requires native packing (maxSequencesPerBatch > 1)",
+                        "nBatch"
+                    )
+                }
+                if nBatch < nCtx || nBatch > LlamaEmbeddingCapacityOptions.MaxTotalTokens {
+                    throw ArgumentOutOfRangeException(
+                        "nBatch",
+                        "nBatch must be 0 (use nCtx) or between nCtx ($nCtx) and ${LlamaEmbeddingCapacityOptions.MaxTotalTokens}"
+                    )
+                }
+            }
+            var ownedLlama LlamaEmbedder? = nil
+            try {
+                let llama = if nBatch > 0U {
+                    let capOptions = LlamaEmbeddingCapacityOptions()
+                    capOptions.TotalTokens = nBatch
+                    LlamaEmbedder(
+                        modelOrPath,
+                        capOptions,
+                        nGpuLayers: nGpuLayers,
+                        nCtx: nCtx,
+                        nBatch: nCtx,
+                        modelsRoot: modelsRoot,
+                        device: device
+                    )
+                } else {
+                    LlamaEmbedder(
+                        modelOrPath,
+                        nGpuLayers: nGpuLayers,
+                        nCtx: nCtx,
+                        nBatch: nCtx,
+                        modelsRoot: modelsRoot,
+                        device: device
+                    )
+                }
+                ownedLlama = llama
+                let effectiveBatch = if nBatch > 0U {
+                    let actualBudget = llama.Capacity.PackedTokenBudget
+                    if actualBudget > 0 {
+                        actualBudget
+                    } else {
+                        int32(Math.Min(nBatch, uint32(Int32.MaxValue)))
+                    }
+                } else if nCtx > 0U {
                     int32(Math.Min(nCtx, uint32(Int32.MaxValue)))
                 } else {
                     nil
                 }
-            )
+                ownedLlama = nil
+                return CiderEmbedder(
+                    llama,
+                    nil,
+                    assertVenn1,
+                    promptPrefix,
+                    promptName,
+                    profileId,
+                    opts,
+                    true,
+                    effectiveBatch
+                )
+            } catch {
+                if let l = ownedLlama {
+                    l.Dispose()
+                }
+                rethrow
+            }
         }
 
         // Derives the honest experimental profile for vectors with this provenance: id
@@ -229,8 +343,33 @@ IDisposable {
             return ProfilePrefix + slug + pooling
         }
 
-        private func Probe(backend IEmbeddingBackend, options EmbeddingOptions, prefix string) EmbeddingProvenance {
-            return backend.Embed([]string{prefix + ProbeText}, options.Clone()).Provenance
+        private func Probe(backend IEmbeddingBackend, options EmbeddingOptions, prefix string) EmbeddingBatchResult {
+            return backend.Embed([]string{prefix + ProbeText}, options.Clone())
+        }
+
+        private func FormatCapacity(cap EmbeddingCapacity) string {
+            let inv = CultureInfo.InvariantCulture
+            let status = cap.ExpansionStatus ?? ""
+            let arch = cap.ModelArchitecture ?? ""
+            return "/capacity=" + cap.RequestedInputTokens.ToString(inv) + "/" + cap.RequestedTotalTokens.ToString(
+                inv
+            ) +
+                "/" +
+                cap.PerInputTokens.ToString(inv) + "/" + cap.NativeContextTokens.ToString(inv) +
+                "/" +
+                cap.NativeBatchTokens.ToString(inv) + "/" + cap.NativeMicroBatchTokens.ToString(inv) +
+                "/" +
+                cap.PackedTokenBudget.ToString(inv) + "/" + cap.SequenceCapacity.ToString(inv) +
+                "/" +
+                (
+                if cap.SupportsMultiSequence {
+                    "true"
+                } else {
+                    "false"
+                }
+            ) +
+                "/" +
+                status.Length.ToString(inv) + ":" + status + "/" + arch.Length.ToString(inv) + ":" + arch
         }
 
         private func ValidatePacking(options EmbeddingOptions, assertVenn1 bool) {
@@ -372,11 +511,12 @@ IDisposable {
                     "nativeBatchSize"
                 )
             }
-            let probed = if provenance == nil || backend is LlamaEmbedder {
+            let probedResult = if provenance == nil || backend is LlamaEmbedder {
                 Probe(backend, opts, p)
             } else {
                 nil
             }
+            let probed = probedResult?.Provenance
             let asserted = provenance ?? probed!!
             if let actual = probed, let supplied = provenance {
                 if !SameDigest(actual.ModelHash, supplied.ModelHash) ||
@@ -403,10 +543,13 @@ IDisposable {
             var deviceName string? = nil
             var context int32? = nil
             var capability bool? = nil
+            var resolvedCapacity EmbeddingCapacity? = probedResult?.Capacity
             if let llama = backend as LlamaEmbedder {
                 capability = llama.SupportsMultiSequenceEvaluation
                 let placement = llama.Placement
+                // Always keep per-input context distinct from aggregate native context storage.
                 context = llama.ContextWindowTokens
+                resolvedCapacity = llama.Capacity
                 if !placement.UsesGpu {
                     deviceName = "cpu"
                 } else if placement.Devices.Length > 0 {
@@ -420,13 +563,24 @@ IDisposable {
                     )
                 }
             }
+            capacity = resolvedCapacity
             packingCapability = capability
-            let packing = if opts.MaxSequencesPerBatch > 1 {
+            var packing = if opts.MaxSequencesPerBatch > 1 {
                 "/packing=" + opts.MaxSequencesPerBatch.ToString(CultureInfo.InvariantCulture) +
                     "/capability=" +
                     (capability?.ToString() ?? "unknown")
             } else {
                 ""
+            }
+            if let cap = resolvedCapacity {
+                if assertVenn1 && cap.RequestedTotalTokens > 0 {
+                    throw ArgumentException(
+                        "Expanded native capacity requires an experimental profile, not assertVenn1"
+                    )
+                }
+                if opts.MaxSequencesPerBatch > 1 || cap.RequestedTotalTokens > 0 {
+                    packing += FormatCapacity(cap)
+                }
             }
             let backendConfiguration = if backend is LlamaEmbedder && packing.Length > 0 {
                 packing.Substring(1)
@@ -511,6 +665,9 @@ IDisposable {
 
     // The Cider provenance every batch must match.
     public prop Provenance EmbeddingProvenance -> provenance
+
+    // Reported native/backend embedding capacity (per-input context and aggregate packing budget), when available.
+    public prop Capacity EmbeddingCapacity? -> capacity
 
     public prop Backend IEmbeddingBackend -> backend
     // Cumulative evaluations reported by the backend; zero also means unavailable.
@@ -719,6 +876,15 @@ IDisposable {
                 throw ContractError("reader_provenance", "The reader context changed after initialization", 500)
             }
         }
+        if let llama = backend as LlamaEmbedder, let expected = capacity {
+            if llama.Capacity != expected {
+                throw ContractError(
+                    "reader_provenance",
+                    "The reader capacity changed after initialization; recreate the reader before using its vectors",
+                    500
+                )
+            }
+        }
     }
 
     private func Finish(count int32, result EmbeddingBatchResult)[][]float32 {
@@ -726,6 +892,15 @@ IDisposable {
             Interlocked.Add(ref nativeEvaluations, int64(result.NativeEvaluations))
         }
         ValidateReader()
+        if let expected = capacity {
+            if result.Capacity != expected {
+                throw ContractError(
+                    "reader_provenance",
+                    "The Cider backend's capacity changed; the reader is not pinned",
+                    500
+                )
+            }
+        }
         let got = result.Provenance
         if !SameDigest(got.ModelHash, provenance.ModelHash) ||
             got.Pooling != provenance.Pooling ||

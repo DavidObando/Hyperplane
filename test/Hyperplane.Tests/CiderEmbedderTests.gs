@@ -922,4 +922,183 @@ public class CiderEmbedderTests {
         }
         Assert.True(backend.Calls > callsBefore)
     }
+
+    @Fact
+    public func PackingTokenBudgetValidatesParametersScalesRowsPerNativeCallAndBindsIdentity() {
+        // FromGguf rejects invalid nBatch combinations before touching the model file.
+        Assert.Throws[ArgumentException](
+            () -> CiderEmbedder.FromGguf("missing.gguf", maxSequencesPerBatch: 1, nBatch: 4096U, nCtx: 2048U)
+        )
+        Assert.Throws[ArgumentOutOfRangeException](
+            () -> CiderEmbedder.FromGguf("missing.gguf", maxSequencesPerBatch: 8, nBatch: 1024U, nCtx: 2048U)
+        )
+        Assert.Throws[ArgumentOutOfRangeException](
+            () -> CiderEmbedder.FromGguf(
+                "missing.gguf",
+                maxSequencesPerBatch: 8,
+                nBatch: LlamaEmbeddingCapacityOptions.MaxTotalTokens + 1U,
+                nCtx: 2048U
+            )
+        )
+        Assert.Throws[ArgumentOutOfRangeException](
+            () -> CiderEmbedder.FromGguf(
+                "missing.gguf",
+                LlamaDeviceOptions.ExplicitCpu(),
+                maxSequencesPerBatch: 8,
+                nBatch: 4096U,
+                nCtx: 0U
+            )
+        )
+
+        // For 8 fixed 900-token states at per-input nCtx = 2048, rows/native-call scale as 2, 4, 8 across budgets 2048, 4096, 8192.
+        let states = [8]string
+        for i in 0 ... 8 {
+            states[i] = "state-$i"
+        }
+        let budgets = []int32{2048, 4096, 8192}
+        let expectedCalls = []int64{4L, 2L, 1L}
+        let profiles = [3]EmbedderProfile
+        let keys = [3]string
+        for b in 0 ... budgets.Length {
+            let budget = budgets[b]
+            let cap = EmbeddingCapacity(
+                2048,
+                budget,
+                2048,
+                budget,
+                budget,
+                budget,
+                budget,
+                8,
+                true,
+                if budget > 2048 {
+                    "expanded"
+                } else {
+                    "legacy"
+                },
+                "gemma-embedding2"
+            )
+            let backend = BudgetPackingBackend(Prov(dims: 4), cap, 900)
+            let opts = EmbeddingOptions()
+            opts.MaxSequencesPerBatch = 8
+            let reader = CiderEmbedder(backend, options: opts)
+            Assert.Equal(cap, reader.Capacity)
+            let before = reader.NativeEvaluations
+            let rows = reader.EmbedWithInfo(states)
+            let calls = reader.NativeEvaluations - before
+            Assert.Equal(expectedCalls[b], calls)
+            Assert.Equal(8, rows.Length)
+            for row in rows {
+                Assert.Equal(900, row.Info!!.TokenCount)
+                Assert.False(row.Info!!.Truncated)
+            }
+            profiles[b] = reader.Profile
+            keys[b] = EmbeddingKeys.ReaderKey(reader.ReaderIdentity!!, "state-0")
+        }
+
+        // Different nBatch budgets bind distinct profiles and cache keys.
+        Assert.NotEqual(profiles[0], profiles[1])
+        Assert.NotEqual(profiles[1], profiles[2])
+        Assert.NotEqual(profiles[0], profiles[2])
+        Assert.NotEqual(keys[0], keys[1])
+        Assert.NotEqual(keys[1], keys[2])
+
+        // Different expansion status (e.g. fallback vs expanded) with the same requested total tokens binds distinct identity.
+        let fallbackCap = EmbeddingCapacity(2048, 8192, 2048, 2048, 2048, 2048, 2048, 8, true, "fallback", "llama")
+        let fallbackBackend = BudgetPackingBackend(Prov(dims: 4), fallbackCap, 900)
+        let fallbackOpts = EmbeddingOptions()
+        fallbackOpts.MaxSequencesPerBatch = 8
+        let fallbackReader = CiderEmbedder(fallbackBackend, options: fallbackOpts)
+        Assert.NotEqual(profiles[2], fallbackReader.Profile)
+
+        // Per-input truncation stays bound to PerInputTokens (2048), not aggregate NativeContextTokens (8192).
+        let longBackend = BudgetPackingBackend(
+            Prov(dims: 4),
+            EmbeddingCapacity(2048, 8192, 2048, 8192, 8192, 8192, 8192, 8, true, "expanded", "gemma-embedding2"),
+            2500
+        )
+        let longOpts = EmbeddingOptions()
+        longOpts.MaxSequencesPerBatch = 8
+        let longReader = CiderEmbedder(longBackend, options: longOpts)
+        let truncated = longReader.EmbedWithInfo([]string{"overlong"})
+        Assert.Equal(2500, truncated[0].Info!!.TokenCount)
+        Assert.True(truncated[0].Info!!.Truncated)
+
+        // Runtime capacity drift fails closed with reader_provenance.
+        longBackend.CurrentCapacity = fallbackCap
+        Assert.Equal("reader_provenance", Assert.Throws[ContractError](() -> longReader.Embed([]string{"drift"})).Code)
+        longBackend.CurrentCapacity = nil
+        Assert.Equal(
+            "reader_provenance",
+            Assert.Throws[ContractError](() -> longReader.Embed([]string{"missing"})).Code
+        )
+    }
+}
+
+internal class BudgetPackingBackend : IEmbeddingBackend {
+    private let provenance EmbeddingProvenance
+    private let tokensPerRow int32
+    public var CurrentCapacity EmbeddingCapacity?
+
+    public init(provenance EmbeddingProvenance, capacity EmbeddingCapacity, tokensPerRow int32) {
+        this.provenance = provenance
+        CurrentCapacity = capacity
+        this.tokensPerRow = tokensPerRow
+    }
+
+    public func Embed(
+        texts[]string,
+        options EmbeddingOptions?,
+        cancellationToken CancellationToken = default(CancellationToken)
+    ) EmbeddingBatchResult {
+        let cap = CurrentCapacity
+        let perInput = cap?.PerInputTokens ?? 2048
+        let budget = cap?.PackedTokenBudget ?? perInput
+        let maxSeq = options?.MaxSequencesPerBatch ?? 1
+        let embeddings = [texts.Length][]float32
+        let rowTokens = [texts.Length]EmbeddingRowTokens
+        var totalEffective = 0
+        var calls = 0
+        var groupTokens = 0
+        var groupSeqs = 0
+        for i in 0 ... texts.Length {
+            let v = [provenance.Dimensions]float32
+            v[0] = 1.0f
+            v[1] = float32(i + 1) * 0.01f
+            embeddings[i] = v
+            let effective = Math.Min(tokensPerRow, perInput)
+            rowTokens[i] = EmbeddingRowTokens(tokensPerRow, effective)
+            totalEffective += effective
+            if groupSeqs == 0 || groupSeqs >= maxSeq || groupTokens + effective > budget {
+                calls += 1
+                groupTokens = effective
+                groupSeqs = 1
+            } else {
+                groupTokens += effective
+                groupSeqs += 1
+            }
+        }
+        let result = EmbeddingBatchResult()
+        result.Embeddings = embeddings
+        result.Dimensions = provenance.Dimensions
+        result.PromptTokens = totalEffective
+        result.Provenance = provenance
+        result.RowTokens = rowTokens
+        result.NativeEvaluations = calls
+        result.Capacity = cap
+        return result
+    }
+
+    public func EmbedAsync(
+        texts[]string,
+        options EmbeddingOptions?,
+        cancellationToken CancellationToken = default(CancellationToken)
+    ) System
+        .Threading
+        .Tasks
+        .Task[EmbeddingBatchResult] -> System
+        .Threading
+        .Tasks
+        .Task
+        .FromResult(Embed(texts, options, cancellationToken))
 }
