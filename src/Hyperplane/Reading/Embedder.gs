@@ -384,24 +384,28 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IRe
             if let cached = memory {
                 return Remember(key, cached)
             }
+            let expectedBytes = Profile.Dimensions * 4
             let vectorPath = Path.Combine(d, key + ".vector")
             if File.Exists(vectorPath) {
-                let bytes = ReadFile(vectorPath)
-                if bytes.Length == Profile.Dimensions * 4 {
+                if let bytes = ReadFile(vectorPath, expectedBytes) {
                     let v = [Profile.Dimensions]float32
                     Buffer.BlockCopy(bytes, 0, v, 0, bytes.Length)
-                    let entry = CachedEmbedding(EmbeddingRow(v, nil), false)
-                    return Remember(key, entry)
+                    if VectorMath.IsFinite(v) && VectorMath.Norm(v) > 1e-12 {
+                        let entry = CachedEmbedding(EmbeddingRow(v, nil), false)
+                        return Remember(key, entry)
+                    }
                 }
             }
             let path = Path.Combine(d, key + ".f32")
             if File.Exists(path) {
-                let bytes = ReadFile(path)
-                if bytes.Length != Profile.Dimensions * 4 {
+                guard let bytes = ReadFile(path, expectedBytes) else {
                     return nil
                 }
-                let v = [bytes.Length / 4]float32
+                let v = [Profile.Dimensions]float32
                 Buffer.BlockCopy(bytes, 0, v, 0, bytes.Length)
+                if !VectorMath.IsFinite(v) || VectorMath.Norm(v) <= 1e-12 {
+                    return nil
+                }
                 let entry = CachedEmbedding(EmbeddingRow(v, nil), false)
                 return Remember(key, entry)
             }
@@ -463,13 +467,24 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IRe
             return nil
         }
         Buffer.BlockCopy(bytes, 0, vector, 0, bytes.Length)
+        if !VectorMath.IsFinite(vector) || VectorMath.Norm(vector) <= 1e-12 {
+            return nil
+        }
         return CachedEmbedding(EmbeddingRow(vector, info), info != nil)
     }
 
-    private func ReadFile(path string)[]byte {
+    private func ReadFile(path string, expectedLength int32)[]?byte {
         using let stream = FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)
+        if stream.Length != int64(expectedLength) {
+            return nil
+        }
         using let reader = BinaryReader(stream)
-        return reader.ReadBytes(int32(stream.Length))
+        let bytes = reader.ReadBytes(expectedLength)
+        return if bytes.Length == expectedLength {
+            bytes
+        } else {
+            nil
+        }
     }
 
     private func Put(key string, value CachedEmbedding) {
@@ -480,9 +495,7 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IRe
                 let bytes = [value.Row.Vector.Length * 4]byte
                 Buffer.BlockCopy(value.Row.Vector, 0, bytes, 0, bytes.Length)
                 let path = Path.Combine(d, key + ".vector")
-                let tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp"
-                File.WriteAllBytes(tmp, bytes)
-                File.Move(tmp, path, true)
+                WriteAtomic(path, bytes)
                 return
             }
             let bytes = [12 + value.Row.Vector.Length * 4]byte
@@ -505,9 +518,21 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IRe
             Buffer.BlockCopy(BitConverter.GetBytes(truncated), 0, bytes, 8, 4)
             Buffer.BlockCopy(value.Row.Vector, 0, bytes, 12, value.Row.Vector.Length * 4)
             let path = Path.Combine(d, key + InfoSuffix(value.Row))
-            let tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp"
+            WriteAtomic(path, bytes)
+        }
+    }
+
+    private func WriteAtomic(path string, bytes[]byte) {
+        let tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp"
+        try {
             File.WriteAllBytes(tmp, bytes)
             File.Move(tmp, path, true)
+        } finally {
+            try {
+                if File.Exists(tmp) {
+                    File.Delete(tmp)
+                }
+            } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
     }
 

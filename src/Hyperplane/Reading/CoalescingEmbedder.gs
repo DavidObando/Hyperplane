@@ -290,6 +290,9 @@ IDisposable {
             shutdown.Cancel()
         }
         worker.GetAwaiter().GetResult()
+        if cancel {
+            shutdown.Dispose()
+        }
         lock ownersGate {
             if owners.TryGetValue(inner, out let current) && Object.ReferenceEquals(current, owner) {
                 owners.Remove(inner)

@@ -165,8 +165,12 @@ public class OutcomeService {
                     throw Fail("warm_start must use the same features tag")
                 }
             }
-            if !SameStrings(previous.Options, options) || previous.OptionVectors.Length != vectors.Length
-            || previous.OptionVectors[0].Length != vectors[0].Length || previous.Head.Rank != rank {
+            if !SameStrings(previous.Options, options) ||
+                previous.OptionVectors.Length != vectors.Length ||
+                previous.OptionVectors[0].Length != vectors[0].Length ||
+                previous.Head.Rank != rank ||
+                previous.Head.StateDimensions != store.Tag.Dimensions ||
+                !SameOptionVectors(previous.OptionVectors, vectors) {
                 throw Fail("warm_start must name a registered family with the same options, option vectors and rank")
             }
             warm = previous.Head
@@ -257,6 +261,23 @@ public class OutcomeService {
         for i in 0 ... a.Length {
             if a[i] != b[i] {
                 return false
+            }
+        }
+        return true
+    }
+
+    private func SameOptionVectors(a[][]float32, b[][]float32) bool {
+        if a.Length != b.Length {
+            return false
+        }
+        for i in 0 ... a.Length {
+            if a[i].Length != b[i].Length {
+                return false
+            }
+            for j in 0 ... a[i].Length {
+                if a[i][j] != b[i][j] {
+                    return false
+                }
             }
         }
         return true
