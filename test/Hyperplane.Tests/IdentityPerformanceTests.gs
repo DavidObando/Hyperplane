@@ -131,12 +131,16 @@ public class IdentityPerformanceTests {
         let ids = [64]string
         for i in 0 ... rows.Length {
             rows[i] = [dimensions]float32
-            rows[i][i % dimensions] = 1.0f
+            for j in 0 ... dimensions {
+                rows[i][j] = float32(((i + 1) * (j + 3) % 19) - 9) * 0.1f
+            }
             ids[i] = "c$i"
         }
         let indexHandle = service.RegisterIndex(Js.FromMatrix(rows), Js.FromStrings(ids))
         let context = [dimensions]float32
-        context[0] = 1.0f
+        for j in 0 ... dimensions {
+            context[j] = float32((j * 5 % 17) - 8) * 0.1f
+        }
         let question = JsonObject()
         question["type"] = "Rank"
         question["family"] = "pw"
@@ -150,7 +154,12 @@ public class IdentityPerformanceTests {
         request["questions"] = questions
         let first = service.Decide(request)
         Assert.Equal(true, Js.Bool(first["answers"]!!["q"]!!["calibrated"]))
-        let expected = family.Probability(context, rows[0])
+        let features = PointwiseFamily.Features(context, rows[0], dimensions)
+        var refScore = 0.1
+        for i in 0 ... weights.Length {
+            refScore += weights[i] * features[i]
+        }
+        let expected = Prob.Sigmoid(refScore / 1.0)
         let firstRows = Js.Arr(first["answers"]!!["q"]!!["rows"])!!
         var matched = false
         for item in firstRows {
@@ -160,6 +169,29 @@ public class IdentityPerformanceTests {
             }
         }
         Assert.True(matched)
+
+        // Inline Rank must agree with the same independent reference.
+        let inlineQ = JsonObject()
+        inlineQ["type"] = "Rank"
+        inlineQ["family"] = "pw"
+        inlineQ["context"] = Js.FromVector(context)
+        inlineQ["ids"] = Js.FromStrings([]string{"c0", "c1"})
+        let inlineQs = JsonObject()
+        inlineQs["q"] = inlineQ
+        let inlineState = JsonObject()
+        inlineState["vectors"] = Js.FromMatrix([][]float32{rows[0], rows[1]})
+        let inlineReq = JsonObject()
+        inlineReq["state"] = inlineState
+        inlineReq["questions"] = inlineQs
+        let inlineRes = service.Decide(inlineReq)
+        var inlineMatched = false
+        for item in Js.Arr(inlineRes["answers"]!!["q"]!!["rows"])!! {
+            if let entry = Js.Obj(item) && Js.Str(entry["id"]) == "c0" {
+                Assert.Equal(expected, Js.Num(entry["probability"])!!, 12)
+                inlineMatched = true
+            }
+        }
+        Assert.True(inlineMatched)
         let start = GC.GetAllocatedBytesForCurrentThread()
         for i in 0 ... 6 {
             service.Decide(request)
