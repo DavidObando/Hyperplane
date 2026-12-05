@@ -719,13 +719,14 @@ public class HyperplaneServer : IDisposable {
     private async func ReadBody(stream Stream, cancellationToken CancellationToken) string? {
         using let buffer = MemoryStream()
         let chunk = System.Buffers.ArrayPool[byte].Shared.Rent(81920)
+        var pendingRead Task[int32]? = nil
         try {
             while true {
                 cancellationToken.ThrowIfCancellationRequested()
-                let n = await stream
-                    .ReadAsync(chunk, 0, chunk.Length, cancellationToken)
-                    .WaitAsync(cancellationToken)
-                    .ConfigureAwait(false)
+                let readTask = stream.ReadAsync(chunk, 0, chunk.Length, cancellationToken)
+                pendingRead = readTask
+                let n = await readTask.WaitAsync(cancellationToken).ConfigureAwait(false)
+                pendingRead = nil
                 if n <= 0 {
                     break
                 }
@@ -736,7 +737,10 @@ public class HyperplaneServer : IDisposable {
             }
             return Encoding.UTF8.GetString(buffer.GetBuffer(), 0, int32(buffer.Length))
         } finally {
-            System.Buffers.ArrayPool[byte].Shared.Return(chunk)
+            // Only return the pooled buffer when no abandoned ReadAsync can still write into it.
+            if pendingRead == nil || pendingRead.IsCompleted {
+                System.Buffers.ArrayPool[byte].Shared.Return(chunk)
+            }
         }
     }
 

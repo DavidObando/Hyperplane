@@ -139,6 +139,9 @@ IDisposable {
     private async func Submit(texts[]string, withInfo bool, token CancellationToken)[]EmbeddingRow {
         token.ThrowIfCancellationRequested()
         ValidateReader()
+        if texts.Length == 0 {
+            return [0]EmbeddingRow
+        }
         let input = (texts.Clone() as []string)!!
         if input.Length <= maximumBatchSize {
             let single = await SubmitChunk(input, withInfo, token).ConfigureAwait(false)
