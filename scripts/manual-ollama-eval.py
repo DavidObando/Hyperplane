@@ -294,14 +294,14 @@ def http_request(
     t0 = time.perf_counter()
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            elapsed_ms = (time.perf_counter() - t0) * 1000.0
             resp_headers = {k.lower(): v for k, v in resp.headers.items()}
             text = resp.read().decode("utf-8", errors="replace")
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
             return resp.status, resp_headers, text, elapsed_ms
     except urllib.error.HTTPError as e:
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
         resp_headers = {k.lower(): v for k, v in e.headers.items()} if e.headers else {}
         text = e.read().decode("utf-8", errors="replace") if e.fp else ""
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
         return e.code, resp_headers, text, elapsed_ms
 
 
@@ -451,11 +451,13 @@ def stop_server(proc: subprocess.Popen[str], log_file: Any) -> str:
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(timeout=5)
-        log_file.seek(0)
-        logs = log_file.read()
+        if not log_file.closed:
+            log_file.seek(0)
+            logs = log_file.read()
     finally:
         try:
-            log_file.close()
+            if not log_file.closed:
+                log_file.close()
         except Exception:
             pass
     return logs
@@ -781,8 +783,7 @@ def run_vector_eval(
                     "form": form,
                     "target": "urgency",
                     "examples": reg_examples,
-                    "folds": 3,
-                    "repeats": 2,
+                    "cv": {"folds": 3, "repeats": 2},
                 },
             )
             reg_resp = json.loads(body) if st == 200 else {}
@@ -821,8 +822,10 @@ def run_vector_eval(
                     intervals_ok = False
                 by_level[case["expected_level"]].append(sc)
             means = [statistics.mean(by_level[lvl]) if by_level[lvl] else float("nan") for lvl in (0, 1, 2)]
-            monotonic = req_ok and (means[0] < means[1] < means[2])
-            report.metrics[f"regression_{form}_means"] = [round(m, 3) for m in means]
+            monotonic = req_ok and all(math.isfinite(m) for m in means) and (means[0] < means[1] < means[2])
+            report.metrics[f"regression_{form}_means"] = [
+                round(m, 3) if math.isfinite(m) else None for m in means
+            ]
             report.add_check(
                 f"eval_regression_{form}_monotonic",
                 monotonic and intervals_ok,
@@ -1112,14 +1115,9 @@ def run_vector_eval(
         restarted_exact = (
             st_cal == 200
             and st_dec == 200
-            and len(restarted_rows) == len(cal_stream_rows)
-            and all(
-                a["id"] == b["id"]
-                and a["answer"] == b["answer"]
-                and a["scorer_identity"] == b["scorer_identity"]
-                and abs(float(a["confidence"]) - float(b["confidence"])) < 1e-12
-                for a, b in zip(cal_stream_rows, restarted_rows)
-            )
+            and len(cal_stream_rows) == len(eval_ids)
+            and len(restarted_rows) == len(eval_ids)
+            and restarted_rows == cal_stream_rows
         )
         report.add_check(
             "persistence_across_restart",
@@ -1244,6 +1242,11 @@ def main() -> int:
     parser.add_argument("--ollama-url", default=DEFAULT_OLLAMA_URL, help=f"Ollama base URL (default: {DEFAULT_OLLAMA_URL})")
     parser.add_argument("--head-dir", default=None, help="Path to local venn-1 head assets directory")
     parser.add_argument("--download-head", action="store_true", help="Download and verify venn-1 head before serving")
+    parser.add_argument(
+        "--allow-mismatched-venn1-embeddings",
+        action="store_true",
+        help="Allow running a learned venn-1 head with non-embeddinggemma Ollama embeddings (not coordinate-compatible)",
+    )
     parser.add_argument("--heuristic", action="store_true", help="Force uncalibrated heuristic centered-cosine head")
     parser.add_argument("--skip-build", action="store_true", help="Reuse existing Release Hyperplane.Server binary")
     parser.add_argument("--skip-deterministic", action="store_true", help="Skip the --reader deterministic text smoke pass")
@@ -1265,15 +1268,15 @@ def main() -> int:
 
     head_args: list[str] = []
     head_label = "heuristic"
-    if args.head_dir:
-        head_args = ["--head-dir", args.head_dir]
+    if args.head_dir or args.download_head:
+        if not args.model.lower().startswith("embeddinggemma") and not args.allow_mismatched_venn1_embeddings:
+            raise ValueError(
+                f"Learned venn-1 head requires google/embeddinggemma-2 embeddings, not '{args.model}'. "
+                "Use --heuristic for arbitrary 768-d Ollama embedding models, or pass "
+                "--allow-mismatched-venn1-embeddings to override."
+            )
+        head_args = ["--head-dir", args.head_dir] if args.head_dir else ["--download-head"]
         head_label = "venn-1"
-    elif args.download_head:
-        head_args = ["--download-head"]
-        head_label = "venn-1"
-    elif args.heuristic:
-        head_args = ["--heuristic"]
-        head_label = "heuristic"
     else:
         head_args = ["--heuristic"]
         head_label = "heuristic"
@@ -1302,6 +1305,7 @@ def main() -> int:
                     for r in reports
                 ],
                 indent=2,
+                allow_nan=False,
             )
             + "\n",
             encoding="utf-8",
