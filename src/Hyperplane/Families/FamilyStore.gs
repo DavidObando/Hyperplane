@@ -41,7 +41,7 @@ public class FamilyStore {
                 if let old = Js.Obj(Js.Parse(File.ReadAllText(metadata))) {
                     previous = Js.Str(Js.Get(old, "generation"))
                 }
-            } catch (JsonException) { } catch (IOException) { }
+            } catch (JsonException) { } catch (ArgumentException) { } catch (IOException) { }
         }
         let baseName = key + "-" + Guid.NewGuid().ToString("N")
         let basePath = Path.Combine(Directory, baseName)
@@ -176,8 +176,18 @@ public class FamilyStore {
     }
 
     private func ResolveWeightsBasePath(manifest JsonObject, manifestPath string) string {
-        let weights = if manifest.ContainsKey("generation") {
-            guard let gen = Js.Str(manifest["generation"]) else {
+        var hasGeneration = false
+        var generationNode JsonNode? = nil
+        try {
+            hasGeneration = manifest.ContainsKey("generation")
+            if hasGeneration {
+                generationNode = manifest["generation"]
+            }
+        } catch (ArgumentException) {
+            throw InvalidDataException("Invalid family manifest")
+        }
+        let weights = if hasGeneration {
+            guard let gen = Js.Str(generationNode) else {
                 throw InvalidDataException("Invalid family generation")
             }
             if !IsSafeGeneration(gen) {

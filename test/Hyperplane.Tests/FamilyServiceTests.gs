@@ -2401,10 +2401,12 @@ public class FamilyServiceTests {
             Assert.True(File.Exists(outsideFile), "Outside file was deleted for previous generation '$badGeneration'")
         }
 
-        // Corrupted existing manifest must not block atomic replacement.
-        File.WriteAllText(targetManifest, "{truncated")
-        service.RegisterFamily("target", ChoiceBody("linear"))
-        Assert.True(File.Exists(targetManifest))
+        // Corrupted or duplicate-property existing manifests must not block atomic replacement.
+        for badManifest in[]string{"{truncated", "{\"generation\":\"a\",\"generation\":\"b\"}"} {
+            File.WriteAllText(targetManifest, badManifest)
+            service.RegisterFamily("target", ChoiceBody("linear"))
+            Assert.True(File.Exists(targetManifest))
+        }
         let reloaded = Service(home)
         Assert.NotNull(reloaded.Family("target"))
         Assert.NotNull(reloaded.Family("other"))
@@ -2412,15 +2414,20 @@ public class FamilyServiceTests {
 
     @Fact
     public func LoadAllQuarantinesInvalidGenerationValuesWithoutInvokingLoader() {
+        let payloads = List[string]()
         for rawGeneration in[]string{"\"../escape\"", "\"*\"", "\"\"", "123", "null"} {
+            payloads.Add("{\"name\":\"bad\",\"generation\":$rawGeneration}")
+        }
+        payloads.Add("{\"name\":\"bad\",\"generation\":\"a\",\"generation\":\"b\"}")
+        for payload in payloads {
             let directory = Fixture.TempDir()
             let store = FamilyStore(directory)
             let path = Path.Combine(directory, store.Key("bad") + ".json")
-            File.WriteAllText(path, "{\"name\":\"bad\",\"generation\":$rawGeneration}")
+            File.WriteAllText(path, payload)
             let failures = List[DecisionDiagnostic]()
             let loaded = store.LoadAllWithStatus(
                 (manifest, basePath) -> {
-                    Assert.Fail("Loader should not run for invalid generation $rawGeneration")
+                    Assert.Fail("Loader should not run for invalid manifest $payload")
                     throw InvalidOperationException("unreachable")
                 },
                 failures
