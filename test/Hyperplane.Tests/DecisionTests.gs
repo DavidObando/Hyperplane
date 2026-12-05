@@ -879,26 +879,41 @@ public class DecisionTests {
                 .Code
         )
 
-        // Custom IChoiceScorer returning wrong logit count or NaN is rejected with family_scorer.
-        for badLogits in[][]float64{[]float64{1.0}, []float64{Double.NaN, 0.0, -1.0}} {
-            let badFamily = TestBadLogitFamily(service.TextTag, badLogits)
+        // Custom IChoiceScorer and IFieldChoiceScorer returning wrong logit count or non-finite logits fail with family_scorer.
+        for badLogits in[][]float64{
+            []float64{1.0},
+            []float64{Double.NaN, 0.0, -1.0},
+            []float64{Double.PositiveInfinity, 0.0, -1.0}
+        } {
+            let badFamily = TestBadLogitFamily(service.TextTag, badLogits, false)
             service.CommitFamily(badFamily)
             let q = "{\"family\": \"bad_logits\", \"instructions_vec\": [1,1,1,1,1,1,1,1], \"options\": [{\"label\": \"a\", \"vector\": [1,0,0,0,0,0,0,0]}, {\"label\": \"b\", \"vector\": [0,1,0,0,0,0,0,0]}]}"
             let err = Assert.Throws[ContractError](
                 () -> service.Decide(Js.Parse("{\"state\": [1,0,0,0,0,0,0,0], \"questions\": {\"q\": $q}}"))
             )
             Assert.Equal("family_scorer", err.Code)
+
+            let badFieldFamily = TestBadLogitFamily(service.TextTag, badLogits, true)
+            service.CommitFamily(badFieldFamily)
+            let fieldErr = Assert.Throws[ContractError](
+                () -> service.Decide(
+                    Js.Parse("{\"state\": [[1,0,0,0,0,0,0,0],[0,1,0,0,0,0,0,0]], \"questions\": {\"q\": $q}}")
+                )
+            )
+            Assert.Equal("family_scorer", fieldErr.Code)
         }
     }
 }
 
-internal class TestBadLogitFamily : IChoiceFamily, IChoiceScorer {
+internal class TestBadLogitFamily : IChoiceFamily, IFieldChoiceScorer {
     private let tag VectorTag
     private let returned[]float64
+    private let fields bool
 
-    public init(tag VectorTag, returned[]float64) {
+    public init(tag VectorTag, returned[]float64, fields bool = false) {
         this.tag = tag
         this.returned = returned
+        this.fields = fields
     }
 
     public prop Name string -> "bad_logits"
@@ -914,13 +929,15 @@ internal class TestBadLogitFamily : IChoiceFamily, IChoiceScorer {
     public prop Temperature float64 -> 1.0
     public prop Calibrated bool -> false
     public prop K2Fallback bool -> false
-    public prop Fields bool -> false
+    public prop Fields bool -> fields
 
     public func Save(basePath string) JsonObject -> JsonObject()
 
     public func Bind(question[]float32, labels[]string, options[][]float32) IChoiceScorer -> this
 
     public func Logits(state[]float32)[]float64 -> returned
+
+    public func FieldLogits(fieldRows[][]float32)[]float64 -> returned
 }
 
 internal class TestFieldChoiceFamily : IChoiceFamily {
