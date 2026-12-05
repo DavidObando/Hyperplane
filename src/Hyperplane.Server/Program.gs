@@ -25,7 +25,7 @@ public class ServerOptions {
     public var ShowHelp bool = false
 
     shared {
-        public func Parse(args []string) ServerOptions {
+        public func Parse(args[]string) ServerOptions {
             let o = ServerOptions()
             var i = 0
             if args.Length > 0 && !args[0].StartsWith("-") {
@@ -61,7 +61,9 @@ public class ServerOptions {
                     case "--request-timeout-ms" {
                         let milliseconds = value(a)
                         if !Int32.TryParse(milliseconds, out let n) || n < 0 {
-                            throw ArgumentException("--request-timeout-ms must be an integer in 0..2147483647 (0 disables the deadline)")
+                            throw ArgumentException(
+                                "--request-timeout-ms must be an integer in 0..2147483647 (0 disables the deadline)"
+                            )
                         }
                         o.RequestTimeoutMs = Int32.Parse(milliseconds)
                     }
@@ -106,50 +108,64 @@ public class ServerOptions {
         }
 
         public func HelpText() string {
-            return String.Join("\n", []string{
-                "hyperplane-server — local vector decision model server",
-                "",
-                "Usage:",
-                "  hyperplane-server [serve] [options]   Serve the Decisions API and Venn-compatible routes",
-                "  hyperplane-server quickstart          Run an outcome-store example on authored vectors",
-                "  hyperplane-server download-head       Download and verify the venn-1 head",
-                "  hyperplane-server --self-test         Start on a free port, exercise every route, exit",
-                "",
-                "Options:",
-                "  --host <addr>          Listen address (default 127.0.0.1)",
-                "  --port <n>             Port (default 8000; 0 picks a free port)",
-                "  --request-timeout-ms <n> Per-request deadline in milliseconds (default 0: disabled)",
-                "  --allowed-host <name>  Accept this Host header (repeatable; default loopback names)",
-                "  --home <dir>           Persist families and calibrations under <dir>/registry",
-                "  --head-dir <dir>       Load the venn-1 head from <dir> (default HYPERPLANE_HEAD_DIR,",
-                "                         then the download cache when present)",
-                "  --download-head        Download the venn-1 head to the cache before serving",
-                "  --heuristic            Use the uncalibrated cosine head instead of venn-1",
-                "  --reader <kind>        none (vectors only, venn-1 profile) or deterministic",
-                "                         (hash vectors under an experimental profile, for demos)",
-                "  --dimensions <n>       Deterministic reader dimensions (default 64)",
-                "  -h, --help             Show this help",
-                "",
-                ""
-            })
+            return String.Join(
+                "\n",
+                []string{
+                    "hyperplane-server — local vector decision model server",
+                    "",
+                    "Usage:",
+                    "  hyperplane-server [serve] [options]   Serve the Decisions API and Venn-compatible routes",
+                    "  hyperplane-server quickstart          Run an outcome-store example on authored vectors",
+                    "  hyperplane-server download-head       Download and verify the venn-1 head",
+                    "  hyperplane-server --self-test         Start on a free port, exercise every route, exit",
+                    "",
+                    "Options:",
+                    "  --host <addr>          Listen address (default 127.0.0.1)",
+                    "  --port <n>             Port (default 8000; 0 picks a free port)",
+                    "  --request-timeout-ms <n> Per-request deadline in milliseconds (default 0: disabled)",
+                    "  --allowed-host <name>  Accept this Host header (repeatable; default loopback names)",
+                    "  --home <dir>           Persist families and calibrations under <dir>/registry",
+                    "  --head-dir <dir>       Load the venn-1 head from <dir> (default HYPERPLANE_HEAD_DIR,",
+                    "                         then the download cache when present)",
+                    "  --download-head        Download the venn-1 head to the cache before serving",
+                    "  --heuristic            Use the uncalibrated cosine head instead of venn-1",
+                    "  --reader <kind>        none (vectors only, venn-1 profile) or deterministic",
+                    "                         (hash vectors under an experimental profile, for demos)",
+                    "  --dimensions <n>       Deterministic reader dimensions (default 64)",
+                    "  -h, --help             Show this help",
+                    "",
+                    ""
+                }
+            )
         }
     }
 }
 
 public shared class Launcher {
     // Builds the service the options describe.
-    public func Service(o ServerOptions, log TextWriter) DecisionService {
+    public func Service(o ServerOptions, log TextWriter) DecisionService ->
+    Service(o, log, Environment.GetEnvironmentVariable("HYPERPLANE_HEAD_DIR"))
+
+    public func Service(o ServerOptions, log TextWriter, envHeadDir string?) DecisionService {
         if o.Reader == "deterministic" {
             let embedder = DeterministicEmbedder(o.Dimensions)
-            log.WriteLine("Reader: deterministic hash vectors (${embedder.Profile.Id}, ${o.Dimensions} dimensions); not semantic.")
+            log.WriteLine(
+                "Reader: deterministic hash vectors (${embedder.Profile.Id}, ${o.Dimensions} dimensions); not semantic."
+            )
             return DecisionService(HeadBundle.Heuristic(o.Dimensions), embedder, o.Home)
         }
         var head HeadBundle
         if o.Heuristic {
             head = HeadBundle.Heuristic()
         } else {
-            var dir = o.HeadDir ?? Environment.GetEnvironmentVariable("HYPERPLANE_HEAD_DIR")
+            var dir = o.HeadDir
             if dir == nil || dir.Length == 0 {
+                dir = envHeadDir
+            }
+            if dir != nil && dir.Length == 0 {
+                dir = nil
+            }
+            if dir == nil {
                 let cached = HeadDownloader.DefaultDirectory()
                 if File.Exists(Path.Combine(cached, "manifest.json")) || o.DownloadHead {
                     dir = cached
@@ -166,7 +182,9 @@ public shared class Launcher {
             }
         }
         if head.IsHeuristic {
-            log.WriteLine("Head: heuristic centered cosine (uncalibrated). Use --download-head or --head-dir for venn-1.")
+            log.WriteLine(
+                "Head: heuristic centered cosine (uncalibrated). Use --download-head or --head-dir for venn-1."
+            )
         } else {
             log.WriteLine("Head: venn-1 from ${head.Directory ?? "?"}")
         }
@@ -175,7 +193,7 @@ public shared class Launcher {
     }
 }
 
-func Main(args []string) {
+func Main(args[]string) {
     var o ServerOptions
     try {
         o = ServerOptions.Parse(args)
@@ -209,7 +227,7 @@ func Main(args []string) {
         } else {
             nil
         }
-        let server = HyperplaneServer(service, hosts, TimeSpan.FromMilliseconds(o.RequestTimeoutMs))
+        using let server = HyperplaneServer(service, hosts, TimeSpan.FromMilliseconds(o.RequestTimeoutMs))
         let port = server.Start(o.Host, o.Port)
         Console.Error.WriteLine("hyperplane-server listening on http://${o.Host}:$port (profile ${service.Profile.Id})")
         Console.CancelKeyPress += (sender, e) -> {

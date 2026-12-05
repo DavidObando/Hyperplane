@@ -23,13 +23,19 @@ public class ServerTests {
         let again = server.Handle(Local("POST", "/questions/second", "{\"question_ref\":\"$handle\"}"))
         Assert.Equal(200, again.Status)
         Assert.Equal(handle, Js.Str(Js.Parse(again.Body)!!["question_ref"]))
-        let explicit = server.Handle(Local("POST", "/questions/third", "{\"type\":\"index_apply\",\"question_ref\":\"$handle\"}"))
+        let explicit = server.Handle(
+            Local("POST", "/questions/third", "{\"type\":\"index_apply\",\"question_ref\":\"$handle\"}")
+        )
         Assert.Equal(200, explicit.Status)
         Assert.Equal(handle, Js.Str(Js.Parse(explicit.Body)!!["question_ref"]))
-        let invalid = server.Handle(Local("POST", "/questions/bad", "{\"question_ref\":\"$handle\",\"options\":[[1,0]]}"))
+        let invalid = server.Handle(
+            Local("POST", "/questions/bad", "{\"question_ref\":\"$handle\",\"options\":[[1,0]]}")
+        )
         Assert.Equal(422, invalid.Status)
         Assert.Equal("prewarm_override", Js.Str(Js.Parse(invalid.Body)!!["error"]!!["code"]))
-        let wrongType = server.Handle(Local("POST", "/questions/bad", "{\"type\":\"choice\",\"question_ref\":\"$handle\"}"))
+        let wrongType = server.Handle(
+            Local("POST", "/questions/bad", "{\"type\":\"choice\",\"question_ref\":\"$handle\"}")
+        )
         Assert.Equal("question_type", Js.Str(Js.Parse(wrongType.Body)!!["error"]!!["code"]))
         let choice = Js.Parse("{\"type\":\"Choice\",\"instructions_vec\":[1,0],\"options\":[[1,0],[0,1]]}")!!.AsObject()
         let choiceHandle = service.RegisterQuestion(choice)
@@ -74,7 +80,10 @@ public class ServerTests {
         body["model"] = service.Profile.Id
         body["state"] = "block"
         body["questions"] = Js.Parse("{\"q\":{\"type\":\"score\",\"family\":\"probe\"}}")
-        let response = client.PostAsync("http://127.0.0.1:$port/api/alpha/decisions", StringContent(Js.Write(body), Encoding.UTF8, "application/json"))
+        let response = client.PostAsync(
+            "http://127.0.0.1:$port/api/alpha/decisions",
+            StringContent(Js.Write(body), Encoding.UTF8, "application/json")
+        )
         try {
             if !reader.Started.Wait(TimeSpan.FromSeconds(3)) {
                 var detail = "HTTP request is still pending"
@@ -93,9 +102,9 @@ public class ServerTests {
             Assert.Equal(0L, service.EmbedCount)
         } finally {
             reader.Resume.Set()
-            try { response.GetAwaiter().GetResult().Dispose() }
-            catch (e HttpRequestException) { }
-            catch (e OperationCanceledException) { }
+            try {
+                response.GetAwaiter().GetResult().Dispose()
+            } catch (e HttpRequestException) { } catch (e OperationCanceledException) { }
         }
     }
 
@@ -122,7 +131,11 @@ public class ServerTests {
         try {
             family.FailAfter = 0
             using let earlyRequest = HttpRequestMessage(HttpMethod.Post, "http://127.0.0.1:$port/index-apply/$handle")
-            earlyRequest.Content = StringContent("{\"type\":\"index_apply\",\"family\":\"probe\",\"batch_size\":1}", Encoding.UTF8, "application/json")
+            earlyRequest.Content = StringContent(
+                "{\"type\":\"index_apply\",\"family\":\"probe\",\"batch_size\":1}",
+                Encoding.UTF8,
+                "application/json"
+            )
             using let earlyResponse = client.Send(earlyRequest)
             Assert.Equal(500, int32(earlyResponse.StatusCode))
             let earlyBody = earlyResponse.Content.ReadAsStringAsync().GetAwaiter().GetResult()
@@ -213,10 +226,15 @@ public class ServerTests {
         Assert.Equal(403, server.Handle(Local("GET", "/health").With("Origin", "http://127.0.0.1:9000")).Status)
         Assert.Equal(403, server.Handle(Local("GET", "/health").With("Origin", "http://evil.example")).Status)
         Assert.Equal(403, server.Handle(Local("GET", "/health").With("Origin", "null")).Status)
-        let custom = HyperplaneServer(DecisionService(HeadBundle.Heuristic(16), DeterministicEmbedder(16)), []string{"hyperplane.internal"})
+        let custom = HyperplaneServer(
+            DecisionService(HeadBundle.Heuristic(16), DeterministicEmbedder(16)),
+            []string{"hyperplane.internal"}
+        )
         Assert.Equal(200, custom.Handle(ServerRequest("GET", "/health").With("Host", "hyperplane.internal:80")).Status)
         Assert.Equal(400, custom.Handle(Local("GET", "/health")).Status)
-        Assert.Throws[ArgumentException](() -> HyperplaneServer(DecisionService(HeadBundle.Heuristic(16)), []string{"*"}))
+        Assert.Throws[ArgumentException](
+            () -> HyperplaneServer(DecisionService(HeadBundle.Heuristic(16)), []string{"*"})
+        )
     }
 
     @Fact
@@ -233,8 +251,18 @@ public class ServerTests {
         check(422, "index_fields", server.Handle(Local("POST", "/indexes", "{}")))
         check(404, "index_handle", server.Handle(Local("DELETE", "/indexes/missing")))
         check(422, "question_type", server.Handle(Local("POST", "/questions/x", "{\"type\": \"choice\"}")))
-        check(400, "decision_model", server.Handle(Local("POST", "/api/alpha/decisions", "{\"model\": \"other\", \"state\": \"x\", \"questions\": {}}")))
-        check(415, "media_unsupported", server.Handle(Local("POST", "/decide-batch", "").With("Content-Type", "application/octet-stream")))
+        check(
+            400,
+            "decision_model",
+            server.Handle(
+                Local("POST", "/api/alpha/decisions", "{\"model\": \"other\", \"state\": \"x\", \"questions\": {}}")
+            )
+        )
+        check(
+            415,
+            "media_unsupported",
+            server.Handle(Local("POST", "/decide-batch", "").With("Content-Type", "application/octet-stream"))
+        )
         check(413, "request_size", server.Handle(Local("POST", "/indexes", String(' ', 8000001))))
     }
 
@@ -245,7 +273,9 @@ public class ServerTests {
         let plain = Js.Parse(server.Handle(Local("POST", "/api/alpha/decisions", body)).Body)!!.AsObject()
         Assert.False(plain["hyperplane"]!!.AsObject().ContainsKey("vector"))
         Assert.False(plain["venn"]!!.AsObject().ContainsKey("vector"))
-        let full = Js.Parse(server.Handle(Local("POST", "/api/alpha/decisions", body).With("X-Venn-Return-Vector", "1")).Body)!!.AsObject()
+        let full = Js.Parse(
+            server.Handle(Local("POST", "/api/alpha/decisions", body).With("X-Venn-Return-Vector", "1")).Body
+        )!!.AsObject()
         Assert.Equal(16, full["hyperplane"]!!["vector"]!!.AsArray().Count)
     }
 
@@ -260,5 +290,35 @@ public class ServerTests {
         let result = Quickstart.Run()
         Assert.Equal("account", Js.Str(result["answer"]))
         Assert.Equal(0.9, Js.Num(result["options"]!!["account"]!!["mean"])!!, 6)
+    }
+
+    @Fact
+    public func EmptyHeadDirFallsBackAndServerLifecycleHandlesEarlyStreamErrors() {
+        let options = ServerOptions()
+        Assert.NotNull(Launcher.Service(options, StringWriter(), ""))
+        options.HeadDir = ""
+        Assert.NotNull(Launcher.Service(options, StringWriter(), nil))
+
+        let service = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2))
+        let family = ProbeRegressionFamily(service.TextTag)
+        family.FailAfter = 0
+        service.CommitFamily(family)
+        let handle = service.RegisterIndex(Js.Parse("[[1,0]]"), Js.Parse("[\"a\"]"))
+        using let server = HyperplaneServer(service)
+        let port = server.Start()
+        Assert.Throws[InvalidOperationException](() -> server.Start())
+        using let client = HttpClient()
+        using let request = HttpRequestMessage(HttpMethod.Post, "http://127.0.0.1:$port/index-apply/$handle")
+        request.Content = StringContent(
+            "{\"type\":\"index_apply\",\"family\":\"probe\",\"batch_size\":1}",
+            Encoding.UTF8,
+            "application/json"
+        )
+        using let response = client.Send(request)
+        Assert.Equal(500, int32(response.StatusCode))
+        Assert.False(response.Headers.TransferEncodingChunked == true)
+        Assert.NotNull(response.Content.Headers.ContentLength)
+        server.Stop()
+        server.Wait()
     }
 }

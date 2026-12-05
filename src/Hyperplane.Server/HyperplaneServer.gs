@@ -2,6 +2,7 @@ package Hyperplane.Server
 
 import Hyperplane
 import System
+import System.Collections.Concurrent
 import System.Collections.Generic
 import System.IO
 import System.Net
@@ -102,9 +103,9 @@ public class HyperplaneServer : IDisposable {
     public let DefaultRequestTimeout TimeSpan
     private let timeProvider TimeProvider
     private let allowedHosts HashSet[string]
-    private var listener HttpListener? = nil
-    private var cancellation CancellationTokenSource? = nil
-    private var loop Task? = nil
+    private let lifecycleGate Object = Object()
+    private var nextRequestId int64 = 0
+    private var currentRun ServerRun? = nil
 
     public init(
         service DecisionService,
@@ -137,7 +138,10 @@ public class HyperplaneServer : IDisposable {
 
     // ---- Routing -------------------------------------------------------------------------------------------
 
-    public func Handle(request ServerRequest, cancellationToken CancellationToken = default(CancellationToken)) ServerResponse {
+    public func Handle(
+        request ServerRequest,
+        cancellationToken CancellationToken = default(CancellationToken)
+    ) ServerResponse {
         cancellationToken.ThrowIfCancellationRequested()
         if let rejected = Guard(request) {
             return rejected
@@ -176,11 +180,14 @@ public class HyperplaneServer : IDisposable {
                     return Only(method, "DELETE") ?? Deleted(() -> Service.DeleteFamily(name, cancellationToken))
                 }
                 case "indexes" {
-                    return Only(method, "DELETE") ?? Deleted(() -> {
-                        if !Service.DeleteIndex(name, cancellationToken) {
-                            throw ContractError("index_handle", "Missing or stale index handle", 404)
+                    return Only(method, "DELETE") ??
+                        Deleted(
+                        () -> {
+                            if !Service.DeleteIndex(name, cancellationToken) {
+                                throw ContractError("index_handle", "Missing or stale index handle", 404)
+                            }
                         }
-                    })
+                    )
                 }
                 case "questions" {
                     if let m = Only(method, "POST") {
@@ -216,8 +223,7 @@ public class HyperplaneServer : IDisposable {
                     let kind = Query(request.Path, "type") ?? "Choice"
                     return Deleted(() -> Service.DeleteCalibration(name, kind, cancellationToken))
                 }
-                default {
-                }
+                default { }
             }
         }
         return ServerResponse.Error("not_found", "No route for ${request.Path}", 404)
@@ -262,9 +268,11 @@ public class HyperplaneServer : IDisposable {
     private func Decisions(request ServerRequest, cancellationToken CancellationToken) ServerResponse {
         let body = Parse(request)
         let result = DecisionsApi.Decide(Service, body, cancellationToken)
-        let returnVector = (request.Header("X-Hyperplane-Return-Vector") ?? request.Header("X-Venn-Return-Vector") ?? "").ToLowerInvariant()
+        let returnVector = (
+            request.Header("X-Hyperplane-Return-Vector") ?? request.Header("X-Venn-Return-Vector") ?? ""
+        ).ToLowerInvariant()
         if returnVector != "1" && returnVector != "true" {
-            for key in []string{"hyperplane", "venn"} {
+            for key in[]string{"hyperplane", "venn"} {
                 if let meta = Js.Obj(Js.Get(result, key)) {
                     meta.Remove("vector")
                 }
@@ -285,7 +293,7 @@ public class HyperplaneServer : IDisposable {
         if model != Service.Profile.Id {
             throw ContractError("decision_model", "Use ${Service.Profile.Id}", 400)
         }
-        var epsilon []?float64 = nil
+        var epsilon[]?float64 = nil
         if let e = Js.Get(body, "epsilon") {
             if let one = Js.Num(e) {
                 epsilon = []float64{one}
@@ -297,7 +305,14 @@ public class HyperplaneServer : IDisposable {
             }
         }
         let eps = epsilon
-        return ServerResponse.Json(Service.DecideBatch(Js.Get(body, "states"), Js.Get(body, "questions"), eps, cancellationToken: cancellationToken))
+        return ServerResponse.Json(
+            Service.DecideBatch(
+                Js.Get(body, "states"),
+                Js.Get(body, "questions"),
+                eps,
+                cancellationToken: cancellationToken
+            )
+        )
     }
 
     private func RegisterIndex(request ServerRequest, cancellationToken CancellationToken) ServerResponse {
@@ -306,7 +321,12 @@ public class HyperplaneServer : IDisposable {
             throw ContractError("index_fields", "Provide vectors and IDs")
         }
         let o = JsonObject()
-        o["index_ref"] = Service.RegisterIndex(body["vectors"], body["ids"], Js.Get(body, "outcomes"), cancellationToken)
+        o["index_ref"] = Service.RegisterIndex(
+            body["vectors"],
+            body["ids"],
+            Js.Get(body, "outcomes"),
+            cancellationToken
+        )
         return ServerResponse.Json(o)
     }
 
@@ -411,7 +431,10 @@ public class HyperplaneServer : IDisposable {
             return nil
         }
         let uri = parsed
-        if (uri.Scheme != "http" && uri.Scheme != "https") || uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0 {
+        if (uri.Scheme != "http" && uri.Scheme != "https") ||
+            uri.UserInfo.Length > 0 ||
+            uri.Query.Length > 0 ||
+            uri.Fragment.Length > 0 {
             return nil
         }
         let authority = value.Substring(value.IndexOf("//") + 2)
@@ -425,6 +448,11 @@ public class HyperplaneServer : IDisposable {
 
     // Listens on http://host:port/ (port 0 picks a free loopback port); returns the bound port.
     public func Start(host string = "127.0.0.1", port int32 = 0) int32 {
+        lock lifecycleGate {
+            if currentRun != nil {
+                throw InvalidOperationException("Server is already running")
+            }
+        }
         let bound = if host.Contains(':') {
             "[" + host + "]"
         } else {
@@ -454,44 +482,101 @@ public class HyperplaneServer : IDisposable {
                 }
                 continue
             }
-            listener = l
             let cts = CancellationTokenSource()
-            cancellation = cts
-            loop = Task.Run(() -> AcceptLoop(l, cts.Token))
+            let run = ServerRun(l, cts)
+            lock lifecycleGate {
+                if currentRun != nil {
+                    cts.Dispose()
+                    l.Close()
+                    throw InvalidOperationException("Server is already running")
+                }
+                currentRun = run
+                run.Loop = Task.Run(() -> AcceptLoop(run))
+            }
             return chosen
         }
     }
 
     public func Stop() {
-        if let cts = cancellation {
-            cts.Cancel()
+        var run ServerRun? = nil
+        var activeListener HttpListener? = nil
+        lock lifecycleGate {
+            if let current = currentRun {
+                run = current
+                current.Stopping = true
+                activeListener = current.Listener
+                current.Listener = nil
+            }
         }
-        if let l = listener {
+        if let active = run {
+            try {
+                active.Cancellation.Cancel()
+            } catch (ObjectDisposedException) { }
+        }
+        if let l = activeListener {
             try {
                 l.Stop()
                 l.Close()
-            } catch (e Exception) {
-            }
+            } catch (e Exception) { }
         }
-        listener = nil
     }
 
     public func Dispose() {
         Stop()
+        Wait()
     }
 
-    // Blocks until the listener stops.
+    // Blocks until the listener stops and all in-flight requests finish.
     public func Wait() {
-        if let t = loop {
+        var run ServerRun? = nil
+        var activeLoop Task? = nil
+        lock lifecycleGate {
+            run = currentRun
+            activeLoop = run?.Loop
+        }
+        guard let target = run else {
+            return
+        }
+        if let t = activeLoop {
             t.Wait()
+        }
+        let active = List[Task]()
+        for kv in target.InFlight {
+            active.Add(kv.Value)
+        }
+        if active.Count > 0 {
+            Task.WhenAll(active).GetAwaiter().GetResult()
+        }
+        var disposeCts CancellationTokenSource? = nil
+        lock lifecycleGate {
+            if target.Stopping && !target.Disposed {
+                target.Disposed = true
+                disposeCts = target.Cancellation
+                if Object.ReferenceEquals(currentRun, target) {
+                    currentRun = nil
+                }
+            }
+        }
+        if let cts = disposeCts {
+            cts.Dispose()
         }
     }
 
-    private async func AcceptLoop(l HttpListener, token CancellationToken) {
+    private async func AcceptLoop(run ServerRun) {
+        let l = run.OriginalListener
+        let token = run.Cancellation.Token
         while !token.IsCancellationRequested && l.IsListening {
             try {
                 let ctx = await l.GetContextAsync().ConfigureAwait(false)
-                Task.Run(() -> Serve(ctx, token))
+                let id = Interlocked.Increment(ref nextRequestId)
+                let requestTask = Task.Run(() -> Serve(ctx, token))
+                run.InFlight[id] = requestTask
+                requestTask.ContinueWith(
+                    _ -> {
+                        run.InFlight.TryRemove(id, out let _)
+                    },
+                    TaskScheduler.Default
+                )
             } catch (e HttpListenerException) {
                 return
             } catch (e ObjectDisposedException) {
@@ -585,7 +670,9 @@ public class HyperplaneServer : IDisposable {
                     ).ConfigureAwait(false)
                 }
                 aborted = true
-                response.Abort()
+                try {
+                    response.Abort()
+                } catch (ignored Exception) { }
             } else {
                 try {
                     await Write(
@@ -595,7 +682,9 @@ public class HyperplaneServer : IDisposable {
                     ).ConfigureAwait(false)
                 } catch (inner Exception) {
                     aborted = true
-                    response.Abort()
+                    try {
+                        response.Abort()
+                    } catch (ignored Exception) { }
                 }
             }
         } finally {
@@ -665,6 +754,7 @@ public class HyperplaneServer : IDisposable {
             }
             return
         }
+        response.SendChunked = false
         let payload = Encoding.UTF8.GetBytes(result.Body)
         response.ContentLength64 = int64(payload.Length)
         started()
@@ -681,3 +771,13 @@ public class HyperplaneServer : IDisposable {
 }
 
 public data class OriginParts(Scheme string, Host string, Port int32)
+
+internal class ServerRun(listener HttpListener, cancellation CancellationTokenSource) {
+    public let OriginalListener HttpListener = listener
+    public var Listener HttpListener? = listener
+    public let Cancellation CancellationTokenSource = cancellation
+    public let InFlight ConcurrentDictionary[int64, Task] = ConcurrentDictionary[int64, Task]()
+    public var Loop Task? = nil
+    public var Stopping bool = false
+    public var Disposed bool = false
+}
