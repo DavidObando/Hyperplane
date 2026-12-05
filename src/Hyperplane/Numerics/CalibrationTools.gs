@@ -53,14 +53,23 @@ public shared class PlattCalibration {
         }
         let minScore = Math.Min(minNegative, minPositive)
         let maxScore = Math.Max(maxNegative, maxPositive)
-        let mid = 0.5 * minScore + 0.5 * maxScore
-        let halfSpan = 0.5 * maxScore - 0.5 * minScore
-        if !(halfSpan > 0.0) || !Double.IsFinite(halfSpan) || !Double.IsFinite(mid) {
+        let directSpan = maxScore - minScore
+        let mid = if Double.IsFinite(directSpan) {
+            minScore + 0.5 * directSpan
+        } else {
+            0.5 * minScore + 0.5 * maxScore
+        }
+        let span = if Double.IsFinite(directSpan) {
+            directSpan
+        } else {
+            0.5 * maxScore - 0.5 * minScore
+        }
+        if !(span > 0.0) || !Double.IsFinite(span) || !Double.IsFinite(mid) {
             throw ArgumentException("Platt fitting requires varying finite scores")
         }
         let scaled = [scores.Length]float64
         for i in 0 ... scores.Length {
-            scaled[i] = (scores[i] - mid) / halfSpan
+            scaled[i] = (scores[i] - mid) / span
         }
         let uMean = Prob.Mean(scaled)
         let uStd = Prob.Std(scaled)
@@ -95,10 +104,17 @@ public shared class PlattCalibration {
                 return loss / n
             }
         )
-        let std = halfSpan * uStd
-        let mean = mid + halfSpan * uMean
-        let slope = parameters[0] / std
-        let intercept = parameters[1] - slope * mean
+        let slope = if parameters[0] == 0.0 {
+            0.0
+        } else {
+            (parameters[0] / uStd) / span
+        }
+        let mean = mid + span * uMean
+        let intercept = if slope == 0.0 {
+            parameters[1]
+        } else {
+            parameters[1] - slope * mean
+        }
         if !Double.IsFinite(slope) || !Double.IsFinite(intercept) {
             throw ArgumentException("Platt coefficients are not finite")
         }
