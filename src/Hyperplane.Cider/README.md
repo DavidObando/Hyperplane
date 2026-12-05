@@ -195,13 +195,30 @@ import Hyperplane.Cider
 using let reader = CiderEmbedder.FromGguf(
     "/models/embeddinggemma-2-BF16.gguf",
     device: LlamaDeviceOptions.ExplicitGpu("Vulkan1"),
-    maxSequencesPerBatch: 8
+    maxSequencesPerBatch: 8,
+    nBatch: 8192U,
+    nCtx: 2048U
 )
 // Dispose the wrapper before the reader; the wrapper never owns the reader.
 using let batched = CoalescingEmbedder(reader, maximumBatchSize: 8, delayMilliseconds: 1)
 let service = DecisionService(embedder: batched)
 // Route ALL access to this reader through this wrapper, including other services.
 ```
+
+The `nBatch` parameter on the packing overloads of `FromGguf` decouples the aggregate native packing token
+budget from per-input `nCtx` via Cider's `LlamaEmbeddingCapacityOptions` (`nBatch == 0` preserves the legacy
+`nCtx` allocation; nonzero `nBatch` requires `maxSequencesPerBatch > 1` and `nCtx <= nBatch <= 16384`).
+Expanded allocation is restricted by Cider to audited `gemma-embedding2` graphs with explicit fallback; per-row
+context truncation remains bound to `nCtx`, never the aggregate `nBatch` budget. Both the requested budget and
+actual `EmbeddingCapacity` (per-input context, aggregate native context/batch/micro-batch, packed token budget,
+expansion status, and architecture) are bound into `ReaderIdentity` and the packed profile, and verified on
+every batch.
+
+Throughput gains from `nBatch` depend directly on **tokens per state relative to the budget** (for example,
+8 × 900-token states require 4 native calls at `nBatch: 2048`, 2 calls at `4096`, and 1 call at `8192`).
+Fewer native calls do **not** guarantee wall-clock speedup on every device: larger aggregate allocations
+substantially increase memory use and can be modest on CPU or slower on some GPUs — benchmark your target
+model, state length distribution, and hardware before opting in.
 
 The constructor also accepts `EmbeddingOptions.MaxSequencesPerBatch`. When wrapping a `LlamaEmbedder`,
 use the nine-argument constructor with its actual `nativeBatchSize`; omitting it is rejected for packing.
