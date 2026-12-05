@@ -296,28 +296,42 @@ public shared class DecisionsApi {
         let nativeQuestions = JsonObject()
         let mappings = Dictionary[string, DecisionMapping?]()
         let embeddedQuestions = Dictionary[string, ReaderIdentity]()
+        let pendingTexts = List[string]()
+        let pendingQuestionKeys = List[string]()
+        let pendingOptionSlots = List[int32]()
+        let translatedByKey = Dictionary[string, JsonObject]()
         for kv in questions {
             let (translated, mapping) = TranslateQuestion(kv.Value)
+            translatedByKey[kv.Key] = translated
+            mappings[kv.Key] = mapping
             if mapping != nil {
                 if let options = Js.Arr(Js.Get(translated, "options")) {
-                    let embedded = JsonArray()
-                    for option in options {
-                        let o = option.AsObject()
-                        let vector = service.Vector(o["text"])
-                        let item = JsonObject()
-                        item["label"] = Js.Clone(o["label"])
-                        item["vector"] = Js.FromVector(vector.Rows[0])
-                        item["text"] = Js.Clone(o["text"])
-                        Js.Add(embedded, item)
-                    }
-                    translated["options"] = embedded
-                    if let identity = service.ActualReaderIdentity() {
-                        embeddedQuestions[kv.Key] = identity
+                    for i in 0 ... options.Count {
+                        let o = options[i]!!.AsObject()
+                        guard let text = Js.Str(o["text"]) else {
+                            throw ContractError("options", "Option text must be a string")
+                        }
+                        pendingTexts.Add(text)
+                        pendingQuestionKeys.Add(kv.Key)
+                        pendingOptionSlots.Add(i)
                     }
                 }
             }
             nativeQuestions[kv.Key] = translated
-            mappings[kv.Key] = mapping
+        }
+        if pendingTexts.Count > 0 {
+            let vectors = service.Embed(pendingTexts.ToArray(), OperationScope.Token)
+            let identity = service.ActualReaderIdentity()
+            for idx in 0 ... pendingTexts.Count {
+                let qKey = pendingQuestionKeys[idx]
+                let translated = translatedByKey[qKey]
+                let options = Js.Arr(translated["options"])!!
+                let o = options[pendingOptionSlots[idx]]!!.AsObject()
+                o["vector"] = Js.FromVector(vectors[idx])
+                if let actual = identity {
+                    embeddedQuestions[qKey] = actual
+                }
+            }
         }
         let nativeRequest = JsonObject()
         nativeRequest["state"] = nativeState
