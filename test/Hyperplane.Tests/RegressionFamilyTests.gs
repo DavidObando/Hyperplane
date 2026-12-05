@@ -139,8 +139,77 @@ public class RegressionFamilyTests {
         let (_, _, actualOof) = RegressionFamily.ChooseAlpha(wide, y, 2, 1, []float64{0.5})
         let bytes = GC.GetAllocatedBytesForCurrentThread() - allocated
         Assert.True(bytes < 32000000L, "Wide ridge allocated an unnecessary d-by-d Gram matrix ($bytes bytes)")
-        Fixture.Close(RegressionFamily.Predict(expected, intercept, small), RegressionFamily.Predict(actual, actualIntercept, wide), 1e-10)
+        Fixture.Close(
+            RegressionFamily.Predict(expected, intercept, small),
+            RegressionFamily.Predict(actual, actualIntercept, wide),
+            1e-10
+        )
         Fixture.Close(expectedOof, actualOof, 1e-10)
+    }
+
+    @Fact
+    public func PrimalCollinearRidgeFallsBackToColumnSvdAndMatchesDirectCv() {
+        let u = []float64{-3.0, -2.0, -1.0, -0.5, 0.5, 1.0, 2.0, 3.0}
+        let x = [u.Length][]float64
+        let y = [u.Length]float64
+        for i in 0 ... u.Length {
+            x[i] = []float64{u[i], 0.3 * u[i], 0.7 * u[i]}
+            y[i] = 2.0 * u[i] + 1.5
+        }
+        let normSq = 1.0 + 0.09 + 0.49
+        let alpha = 1e-16
+        let (coef, intercept) = RegressionFamily.FitRidge(x, y, alpha)
+        Assert.True(VectorMath.IsFinite64(coef) && Double.IsFinite(intercept))
+        Assert.Equal(2.0 / normSq, coef[0], 9)
+        Assert.Equal(0.6 / normSq, coef[1], 9)
+        Assert.Equal(1.4 / normSq, coef[2], 9)
+        Assert.Equal(1.5, intercept, 9)
+
+        let (_, table, oof) = RegressionFamily.ChooseAlpha(x, y, 4, 1, []float64{alpha})
+        let direct = [y.Length]float64
+        for fold in RegressionFamily.StratifiedFolds(y, 4, 0) {
+            let train = FamilyArrays.SetDiff(FamilyArrays.Range(y.Length), fold)
+            let (w, bias) = RegressionFamily.FitRidge(FamilyArrays.Rows(x, train), FamilyArrays.Pick64(y, train), alpha)
+            for i in fold {
+                direct[i] = VectorMath.Dot64(x[i], w) + bias
+            }
+        }
+        Fixture.Close(direct, oof, 1e-8)
+        Assert.Equal(RegressionFamily.Rmse(y, direct), table[0], 8)
+    }
+
+    @Fact
+    public func WideExtendedRidgeUsesDualStorageAndHandlesTinyAlpha() {
+        let (small, y) = Synthetic(20, 2, 41)
+        let wide = [small.Length][]float64
+        let texts = [small.Length]string
+        for i in 0 ... wide.Length {
+            wide[i] = [2048]float64
+            Array.Copy(small[i], wide[i], small[i].Length)
+            texts[i] = "sample text row $i " + String('a', (i % 5) + 1)
+        }
+        let names = []string{"log_words"}
+        let extra = RegressionFamily.InputFeatures(texts, names)
+        let allocated = GC.GetAllocatedBytesForCurrentThread()
+        let family = RegressionFamily.Fit(
+            "wide-ext",
+            Tag(2048),
+            wide,
+            y,
+            "ridge",
+            seed: 7,
+            folds: 2,
+            repeats: 1,
+            alphas: []float64{1e-16, 0.5},
+            extra: extra,
+            inputNames: names,
+            scales: []float64{1.0}
+        )
+        let bytes = GC.GetAllocatedBytesForCurrentThread() - allocated
+        // One 2049x2049 primal Gram matrix alone is ~33.6 MB (and 2 folds x 2 alphas would allocate >130 MB).
+        Assert.True(bytes < 32000000L, "Wide extended ridge allocated a primal Gram matrix ($bytes bytes)")
+        let answers = family.Answers([]([]float32){VectorMath.ToFloat32(wide[0])}, []string{texts[0]})
+        Assert.True(Double.IsFinite(Js.Num(answers[0]["score"])!!))
     }
 
     @Fact
@@ -206,7 +275,7 @@ public class RegressionFamilyTests {
         dims
     )
 
-    private func Strings(node JsonNode?) []string {
+    private func Strings(node JsonNode?)[]string {
         let a = Js.Arr(node)!!
         let r = [a.Count]string
         for i in 0 ... r.Length {
@@ -216,7 +285,7 @@ public class RegressionFamilyTests {
     }
 
     // Unit rows in `d` dimensions with a linear target plus a little noise.
-    private func Synthetic(n int32, d int32, seed int64) ([][]float64, []float64) {
+    private func Synthetic(n int32, d int32, seed int64)([][]float64, []float64) {
         let rng = Rng(seed)
         let w = [d]float64
         for j in 0 ... d {
@@ -235,7 +304,7 @@ public class RegressionFamilyTests {
         return (x, y)
     }
 
-    private func ToFloat32(rows [][]float64) [][]float32 {
+    private func ToFloat32(rows[][]float64)[][]float32 {
         let r = [rows.Length][]float32
         for i in 0 ... rows.Length {
             r[i] = VectorMath.ToFloat32(rows[i])
@@ -255,7 +324,22 @@ public class RegressionFamilyTests {
         Fixture.Close(Fixture.Vec64(f["ridge_test"]), RegressionFamily.Predict(coef, intercept, test), 1e-8)
         Assert.Equal(Js.Num(f["rmse"])!!, RegressionFamily.Rmse(y, RegressionFamily.Predict(coef, intercept, x)), 8)
         // The checksum hashes the exact float64 bytes, so it is compared on the fixture's own weights.
-        let fixtureHead = RegressionHead("ridge", false, Fixture.Vec64(f["coef"]), Js.Num(f["intercept"]), nil, nil, nil, nil, nil, nil, nil, []string{}, []float64{0.0, 0.0}, false)
+        let fixtureHead = RegressionHead(
+            "ridge",
+            false,
+            Fixture.Vec64(f["coef"]),
+            Js.Num(f["intercept"]),
+            nil,
+            nil,
+            nil,
+            nil,
+            nil,
+            nil,
+            nil,
+            []string{},
+            []float64{0.0, 0.0},
+            false
+        )
         Assert.Equal(Js.Str(f["ridge_checksum"]), fixtureHead.Checksum())
         let gamma = Js.Num(f["kernel_gamma"])!!
         let (dual, mu) = RegressionFamily.FitKernel(x, y, Js.Num(f["kernel_alpha"])!!, gamma)
@@ -288,9 +372,27 @@ public class RegressionFamilyTests {
         Assert.NotNull(coverage)
         Assert.NotNull(ci)
         Fixture.Close(Fixture.Vec64(f["wilson"]), RegressionFamily.Wilson(17, 25), 1e-12)
-        Assert.Equal(Js.Num(f["spearman"])!!, RegressionFamily.Spearman(Fixture.Vec64(f["ties_a"]), Fixture.Vec64(f["ties_b"]))!!, 12)
-        let head = RegressionHead("kernel_ridge", true, nil, nil, x, Fixture.Vec64(f["dual"]), Js.Num(f["mu"]), 1.0, Fixture.Vec64(f["extra_mean"]),
-            Fixture.Vec64(f["extra_sd"]), Js.Num(f["head_scale"]), names, Fixture.Vec64(f["head_offsets"]), false)
+        Assert.Equal(
+            Js.Num(f["spearman"])!!,
+            RegressionFamily.Spearman(Fixture.Vec64(f["ties_a"]), Fixture.Vec64(f["ties_b"]))!!,
+            12
+        )
+        let head = RegressionHead(
+            "kernel_ridge",
+            true,
+            nil,
+            nil,
+            x,
+            Fixture.Vec64(f["dual"]),
+            Js.Num(f["mu"]),
+            1.0,
+            Fixture.Vec64(f["extra_mean"]),
+            Fixture.Vec64(f["extra_sd"]),
+            Js.Num(f["head_scale"]),
+            names,
+            Fixture.Vec64(f["head_offsets"]),
+            false
+        )
         Assert.Equal(Js.Str(f["extended_checksum"]), head.Checksum())
     }
 
@@ -348,8 +450,8 @@ public class RegressionFamilyTests {
         Assert.Equal(12, Js.Int(report["slices"]!!["report"])!!)
         Assert.Equal(6, report["cv_rmse_by_alpha"]!!.AsObject().Count)
         Assert.NotNull(report["cv_rmse_by_alpha"]!!["1000.0"])
-        Assert.True(Js.Num(report["report"]!!["rmse"])!! < 0.5)
-        Assert.True(Js.Num(report["report"]!!["spearman"])!! > 0.9)
+        Assert.True(Js.Num(report["report"]!!["rmse"])!!< 0.5)
+        Assert.True(Js.Num(report["report"]!!["spearman"])!!> 0.9)
         Assert.Equal("report-slice residuals", Js.Str(report["interval"]!!["source"]))
         Assert.False(Js.Bool(report["calibrated"])!!)
         Assert.Equal(500, Js.Int(report["calibration_minimum_report_rows"])!!)
@@ -363,12 +465,15 @@ public class RegressionFamilyTests {
         }
         let answers = family.Answers([]([]float32){VectorMath.ToFloat32(x[0]), scaled}, nil)
         Assert.Equal(Js.Num(answers[0]["score"])!!, Js.Num(answers[1]["score"])!!, 5)
-        Assert.True(Math.Abs(Js.Num(answers[0]["score"])!! - y[0]) < 0.5)
+        Assert.True(Math.Abs(Js.Num(answers[0]["score"])!!- y[0]) < 0.5)
         let interval = Js.Vector64(answers[0]["interval"])!!
-        Assert.True(interval[0] <= Js.Num(answers[0]["score"])!! && Js.Num(answers[0]["score"])!! <= interval[1])
+        Assert.True(interval[0] <= Js.Num(answers[0]["score"])!!&& Js.Num(answers[0]["score"])!!<= interval[1])
         Assert.Equal(0.8, Js.Num(answers[0]["interval_level"])!!)
         Assert.Equal("family_head", Js.Str(answers[0]["source"]))
-        Assert.Equal("family_state", Assert.Throws[ContractError](() -> family.Answers([]([]float32){[]float32{1, 0}}, nil)).Code)
+        Assert.Equal(
+            "family_state",
+            Assert.Throws[ContractError](() -> family.Answers([]([]float32){[]float32{1, 0}}, nil)).Code
+        )
         let dir = Fixture.TempDir()
         let basePath = Path.Combine(dir, "price")
         let manifest = family.Save(basePath)
@@ -395,7 +500,22 @@ public class RegressionFamilyTests {
         }
         let names = []string{"log_words", "log_chars"}
         let extra = RegressionFamily.InputFeatures(texts, names)
-        let family = RegressionFamily.Fit("kernel", Tag(4), x, y, "kernel_ridge", 1, nil, 3, 1, []float64{0.1, 1.0}, extra, names, []float64{1.0, 2.0}, []float64{0.1})
+        let family = RegressionFamily.Fit(
+            "kernel",
+            Tag(4),
+            x,
+            y,
+            "kernel_ridge",
+            1,
+            nil,
+            3,
+            1,
+            []float64{0.1, 1.0},
+            extra,
+            names,
+            []float64{1.0, 2.0},
+            []float64{0.1}
+        )
         let report = family.Report
         Assert.Equal("kernel_ridge", family.Form)
         Assert.True(family.TextOnly)
@@ -403,16 +523,16 @@ public class RegressionFamilyTests {
         Assert.Equal(4, report["cv_rmse_by_setting"]!!.AsObject().Count)
         Assert.NotNull(report["cv_rmse_by_setting"]!!["[0.1, 0.1, 1.0]"])
         Assert.Equal(family.Head.Checksum(), Js.Str(report["checksum"]))
-        let rows = ToFloat32(x[..3])
+        let rows = ToFloat32(x[.. 3])
         Assert.Equal("family_state", Assert.Throws[ContractError](() -> family.Answers(rows, nil)).Code)
-        let answers = family.Answers(rows, texts[..3])
+        let answers = family.Answers(rows, texts[.. 3])
         Assert.Equal(3, answers.Length)
         let dir = Fixture.TempDir()
         let basePath = Path.Combine(dir, "kernel")
         let manifest = family.Save(basePath)
         let loaded = RegressionFamily.Load(JsonNode.Parse(manifest.ToJsonString())!!.AsObject(), basePath)
         Assert.True(loaded.TextOnly)
-        let again = loaded.Answers(rows, texts[..3])
+        let again = loaded.Answers(rows, texts[.. 3])
         for i in 0 ... 3 {
             Assert.Equal(Js.Write(answers[i]), Js.Write(again[i]))
         }
@@ -423,10 +543,27 @@ public class RegressionFamilyTests {
     public func KernelFamilyWithoutInputsUsesTrainResidualsWithoutReportSlice() {
         let (x, y) = Synthetic(30, 3, 5)
         let split = FamilySplit(RegressionFamily.DefaultSplit(y, 0).Train, []int32{}, []int32{})
-        let family = RegressionFamily.Fit("k", Tag(3), x, y, "kernel_ridge", 0, split, 3, 1, nil, nil, nil, []float64{1.0})
+        let family = RegressionFamily.Fit(
+            "k",
+            Tag(3),
+            x,
+            y,
+            "kernel_ridge",
+            0,
+            split,
+            3,
+            1,
+            nil,
+            nil,
+            nil,
+            []float64{1.0}
+        )
         Assert.True(Js.IsNull(family.Report["report"]))
         Assert.True(Js.IsNull(family.Report["input_scale"]))
-        Assert.Equal("cross-validated train residuals (no report slice was given)", Js.Str(family.Report["interval"]!!["source"]))
+        Assert.Equal(
+            "cross-validated train residuals (no report slice was given)",
+            Js.Str(family.Report["interval"]!!["source"])
+        )
         Assert.False(family.TextOnly)
         Assert.Equal(1, family.Answers([]([]float32){VectorMath.ToFloat32(x[0])}, nil).Length)
     }
@@ -435,19 +572,43 @@ public class RegressionFamilyTests {
     public func FitRejectsInvalidRegistrations() {
         let (x, y) = Synthetic(20, 3, 2)
         let tag = Tag(3)
-        Assert.Equal("family_form", Assert.Throws[ContractError](() -> RegressionFamily.Fit("r", tag, x, y, "linear")).Code)
-        Assert.Equal("family_inputs", Assert.Throws[ContractError](() -> RegressionFamily.Fit("r", tag, x, y, "ridge", 0, nil, 5, 3, nil, nil, []string{"log_bytes"})).Code)
-        Assert.Equal("family_examples", Assert.Throws[ContractError](() -> RegressionFamily.Fit("r", tag, x[..9], y[..9])).Code)
-        Assert.Equal("family_examples", Assert.Throws[ContractError](() -> RegressionFamily.Fit("r", Tag(4), x, y)).Code)
+        Assert.Equal(
+            "family_form",
+            Assert.Throws[ContractError](() -> RegressionFamily.Fit("r", tag, x, y, "linear")).Code
+        )
+        Assert.Equal(
+            "family_inputs",
+            Assert.Throws[ContractError](
+                () -> RegressionFamily.Fit("r", tag, x, y, "ridge", 0, nil, 5, 3, nil, nil, []string{"log_bytes"})
+            )
+                .Code
+        )
+        Assert.Equal(
+            "family_examples",
+            Assert.Throws[ContractError](() -> RegressionFamily.Fit("r", tag, x[.. 9], y[.. 9])).Code
+        )
+        Assert.Equal(
+            "family_examples",
+            Assert.Throws[ContractError](() -> RegressionFamily.Fit("r", Tag(4), x, y)).Code
+        )
         let bad = [y.Length]float64
         Array.Copy(y, bad, y.Length)
         bad[2] = Double.NaN
         Assert.Equal("family_examples", Assert.Throws[ContractError](() -> RegressionFamily.Fit("r", tag, x, bad)).Code)
         let outOfRange = FamilySplit([]int32{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 20}, []int32{}, []int32{})
-        Assert.Equal("family_split", Assert.Throws[ContractError](() -> RegressionFamily.Fit("r", tag, x, y, "ridge", 0, outOfRange)).Code)
+        Assert.Equal(
+            "family_split",
+            Assert.Throws[ContractError](() -> RegressionFamily.Fit("r", tag, x, y, "ridge", 0, outOfRange)).Code
+        )
         let overlap = FamilySplit([]int32{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}, []int32{9}, []int32{})
-        Assert.Equal("family_examples", Assert.Throws[ContractError](() -> RegressionFamily.Fit("r", tag, x, y, "ridge", 0, overlap)).Code)
+        Assert.Equal(
+            "family_examples",
+            Assert.Throws[ContractError](() -> RegressionFamily.Fit("r", tag, x, y, "ridge", 0, overlap)).Code
+        )
         let small = FamilySplit([]int32{0, 1, 2, 3, 4, 5, 6, 7, 8}, []int32{}, []int32{})
-        Assert.Equal("family_examples", Assert.Throws[ContractError](() -> RegressionFamily.Fit("r", tag, x, y, "ridge", 0, small)).Code)
+        Assert.Equal(
+            "family_examples",
+            Assert.Throws[ContractError](() -> RegressionFamily.Fit("r", tag, x, y, "ridge", 0, small)).Code
+        )
     }
 }
