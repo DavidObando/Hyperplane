@@ -1120,6 +1120,116 @@ public class CiderEmbedderTests {
         Assert.Single(explicit4096.Embed([]string{"ok"}))
     }
 
+    @Fact
+    public func FallbackBatchReuseAvoidsReEmbeddingSingleOrUntruncatedBatches() {
+        let backend = FakeCiderBackend(Prov(dims: 2))
+        using let reader = CiderEmbedder(backend, backend.Provenance)
+        let singleVec = [][]float32{[]float32{1, 0}}
+
+        // Single-row truncated batch reuses the already-computed vector with accurate truncation info.
+        let singleTruncated = reader.TryReuseBatchWithCounts(singleVec, []int32{2500}, 2048)!!
+        Assert.Single(singleTruncated)
+        Assert.Equal(singleVec[0], singleTruncated[0].Vector)
+        Assert.Equal(2500, singleTruncated[0].Info!!.TokenCount)
+        Assert.Equal(true, singleTruncated[0].Info!!.Truncated)
+
+        // Single-row untruncated batch reuses the vector without truncation.
+        let singleExact = reader.TryReuseBatchWithCounts(singleVec, []int32{42}, 42)!!
+        Assert.Equal(42, singleExact[0].Info!!.TokenCount)
+        Assert.Equal(false, singleExact[0].Info!!.Truncated)
+
+        // Multi-row untruncated batch reuses all vectors when aggregate PromptTokens equals total CountTokens.
+        let pairVec = [][]float32{[]float32{1, 0}, []float32{0, 1}}
+        let multiExact = reader.TryReuseBatchWithCounts(pairVec, []int32{12, 30}, 42)!!
+        Assert.Equal(2, multiExact.Length)
+        Assert.Equal(12, multiExact[0].Info!!.TokenCount)
+        Assert.Equal(false, multiExact[0].Info!!.Truncated)
+        Assert.Equal(30, multiExact[1].Info!!.TokenCount)
+        Assert.Equal(false, multiExact[1].Info!!.Truncated)
+
+        // Multi-row truncated batch returns nil so the caller falls back to per-row attribution.
+        Assert.Null(reader.TryReuseBatchWithCounts(pairVec, []int32{12, 3000}, 2060))
+
+        // Inconsistent token counts fail closed with reader_tokens.
+        Assert.Equal(
+            "reader_tokens",
+            Assert.Throws[ContractError](() -> reader.TryReuseBatchWithCounts(pairVec, []int32{12, 30}, 43)).Code
+        )
+        Assert.Equal(
+            "reader_tokens",
+            Assert.Throws[ContractError](() -> reader.TryReuseBatchWithCounts(pairVec, []int32{12, 30}, -1)).Code
+        )
+        Assert.Equal(
+            "reader_tokens",
+            Assert.Throws[ContractError](() -> reader.TryReuseBatchWithCounts(pairVec, []int32{-1, 30}, 20)).Code
+        )
+
+        // Exercise both public EmbedWithInfo and EmbedWithInfoAsync end-to-end when RowTokens is null.
+        let endToEndBackend = FakeCiderBackend(Prov(dims: 2))
+        endToEndBackend.RowTokens = nil
+        using let endToEnd = CiderEmbedder(endToEndBackend, endToEndBackend.Provenance)
+        endToEnd.FallbackTokenCounter = (text, _) -> if text == "long" {
+            2500
+        } else {
+            10
+        }
+
+        // Single-row truncated: 1 backend call (reuses vector), reports Truncated == true.
+        endToEndBackend.PromptTokens = 2048
+        let syncSingle = endToEnd.EmbedWithInfo([]string{"long"})
+        Assert.Equal(1, endToEndBackend.Calls)
+        Assert.Equal(2500, syncSingle[0].Info!!.TokenCount)
+        Assert.Equal(true, syncSingle[0].Info!!.Truncated)
+
+        let asyncSingle = endToEnd.EmbedWithInfoAsync([]string{"long"}).GetAwaiter().GetResult()
+        Assert.Equal(2, endToEndBackend.Calls)
+        Assert.Equal(2500, asyncSingle[0].Info!!.TokenCount)
+        Assert.Equal(true, asyncSingle[0].Info!!.Truncated)
+
+        // Multi-row untruncated: 1 backend call each (reuses full batch).
+        endToEndBackend.PromptTokens = 20
+        let syncBatch = endToEnd.EmbedWithInfo([]string{"a", "b"})
+        Assert.Equal(3, endToEndBackend.Calls)
+        Assert.Equal(false, syncBatch[0].Info!!.Truncated)
+        Assert.Equal(false, syncBatch[1].Info!!.Truncated)
+
+        let asyncBatch = endToEnd.EmbedWithInfoAsync([]string{"a", "b"}).GetAwaiter().GetResult()
+        Assert.Equal(4, endToEndBackend.Calls)
+        Assert.Equal(false, asyncBatch[0].Info!!.Truncated)
+        Assert.Equal(false, asyncBatch[1].Info!!.Truncated)
+
+        // Multi-row truncated: falls back to per-row attribution (1 batch + 2 single-row calls).
+        endToEndBackend.PromptTokens = 10
+        let beforeFallback = endToEndBackend.Calls
+        let syncFallback = endToEnd.EmbedWithInfo([]string{"short", "long"})
+        Assert.Equal(beforeFallback + 3, endToEndBackend.Calls)
+        Assert.Equal(false, syncFallback[0].Info!!.Truncated)
+        Assert.Equal(true, syncFallback[1].Info!!.Truncated)
+
+        let beforeAsyncFallback = endToEndBackend.Calls
+        let asyncFallback = endToEnd.EmbedWithInfoAsync([]string{"short", "long"}).GetAwaiter().GetResult()
+        Assert.Equal(beforeAsyncFallback + 3, endToEndBackend.Calls)
+        Assert.Equal(false, asyncFallback[0].Info!!.Truncated)
+        Assert.Equal(true, asyncFallback[1].Info!!.Truncated)
+
+        // Cancellation triggered during the final CountTokens call must throw before returning reused rows.
+        using let cts = CancellationTokenSource()
+        endToEndBackend.PromptTokens = 10
+        endToEnd.FallbackTokenCounter = (_, _) -> {
+            cts.Cancel()
+            return 10
+        }
+        Assert.ThrowsAny[OperationCanceledException](() -> endToEnd.EmbedWithInfo([]string{"short"}, cts.Token))
+        using let ctsAsync = CancellationTokenSource()
+        endToEnd.FallbackTokenCounter = (_, _) -> {
+            ctsAsync.Cancel()
+            return 10
+        }
+        Assert.ThrowsAny[OperationCanceledException](
+            () -> endToEnd.EmbedWithInfoAsync([]string{"short"}, ctsAsync.Token).GetAwaiter().GetResult()
+        )
+    }
+
     @GgufFact
     public func NativePackingTokenBudgetScalesRowsPerCallAndPreservesPerInputTruncation() {
         let path = Environment.GetEnvironmentVariable("HYPERPLANE_TEST_GGUF")!!

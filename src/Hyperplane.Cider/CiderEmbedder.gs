@@ -36,6 +36,7 @@ IDisposable {
     private var capacityDrifted int32 = 0
     private var disposed int32 = 0
     private var nativeEvaluations int64 = 0L
+    internal var FallbackTokenCounter((string, bool) -> int32)? = nil
 
     shared {
         // Every derived profile id starts with this prefix.
@@ -769,14 +770,18 @@ IDisposable {
         if let rows = RowsWithInfo(vectors, result) {
             return rows
         }
-        guard let llama = backend as LlamaEmbedder else {
+        let counter = ResolveTokenCounter()
+        guard let countFn = counter else {
             return EmbeddingInformation.Wrap(vectors)
+        }
+        let counts = CountInputTokens(countFn, inputs, cancellationToken)
+        if let reused = TryReuseBatchWithCounts(vectors, counts, result.PromptTokens) {
+            return reused
         }
         let rows = [texts.Length]EmbeddingRow
         for i in 0 ... texts.Length {
             cancellationToken.ThrowIfCancellationRequested()
-            let count = llama.CountTokens(inputs[i], options.AddSpecialTokens, false)
-            cancellationToken.ThrowIfCancellationRequested()
+            let count = counts[i]
             let rowResult = InvokeEmbed([]string{inputs[i]}, cancellationToken)
             cancellationToken.ThrowIfCancellationRequested()
             let vector = Finish(1, rowResult)[0]
@@ -804,14 +809,18 @@ IDisposable {
         if let rows = RowsWithInfo(vectors, result) {
             return rows
         }
-        guard let llama = backend as LlamaEmbedder else {
+        let counter = ResolveTokenCounter()
+        guard let countFn = counter else {
             return EmbeddingInformation.Wrap(vectors)
+        }
+        let counts = CountInputTokens(countFn, inputs, cancellationToken)
+        if let reused = TryReuseBatchWithCounts(vectors, counts, result.PromptTokens) {
+            return reused
         }
         let rows = [texts.Length]EmbeddingRow
         for i in 0 ... texts.Length {
             cancellationToken.ThrowIfCancellationRequested()
-            let count = llama.CountTokens(inputs[i], options.AddSpecialTokens, false)
-            cancellationToken.ThrowIfCancellationRequested()
+            let count = counts[i]
             let rowResult = await InvokeEmbedAsync([]string{inputs[i]}, cancellationToken).ConfigureAwait(false)
             cancellationToken.ThrowIfCancellationRequested()
             let vector = Finish(1, rowResult)[0]
@@ -821,6 +830,54 @@ IDisposable {
             rows[i] = EmbeddingRow(vector, EmbeddingInfo(count, rowResult.PromptTokens < count))
         }
         return rows
+    }
+
+    private func ResolveTokenCounter()((string, bool) -> int32)? {
+        if let llama = backend as LlamaEmbedder {
+            return (text, addSpecial) -> llama.CountTokens(text, addSpecial, false)
+        }
+        return FallbackTokenCounter
+    }
+
+    private func CountInputTokens(
+        countTokens(string, bool) -> int32,
+        inputs[]string,
+        cancellationToken CancellationToken
+    )[]int32 {
+        let counts = [inputs.Length]int32
+        for i in 0 ... inputs.Length {
+            cancellationToken.ThrowIfCancellationRequested()
+            counts[i] = countTokens(inputs[i], options.AddSpecialTokens)
+            cancellationToken.ThrowIfCancellationRequested()
+        }
+        return counts
+    }
+
+    internal func TryReuseBatchWithCounts(vectors[][]float32, counts[]int32, promptTokens int32)[]?EmbeddingRow {
+        if counts.Length != vectors.Length || promptTokens < 0 {
+            throw ContractError("reader_tokens", "The Cider backend returned inconsistent token accounting", 500)
+        }
+        var totalCount = 0L
+        for count in counts {
+            if count < 0 {
+                throw ContractError("reader_tokens", "The Cider backend returned inconsistent token accounting", 500)
+            }
+            totalCount += int64(count)
+        }
+        if int64(promptTokens) > totalCount {
+            throw ContractError("reader_tokens", "The Cider backend returned inconsistent token accounting", 500)
+        }
+        if vectors.Length == 1 {
+            return []EmbeddingRow{EmbeddingRow(vectors[0], EmbeddingInfo(counts[0], promptTokens < counts[0]))}
+        }
+        if int64(promptTokens) == totalCount {
+            let rows = [vectors.Length]EmbeddingRow
+            for i in 0 ... vectors.Length {
+                rows[i] = EmbeddingRow(vectors[i], EmbeddingInfo(counts[i], false))
+            }
+            return rows
+        }
+        return nil
     }
 
     private func InvokeEmbed(inputs[]string, cancellationToken CancellationToken) EmbeddingBatchResult {
