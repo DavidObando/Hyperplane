@@ -335,6 +335,10 @@ public class NumericsTests {
     public func SoftmaxIsStableForLargeLogits() {
         let p = Prob.Softmax([]float64{1000.0, 1000.0, -1000.0})
         Assert.Equal(0.5, p[0], 12)
+        // Dot64 SIMD lane overflow on cancelling extremes must fall back to sequential order instead of NaN.
+        let extremeA = []float64{1e308, 1e308, 1e308, 1e308, 1e308, 1e308}
+        let extremeB = []float64{1.0, -1.0, 1.0, -1.0, 1.0, -1.0}
+        Assert.Equal(0.0, VectorMath.Dot64(extremeA, extremeB))
         Assert.Equal(0.0, p[2], 12)
         for badTemp in[]float64{0.0, -1.0, Double.NaN, Double.PositiveInfinity} {
             Assert.Throws[ArgumentOutOfRangeException](() -> Prob.Softmax([]float64{1.0, 2.0}, badTemp))

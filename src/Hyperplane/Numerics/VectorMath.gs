@@ -93,6 +93,14 @@ public shared class VectorMath {
             s += sa[i] * sb[i]
             i += 1
         }
+        if !Double.IsFinite(s) {
+            // Fall back to sequential order if parallel lane sums overflowed on cancelling extremes.
+            var exact = 0.0
+            for j in 0 ... n {
+                exact += sa[j] * sb[j]
+            }
+            return exact
+        }
         return s
     }
 
