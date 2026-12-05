@@ -32,6 +32,29 @@ public class NumericsTests {
         let hugeModel = PlattCalibration.Fit(hugeShifted, targets)
         Assert.Equal(0.25, hugeModel.Probability(hugeOffset - 2.0), 5)
         Assert.Equal(0.75, hugeModel.Probability(hugeOffset + 2.0), 5)
+        // Unevenly populated shifted scores near 1e16 must preserve the centering offset accurately.
+        let unevenScores = []float64{
+            hugeOffset - 2.0,
+            hugeOffset - 2.0,
+            hugeOffset - 2.0,
+            hugeOffset - 2.0,
+            hugeOffset + 2.0,
+            hugeOffset + 2.0,
+            hugeOffset + 2.0,
+            hugeOffset + 2.0,
+            hugeOffset + 2.0,
+            hugeOffset + 2.0,
+            hugeOffset + 2.0,
+            hugeOffset + 2.0
+        }
+        let unevenTargets = []int32{0, 0, 0, 1, 0, 0, 1, 1, 1, 1, 1, 1}
+        let unevenModel = PlattCalibration.Fit(unevenScores, unevenTargets)
+        Assert.Equal(0.25, unevenModel.Probability(hugeOffset - 2.0), 5)
+        Assert.Equal(0.75, unevenModel.Probability(hugeOffset + 2.0), 5)
+        // Extreme finite scores with zero slope must not overflow (score - center) into 0 * -Infinity = NaN.
+        let extremeModel = PlattCalibration.Fit([]float64{1e308, 1e308, 1.1e308, 1.1e308}, []int32{0, 1, 0, 1})
+        Assert.Equal(0.0, extremeModel.Slope, 12)
+        Assert.Equal(0.5, extremeModel.Probability(-1e308), 12)
         // Balanced subnormal scores must not underflow span or std into NaN when the optimal slope is zero.
         let subnormal = []float64{0.0, 0.0, Double.Epsilon, Double.Epsilon}
         let subnormalModel = PlattCalibration.Fit(subnormal, []int32{0, 1, 0, 1})

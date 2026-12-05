@@ -33,7 +33,16 @@ public data class PlattModel(Slope float64, Intercept float64) {
             throw ArgumentException("Score must be finite")
         }
         if hasCenter {
-            return Prob.Sigmoid(Slope * (score - center) + centeredIntercept)
+            if Slope == 0.0 {
+                return Prob.Sigmoid(centeredIntercept)
+            }
+            let delta = score - center
+            let linear = if Double.IsFinite(delta) {
+                Slope * delta + centeredIntercept
+            } else {
+                (Slope * score - Slope * center) + centeredIntercept
+            }
+            return Prob.Sigmoid(linear)
         }
         return Prob.Sigmoid(Slope * score + Intercept)
     }
@@ -134,19 +143,19 @@ public shared class PlattCalibration {
         } else {
             (parameters[0] / uStd) / span
         }
-        let mean = mid + span * uMean
-        let centeredIntercept = parameters[1]
+        let center = mid
+        let centeredIntercept = parameters[1] - (parameters[0] / uStd) * uMean
         let intercept = if slope == 0.0 {
             centeredIntercept
         } else {
-            centeredIntercept - slope * mean
+            centeredIntercept - slope * center
         }
-        if !Double.IsFinite(slope) || !Double.IsFinite(intercept) || !Double.IsFinite(mean) || !Double.IsFinite(
+        if !Double.IsFinite(slope) || !Double.IsFinite(intercept) || !Double.IsFinite(center) || !Double.IsFinite(
             centeredIntercept
         ) {
             throw ArgumentException("Platt coefficients are not finite")
         }
-        return PlattModel.Centered(slope, intercept, mean, centeredIntercept)
+        return PlattModel.Centered(slope, intercept, center, centeredIntercept)
     }
 }
 

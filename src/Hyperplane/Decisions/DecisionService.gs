@@ -1613,6 +1613,14 @@ public class DecisionService {
             if !Double.IsFinite(c) || !Double.IsFinite(ci) {
                 throw InvalidDataException("Invalid Platt centering parameters")
             }
+            let expectedIntercept = if slope == 0.0 {
+                ci
+            } else {
+                ci - slope * c
+            }
+            if !Double.IsFinite(expectedIntercept) || expectedIntercept != intercept {
+                throw InvalidDataException("Invalid Platt centering parameters")
+            }
             center = c
             centeredIntercept = ci
         }

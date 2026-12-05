@@ -505,6 +505,29 @@ public class ScopedCalibrationTests {
             let reopened = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2), home)
             Assert.Null(Answer(reopened, Question(), Js.Parse("[1,0]"))["calibration_method"])
             Assert.Single(Directory.GetFiles(Path.Combine(home, "registry"), "*.invalid"))
+
+            // Legacy Platt records without center/centered_intercept still load cleanly,
+            // while inconsistent centering parameters are quarantined.
+            let legacy = Js.Parse(File.ReadAllText(path + ".saved"))!!.AsObject()
+            for entry in legacy["scoped"]!!.AsObject() {
+                let rec = entry.Value.AsObject()
+                rec.Remove("center")
+                rec.Remove("centered_intercept")
+            }
+            File.WriteAllText(path, Js.Write(legacy))
+            let legacyReopened = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2), home)
+            Assert.Equal("platt", Js.Str(Answer(legacyReopened, Question(), Js.Parse("[1,0]"))["calibration_method"]))
+
+            let tampered = Js.Parse(File.ReadAllText(path + ".saved"))!!.AsObject()
+            for entry in tampered["scoped"]!!.AsObject() {
+                let rec = entry.Value.AsObject()
+                rec["center"] = 0.0
+                rec["centered_intercept"] = 42.0
+            }
+            File.WriteAllText(path, Js.Write(tampered))
+            let tamperedReopened = DecisionService(HeadBundle.Heuristic(2), DeterministicEmbedder(2), home)
+            Assert.Null(Answer(tamperedReopened, Question(), Js.Parse("[1,0]"))["calibration_method"])
+            Assert.Equal(2, Directory.GetFiles(Path.Combine(home, "registry"), "*.invalid").Length)
         } finally {
             Directory.Delete(home, true)
         }
