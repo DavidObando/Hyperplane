@@ -4,11 +4,36 @@ import System
 import System.Collections.Generic
 import System.Threading
 
-// Binary probabilities use sigmoid(Slope * score + Intercept); target 1 is the positive class.
+// Binary probabilities use sigmoid(Slope * (score - center) + centeredIntercept), where
+// Intercept = centeredIntercept - Slope * center; target 1 is the positive class.
 public data class PlattModel(Slope float64, Intercept float64) {
+    private var center float64 = 0.0
+    private var centeredIntercept float64 = 0.0
+    private var hasCenter bool = false
+
+    internal prop Center float64 -> center
+    internal prop CenteredIntercept float64 -> if hasCenter {
+        centeredIntercept
+    } else {
+        Intercept
+    }
+
+    shared {
+        internal func Centered(slope float64, intercept float64, center float64, centeredIntercept float64) PlattModel {
+            let model = PlattModel(slope, intercept)
+            model.center = center
+            model.centeredIntercept = centeredIntercept
+            model.hasCenter = true
+            return model
+        }
+    }
+
     public func Probability(score float64) float64 {
         if !Double.IsFinite(score) {
             throw ArgumentException("Score must be finite")
+        }
+        if hasCenter {
+            return Prob.Sigmoid(Slope * (score - center) + centeredIntercept)
         }
         return Prob.Sigmoid(Slope * score + Intercept)
     }
@@ -110,15 +135,18 @@ public shared class PlattCalibration {
             (parameters[0] / uStd) / span
         }
         let mean = mid + span * uMean
+        let centeredIntercept = parameters[1]
         let intercept = if slope == 0.0 {
-            parameters[1]
+            centeredIntercept
         } else {
-            parameters[1] - slope * mean
+            centeredIntercept - slope * mean
         }
-        if !Double.IsFinite(slope) || !Double.IsFinite(intercept) {
+        if !Double.IsFinite(slope) || !Double.IsFinite(intercept) || !Double.IsFinite(mean) || !Double.IsFinite(
+            centeredIntercept
+        ) {
             throw ArgumentException("Platt coefficients are not finite")
         }
-        return PlattModel(slope, intercept)
+        return PlattModel.Centered(slope, intercept, mean, centeredIntercept)
     }
 }
 

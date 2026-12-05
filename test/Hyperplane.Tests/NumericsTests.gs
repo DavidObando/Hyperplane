@@ -13,11 +13,25 @@ public class NumericsTests {
         let model = PlattCalibration.Fit(scores, targets)
         Assert.Equal(0.25, model.Probability(-2), 5)
         Assert.Equal(0.75, model.Probability(2), 5)
-        // Shifted scores must be centered before optimization so L-BFGS converges instead of returning a flat model.
+        // Shifted scores must be centered through optimization and prediction without cancellation even at 1e16.
         let shifted = []float64{999998.0, 999998.0, 999998.0, 999998.0, 1000002.0, 1000002.0, 1000002.0, 1000002.0}
         let shiftedModel = PlattCalibration.Fit(shifted, targets)
         Assert.Equal(0.25, shiftedModel.Probability(999998.0), 5)
         Assert.Equal(0.75, shiftedModel.Probability(1000002.0), 5)
+        let hugeOffset = 1e16
+        let hugeShifted = []float64{
+            hugeOffset - 2.0,
+            hugeOffset - 2.0,
+            hugeOffset - 2.0,
+            hugeOffset - 2.0,
+            hugeOffset + 2.0,
+            hugeOffset + 2.0,
+            hugeOffset + 2.0,
+            hugeOffset + 2.0
+        }
+        let hugeModel = PlattCalibration.Fit(hugeShifted, targets)
+        Assert.Equal(0.25, hugeModel.Probability(hugeOffset - 2.0), 5)
+        Assert.Equal(0.75, hugeModel.Probability(hugeOffset + 2.0), 5)
         // Balanced subnormal scores must not underflow span or std into NaN when the optimal slope is zero.
         let subnormal = []float64{0.0, 0.0, Double.Epsilon, Double.Epsilon}
         let subnormalModel = PlattCalibration.Fit(subnormal, []int32{0, 1, 0, 1})
