@@ -94,7 +94,9 @@ internal data class ScopedCalibration(
     Intercept float64,
     Threshold float64?,
     Calibrated bool,
-    Report JsonObject
+    Report JsonObject,
+    Center float64? = nil,
+    CenteredIntercept float64? = nil
 )
 
 internal data class InlinePlan(
@@ -1113,6 +1115,8 @@ public class DecisionService {
         var temperature = r.Temperature
         var slope = 0.0
         var intercept = 0.0
+        var plattCenter float64? = nil
+        var plattCenteredIntercept float64? = nil
         if method == "temperature" {
             let classes = HashSet[int32](targets)
             var informative = false
@@ -1143,6 +1147,8 @@ public class DecisionService {
                 let fit = PlattCalibration.Fit(scores.ToArray(), binary.ToArray(), OperationScope.Token)
                 slope = fit.Slope
                 intercept = fit.Intercept
+                plattCenter = fit.Center
+                plattCenteredIntercept = fit.CenteredIntercept
             } catch (e ArgumentException) {
                 throw ContractError("calibration_labels", e.Message)
             }
@@ -1187,7 +1193,9 @@ public class DecisionService {
             intercept,
             nil,
             false,
-            report
+            report,
+            plattCenter,
+            plattCenteredIntercept
         )
         var selected float64? = nil
         if let target = targetAccuracy {
@@ -1254,7 +1262,9 @@ public class DecisionService {
             intercept,
             selected,
             calibrated,
-            report
+            report,
+            plattCenter,
+            plattCenteredIntercept
         )
         using let familyLock = OperationScope.Acquire(familyWriter)
         using let writer = OperationScope.Acquire(calibrationWriter)
@@ -1530,6 +1540,12 @@ public class DecisionService {
         o["temperature"] = record.Temperature
         o["slope"] = record.Slope
         o["intercept"] = record.Intercept
+        if record.Method == "platt" {
+            if let c = record.Center, let ci = record.CenteredIntercept {
+                o["center"] = c
+                o["centered_intercept"] = ci
+            }
+        }
         o["threshold"] = record.Threshold
         o["calibrated"] = record.Calibrated
         o["report"] = Js.Clone(record.Report)
@@ -1585,6 +1601,29 @@ public class DecisionService {
         if method == "platt" && (Js.Num(report["slope"]) != slope || Js.Num(report["intercept"]) != intercept) {
             throw InvalidDataException("Invalid Platt report")
         }
+        var center float64? = nil
+        var centeredIntercept float64? = nil
+        if o.ContainsKey("center") || o.ContainsKey("centered_intercept") {
+            if method != "platt" {
+                throw InvalidDataException("Invalid Platt centering parameters")
+            }
+            guard let c = Js.Num(Js.Get(o, "center")), let ci = Js.Num(Js.Get(o, "centered_intercept")) else {
+                throw InvalidDataException("Invalid Platt centering parameters")
+            }
+            if !Double.IsFinite(c) || !Double.IsFinite(ci) {
+                throw InvalidDataException("Invalid Platt centering parameters")
+            }
+            let expectedIntercept = if slope == 0.0 {
+                ci
+            } else {
+                ci - slope * c
+            }
+            if !Double.IsFinite(expectedIntercept) || expectedIntercept != intercept {
+                throw InvalidDataException("Invalid Platt centering parameters")
+            }
+            center = c
+            centeredIntercept = ci
+        }
         if threshold != nil && Js.Num(report["threshold"]) != threshold {
             throw InvalidDataException("Invalid threshold report")
         }
@@ -1608,7 +1647,9 @@ public class DecisionService {
             intercept,
             threshold,
             calibrated,
-            report.DeepClone().AsObject()
+            report.DeepClone().AsObject(),
+            center,
+            centeredIntercept
         )
     }
 
@@ -3756,7 +3797,12 @@ public class DecisionService {
         )
         if record.Method == "platt" {
             let score = logits[1] - logits[0]
-            let positive = PlattModel(record.Slope, record.Intercept).Probability(score)
+            let model = if let c = record.Center, let ci = record.CenteredIntercept {
+                PlattModel.Centered(record.Slope, record.Intercept, c, ci)
+            } else {
+                PlattModel(record.Slope, record.Intercept)
+            }
+            let positive = model.Probability(score)
             let mass = 1.0 - p[2]
             p[0] = mass * (1.0 - positive)
             p[1] = mass * positive
@@ -3805,6 +3851,12 @@ public class DecisionService {
             identity["temperature"] = record.Temperature
             identity["slope"] = record.Slope
             identity["intercept"] = record.Intercept
+            if record.Method == "platt" {
+                if let c = record.Center, let ci = record.CenteredIntercept {
+                    identity["center"] = c
+                    identity["centered_intercept"] = ci
+                }
+            }
             row["scorer_identity"] = CanonicalJson.Sha256(identity)
             row["calibration_method"] = record.Method
             row["calibration_threshold"] = if let t = threshold {

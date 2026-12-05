@@ -4,14 +4,17 @@ import System
 
 // Numerically stable probability primitives.
 public shared class Prob {
-    public func LogSumExp(x []float64) float64 {
+    public func LogSumExp(x[]float64) float64 {
         var m = Double.NegativeInfinity
         for v in x {
+            if Double.IsNaN(v) {
+                return Double.NaN
+            }
             if v > m {
                 m = v
             }
         }
-        if Double.IsNegativeInfinity(m) {
+        if Double.IsNegativeInfinity(m) || Double.IsPositiveInfinity(m) {
             return m
         }
         var s = 0.0
@@ -22,20 +25,22 @@ public shared class Prob {
     }
 
     // softmax(x / temperature).
-    public func Softmax(x []float64, temperature float64 = 1.0) []float64 {
-        let scaled = [x.Length]float64
-        for i in 0 ... x.Length {
-            scaled[i] = x[i] / temperature
+    public func Softmax(x[]float64, temperature float64 = 1.0)[]float64 {
+        if !Double.IsFinite(temperature) || temperature <= 0.0 {
+            throw ArgumentOutOfRangeException("temperature", "Temperature must be positive and finite")
         }
-        let lse = LogSumExp(scaled)
         let r = [x.Length]float64
         for i in 0 ... x.Length {
-            r[i] = Math.Exp(scaled[i] - lse)
+            r[i] = x[i] / temperature
+        }
+        let lse = LogSumExp(r)
+        for i in 0 ... x.Length {
+            r[i] = Math.Exp(r[i] - lse)
         }
         return r
     }
 
-    public func LogSoftmax(x []float64) []float64 {
+    public func LogSoftmax(x[]float64)[]float64 {
         let lse = LogSumExp(x)
         let r = [x.Length]float64
         for i in 0 ... x.Length {
@@ -112,21 +117,24 @@ public shared class Prob {
     }
 
     // Cross-entropy of softmax(logits) against an integer target.
-    public func CrossEntropy(logits []float64, target int32) float64 {
+    public func CrossEntropy(logits[]float64, target int32) float64 {
         return LogSumExp(logits) - logits[target]
     }
 
-    public func ArgMax(x []float64) int32 {
+    public func ArgMax(x[]float64) int32 {
+        if x.Length == 0 {
+            throw ArgumentException("Cannot compute ArgMax of an empty array")
+        }
         var best = 0
         for i in 1 ... x.Length {
-            if x[i] > x[best] {
+            if !Double.IsNaN(x[i]) && (Double.IsNaN(x[best]) || x[i] > x[best]) {
                 best = i
             }
         }
         return best
     }
 
-    public func Mean(x []float64) float64 {
+    public func Mean(x[]float64) float64 {
         var s = 0.0
         for v in x {
             s += v
@@ -135,7 +143,7 @@ public shared class Prob {
     }
 
     // Population standard deviation (numpy default ddof=0).
-    public func Std(x []float64) float64 {
+    public func Std(x[]float64) float64 {
         let m = Mean(x)
         var s = 0.0
         for v in x {
@@ -145,7 +153,7 @@ public shared class Prob {
     }
 
     // Quantile with linear interpolation (numpy default method).
-    public func Quantile(values []float64, q float64) float64 {
+    public func Quantile(values[]float64, q float64) float64 {
         let sorted = [values.Length]float64
         Array.Copy(values, sorted, values.Length)
         Array.Sort(sorted)
