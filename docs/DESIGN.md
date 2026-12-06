@@ -4,6 +4,15 @@ Hyperplane is a .NET port of the Vector Decision Model (VDM) ideas in
 [Venn](https://github.com/markrussinovich/venn-vdm). This document describes the concepts, the math of each
 primitive, and the boundaries of the library. Decisions and trade-offs are recorded in [`adr/`](adr).
 
+The December 4–6 refinements cover [boundary validation](adr/0008-fail-closed-boundary-validation.md),
+[custom field scorers](adr/0009-explicit-field-choice-scorers.md),
+[stable ridge solves](adr/0010-stable-ridge-solves.md),
+[centered Platt persistence](adr/0011-centered-platt-calibration.md),
+[cancellation and server lifetime](adr/0012-compositional-cancellation-and-server-lifetime.md),
+[snapshot reads and request batching](adr/0013-snapshot-reads-and-request-batching.md),
+[native packing capacity](adr/0014-native-packing-capacity-and-metadata.md) and
+[loaded native runtime identity](adr/0015-loaded-native-runtime-identity.md).
+
 ## 1. Concepts
 
 - **Reader.** A frozen embedding model that maps content (text, for the published profile) to a vector.
@@ -156,6 +165,10 @@ Platt requires exactly two options and fits sigmoid(slope × (logit[1] − logit
 target 1 names the second option. None targets are excluded from fitting, and the original none
 probability is preserved while the remaining mass is split between the two labels. Both classes and
 overlapping, varying finite scores are required; separated data has no finite unregularized optimum.
+Fits retain a centered representation to avoid large-offset cancellation. Scoped records persist optional
+`center` and `centered_intercept` together, verify their consistency with slope/intercept on load, and include
+them in calibrated scorer identity. Old uncentered records retain their original evaluation
+([ADR-0011](adr/0011-centered-platt-calibration.md)).
 
 Optional `target_accuracy` searches the fitting rows for the highest coverage at or above the requested
 empirical answered accuracy. Argmax ties favor the first column and equal-confidence rows are included
@@ -251,6 +264,8 @@ from the fitted/loaded identity, or if those claims were caller-supplied. Refit,
 `training_sha256`, `split_hashes` and `embedding_profile` before saving without verified provenance.
 Numerical training can differ across runtime/platform implementations, so the format is portable but does not
 promise bit-identical trained weights across different numerical environments.
+Refitting the same inputs after an upgrade can also change numerical parameters and family identity.
+Identity names the fitted artifact, not just the training inputs; compatible loading does not refit it.
 
 Native family answers and index-stream rows include `family_identity`, `family_provenance`, `scorer_type` and
 `scorer_identity`; Decisions API answers put these in both `hyperplane` and `venn` metadata. For a two-option
@@ -368,7 +383,10 @@ watchdog. A deliberately noncooperative probe verifies that timeout exits also r
   close but not identical, so `Hyperplane.Cider` defaults to an `experimental:` profile.
 - Indexes and stores are brute-force and in-memory or file-backed. Large-scale stores belong behind
   `IOutcomeStore` adapters.
-- Multi-vector "field" families are not implemented.
+- Built-in multi-vector "field" training is not implemented. Custom field families must bind an
+  `IFieldChoiceScorer`; scoring passes every field, rejects invalid K+1 logits and refuses single-vector
+  index rows rather than silently scoring only the first field
+  ([ADR-0009](adr/0009-explicit-field-choice-scorers.md)).
 - Training is single-machine CPU; residual fits on thousands of 768-d examples take minutes.
 
 ## 9. Packages and AOT
