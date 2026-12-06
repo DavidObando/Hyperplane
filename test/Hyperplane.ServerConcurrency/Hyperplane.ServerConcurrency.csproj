@@ -8,5 +8,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Hyperplane.Server/Hyperplane.Server.gsproj" />
+    <ProjectReference Include="../../src/Hyperplane.Cider/Hyperplane.Cider.gsproj" />
   </ItemGroup>
 </Project>

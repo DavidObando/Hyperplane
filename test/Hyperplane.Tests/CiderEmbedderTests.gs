@@ -5,6 +5,7 @@ import Cider.Native
 import Hyperplane
 import Hyperplane.Cider
 import System
+import System.Diagnostics
 import System.Globalization
 import System.IO
 import System.Linq
@@ -26,6 +27,17 @@ public class VulkanGgufFactAttribute : FactAttribute {
             Environment.GetEnvironmentVariable("HYPERPLANE_TEST_VULKAN_DEVICE")
         ) {
             Skip = "Set HYPERPLANE_TEST_GGUF and HYPERPLANE_TEST_VULKAN_DEVICE for native Vulkan tests"
+        }
+    }
+}
+
+public class NativeRuntimePairFactAttribute : FactAttribute {
+    public init() {
+        if String.IsNullOrEmpty(Environment.GetEnvironmentVariable("HYPERPLANE_TEST_GGUF")) || String.IsNullOrEmpty(
+            Environment.GetEnvironmentVariable("HYPERPLANE_TEST_RUNTIME_OLD")
+        ) ||
+            String.IsNullOrEmpty(Environment.GetEnvironmentVariable("HYPERPLANE_TEST_RUNTIME_NEW")) {
+            Skip = "Set HYPERPLANE_TEST_GGUF and HYPERPLANE_TEST_RUNTIME_OLD/NEW for runtime comparison"
         }
     }
 }
@@ -121,8 +133,8 @@ public class CiderEmbedderTests {
             Environment.SetEnvironmentVariable("CIDER_LLAMA_BACKEND", "vulkan")
             Environment.SetEnvironmentVariable("CIDER_LLAMA_DEVICE", "not-a-device")
             using let cpu = CiderEmbedder.FromGguf(path, device: LlamaDeviceOptions.ExplicitCpu(), nCtx: 128U)
-            Assert.False(cpu.ReaderIdentity!!.Complete)
-            Assert.True(Js.IsNull(cpu.ReaderIdentity!!.ToJson()["backend"]))
+            Assert.True(cpu.ReaderIdentity!!.Complete)
+            Assert.NotNull(cpu.ReaderIdentity!!.Backend)
             Assert.Equal("cpu", cpu.ReaderIdentity!!.Device)
             Assert.Equal(defaultReader.Profile, cpu.Profile)
             Assert.Equal(defaultReader.Provenance.ModelHash, cpu.Provenance.ModelHash)
@@ -159,8 +171,8 @@ public class CiderEmbedderTests {
                 nGpuLayers: 0,
                 nCtx: 128U
             )
-            Assert.False(gpu.ReaderIdentity!!.Complete)
-            Assert.True(Js.IsNull(gpu.ReaderIdentity!!.ToJson()["backend"]))
+            Assert.True(gpu.ReaderIdentity!!.Complete)
+            Assert.NotNull(gpu.ReaderIdentity!!.Backend)
             Assert.Contains(deviceName, gpu.ReaderIdentity!!.Device!!)
             Assert.Contains("/layers=-1", gpu.ReaderIdentity!!.Device!!)
             Assert.Equal(cpu.Profile, gpu.Profile)
@@ -197,8 +209,8 @@ public class CiderEmbedderTests {
             custom.NumberFormat.NegativeSign = "minus"
             CultureInfo.CurrentCulture = custom
             let second = NativeVulkanIdentity(path, device)
-            Assert.False(first.Complete)
-            Assert.True(Js.IsNull(first.ToJson()["backend"]))
+            Assert.True(first.Complete)
+            Assert.NotNull(first.Backend)
             Assert.Contains("/layers=-1", first.Device!!)
             Assert.Equal(Js.Write(first.ToJson()), Js.Write(second.ToJson()))
             Assert.Equal(EmbeddingKeys.ReaderKey(first, "example"), EmbeddingKeys.ReaderKey(second, "example"))
@@ -212,12 +224,49 @@ public class CiderEmbedderTests {
         return reader.ReaderIdentity!!
     }
 
+    private func NativeIdentityInProcess(model string, runtime string) JsonObject {
+        let start = ProcessStartInfo("dotnet")
+        start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "Hyperplane.ServerConcurrency.dll"))
+        start.ArgumentList.Add("--native-reader-identity")
+        start.ArgumentList.Add(model)
+        start.ArgumentList.Add(runtime)
+        start.UseShellExecute = false
+        start.RedirectStandardOutput = true
+        start.RedirectStandardError = true
+        using let process = Process.Start(start)!!
+        try {
+            let output = process.StandardOutput.ReadToEndAsync()
+            let error = process.StandardError.ReadToEndAsync()
+            Assert.True(process.WaitForExit(60000))
+            Assert.True(process.ExitCode == 0, error.GetAwaiter().GetResult())
+            return Js.Obj(Js.Parse(output.GetAwaiter().GetResult().Trim()))!!
+        } finally {
+            if !process.HasExited {
+                process.Kill(true)
+            }
+        }
+    }
+
+    @NativeRuntimePairFact
+    public func DifferentLoadedRuntimePackagesProduceCompleteDistinctReaderIdentities() {
+        let model = Environment.GetEnvironmentVariable("HYPERPLANE_TEST_GGUF")!!
+        let oldRuntime = Environment.GetEnvironmentVariable("HYPERPLANE_TEST_RUNTIME_OLD")!!
+        let newRuntime = Environment.GetEnvironmentVariable("HYPERPLANE_TEST_RUNTIME_NEW")!!
+        let old = NativeIdentityInProcess(model, oldRuntime)
+        let current = NativeIdentityInProcess(model, newRuntime)
+        Assert.True(Js.Bool(old["complete"]) ?? false)
+        Assert.True(Js.Bool(current["complete"]) ?? false)
+        Assert.Equal(Js.Str(old["model_digest"]), Js.Str(current["model_digest"]))
+        Assert.Equal(Js.Str(old["device"]), Js.Str(current["device"]))
+        Assert.NotEqual(Js.Str(old["backend"]), Js.Str(current["backend"]))
+    }
+
     @GgufFact
     public func NativeIdentityTracksActualPlacement() {
         let path = Environment.GetEnvironmentVariable("HYPERPLANE_TEST_GGUF")!!
         let first = NativeCpuIdentity(path)
-        Assert.False(first.Complete)
-        Assert.True(Js.IsNull(first.ToJson()["backend"]))
+        Assert.True(first.Complete)
+        Assert.NotNull(first.Backend)
         Assert.Equal("cpu", first.Device)
         Assert.Equal(Js.Write(first.ToJson()), Js.Write(NativeCpuIdentity(path).ToJson()))
         if let deviceName = Environment.GetEnvironmentVariable("HYPERPLANE_TEST_VULKAN_DEVICE") {
@@ -226,12 +275,69 @@ public class CiderEmbedderTests {
             opts.TruncateToContext = true
             using let native = LlamaEmbedder(path, nCtx: 128U, nBatch: 128U, device: device)
             using let gpu = CiderEmbedder(native, nil, false, nil, nil, nil, opts, false, 128)
-            Assert.False(gpu.ReaderIdentity!!.Complete)
-            Assert.True(Js.IsNull(gpu.ReaderIdentity!!.ToJson()["backend"]))
+            Assert.True(gpu.ReaderIdentity!!.Complete)
+            Assert.NotNull(gpu.ReaderIdentity!!.Backend)
             Assert.NotEqual(
                 EmbeddingKeys.ReaderKey(first, "example"),
                 EmbeddingKeys.ReaderKey(gpu.ReaderIdentity!!, "example")
             )
+        }
+    }
+
+    @GgufFact
+    public func IdentifiedNativeReadersReusePersistentEmbeddings() {
+        let path = Environment.GetEnvironmentVariable("HYPERPLANE_TEST_GGUF")!!
+        let directory = Path.Combine(Path.GetTempPath(), "native-reader-cache-" + Guid.NewGuid().ToString("N"))
+        try {
+            using let first = CiderEmbedder.FromGguf(path, device: LlamaDeviceOptions.ExplicitCpu(), nCtx: 128U)
+            let firstCache = CachedEmbedder(first, directory: directory)
+            Assert.True(firstCache.PersistsToDisk)
+            let expected = firstCache.Embed([]string{"native cache example"})[0]
+            Assert.Equal(1L, firstCache.Misses)
+
+            using let second = CiderEmbedder.FromGguf(path, device: LlamaDeviceOptions.ExplicitCpu(), nCtx: 128U)
+            let secondCache = CachedEmbedder(second, directory: directory)
+            Assert.True(secondCache.PersistsToDisk)
+            Assert.Equal(expected, secondCache.Embed([]string{"native cache example"})[0])
+            Assert.Equal(1L, secondCache.Hits)
+            Assert.Equal(0L, secondCache.Misses)
+        } finally {
+            if Directory.Exists(directory) {
+                Directory.Delete(directory, true)
+            }
+        }
+    }
+
+    @GgufFact
+    public func IdentifiedNativeReaderPersistsTextFittedFamily() {
+        let path = Environment.GetEnvironmentVariable("HYPERPLANE_TEST_GGUF")!!
+        let home = Path.Combine(Path.GetTempPath(), "native-reader-family-" + Guid.NewGuid().ToString("N"))
+        try {
+            using let reader = CiderEmbedder.FromGguf(path, device: LlamaDeviceOptions.ExplicitCpu(), nCtx: 128U)
+            let service = DecisionService(HeadBundle.Heuristic(reader.Profile.Dimensions), reader, home)
+            let examples = JsonArray()
+            for i in 0 ... 30 {
+                let row = JsonObject()
+                row["state"] = "measurement $i"
+                row["value"] = float64(i)
+                Js.Add(examples, row)
+            }
+            let body = JsonObject()
+            body["objective"] = "regress"
+            body["form"] = "kernel_ridge"
+            body["target"] = "value"
+            body["examples"] = examples
+            body["alphas"] = Js.Parse("[1]")
+            body["gammas"] = Js.Parse("[1]")
+            body["cv"] = Js.Parse("{\"folds\":2,\"repeats\":1}")
+            let report = service.RegisterFamily("native", body)
+            Assert.Equal(Js.Write(reader.ReaderIdentity!!.ToJson()), Js.Write(report["reader_identity"]))
+            let reopened = DecisionService(HeadBundle.Heuristic(reader.Profile.Dimensions), reader, home)
+            Assert.Equal(Js.Str(report["identity"]), reopened.Family("native")!!.Identity)
+        } finally {
+            if Directory.Exists(home) {
+                Directory.Delete(home, true)
+            }
         }
     }
 
@@ -805,8 +911,8 @@ public class CiderEmbedderTests {
         let path = Environment.GetEnvironmentVariable("HYPERPLANE_TEST_GGUF")!!
         let device = LlamaDeviceOptions.ExplicitCpu()
         using let large = CiderEmbedder.FromGguf(path, device, nCtx: 128U, maxSequencesPerBatch: 8)
-        Assert.False(large.ReaderIdentity!!.Complete)
-        Assert.True(Js.IsNull(large.ReaderIdentity!!.ToJson()["backend"]))
+        Assert.True(large.ReaderIdentity!!.Complete)
+        Assert.NotNull(large.ReaderIdentity!!.Backend)
         Assert.StartsWith("packing=8/capability=", Js.Str(large.ReaderIdentity!!.ToJson()["backend_configuration"])!!)
         using let smallBackend = LlamaEmbedder(path, nCtx: 128U, nBatch: 32U, device: device)
         let options = EmbeddingOptions()
@@ -815,8 +921,8 @@ public class CiderEmbedderTests {
         let error = Assert.Throws[ArgumentException](() -> CiderEmbedder(smallBackend, options: options))
         Assert.Equal("nativeBatchSize", error.ParamName)
         using let small = CiderEmbedder(smallBackend, nil, false, nil, nil, nil, options, false, 32)
-        Assert.False(small.ReaderIdentity!!.Complete)
-        Assert.True(Js.IsNull(small.ReaderIdentity!!.ToJson()["backend"]))
+        Assert.True(small.ReaderIdentity!!.Complete)
+        Assert.NotNull(small.ReaderIdentity!!.Backend)
         Assert.StartsWith("packing=8/capability=", Js.Str(small.ReaderIdentity!!.ToJson()["backend_configuration"])!!)
         var text = ""
         let native = (large.Backend as LlamaEmbedder)!!

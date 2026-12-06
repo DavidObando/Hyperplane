@@ -580,6 +580,7 @@ IDisposable {
             var capability bool? = nil
             var resolvedCapacity EmbeddingCapacity? = probedResult?.Capacity ?? suppliedCapacity
             if let llama = backend as LlamaEmbedder {
+                backendName = NativeRuntimeFingerprint.Capture()
                 capability = llama.SupportsMultiSequenceEvaluation
                 let placement = llama.Placement
                 // Always keep per-input context distinct from aggregate native context storage.
