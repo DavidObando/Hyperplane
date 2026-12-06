@@ -505,6 +505,13 @@ Built-in registered families expose a deterministic `Identity`, training digest 
 metadata identifies both the family and the actual scorer, including generic fallback. Legacy families remain
 usable with unknown training provenance; custom families do not acquire one automatically. New service-fitted
 families bind the reader and prompt; older identities without that binding remain usable but cannot verify them.
+
+A family identity describes the fitted artifact, not just its inputs. Refitting identical inputs after an upgrade
+can change numerical parameters and the identity. In an observed refit from 0.1.26 to 0.1.58, weights shifted
+by about 1e-10 and Platt calibration parameters by about 1e-7, while answers agreed to four digits. Host-managed
+caches or manifests keyed by identity should treat a refit as a new artifact. Loading a compatible saved family
+does not refit it.
+
 Native family-backed
 `Noul` scorer identity also includes its effective generic choice temperature. The in-memory `FamilyHistory`
 exposes verifiable event links for current fitted families and reconstructs them on reload.
