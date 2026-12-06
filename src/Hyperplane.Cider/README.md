@@ -139,8 +139,11 @@ from that exact evaluation. Row count, nonnegative original/effective counts, ef
 and aggregate effective token totals are validated (`reader_tokens`). No context-limit or aggregate-only
 heuristics are used. Cancellation is forwarded and checked before returning any result.
 
-If `RowTokens` is nil, a native `LlamaEmbedder` falls back to literal per-row tokenization and
-single-row evaluation to recover exact truncation metadata. Other backends retain the already computed
+If `RowTokens` is nil, a native `LlamaEmbedder` counts each literal prefixed input with the configured
+special-token policy. It reuses the batch vectors when one row makes truncation unambiguous, or when
+the aggregate effective count equals the sum of original row counts (no truncation). Ambiguous multi-row
+truncation falls back to single-row evaluation to pair vectors with exact metadata
+([ADR-0014](../../docs/adr/0014-native-packing-capacity-and-metadata.md)). Other backends retain the already computed
 vectors with unknown (`nil`) information, even if they implement token counting: their aggregate totals
 do not prove per-row truncation. Strict mode rejects oversized native inputs rather than returning a truncated row. Cider
 retains the head of truncated inputs; tail-preserving policies are not provided here.

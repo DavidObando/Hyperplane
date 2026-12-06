@@ -103,6 +103,7 @@ and [pointwise ranking of unseen candidates](src/Hyperplane/README.md#pointwise-
    hand-written gradients, L-BFGS and AdamW in float64, and persists weights with SHA-256 checks.
 
 Read [`docs/DESIGN.md`](docs/DESIGN.md) for the math and [`docs/adr`](docs/adr) for the decisions behind it.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development checks and when changes require an ADR.
 
 ### Operational bounds and recovery
 

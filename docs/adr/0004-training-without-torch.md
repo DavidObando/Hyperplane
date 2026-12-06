@@ -30,6 +30,13 @@ Gram matrix. Training/CV/optimizer loops cooperatively check cancellation before
 L-BFGS requires finite initial objectives/gradients and safely rejects nonfinite trials. Temperature fitting
 permits negative-infinity class masks, but requires finite unmasked logits and skips zero-probability terms.
 
+Refinement recorded 2026-12-06: [ADR-0010](0010-stable-ridge-solves.md) records stable ridge fallback and
+[ADR-0011](0011-centered-platt-calibration.md) records centered Platt persistence. Seeded fits are not a
+promise of identical artifacts across releases or platforms: arithmetic/reduction changes can alter
+weights, calibration parameters and content-derived family identity. Treat a refit as a new artifact;
+loading a compatible saved family does not refit it
+([source](https://github.com/DavidObando/Hyperplane/commit/b7cdab5)).
+
 ## Consequences
 
 - No ML runtime dependency; the core stays AOT compatible.

@@ -24,6 +24,12 @@ numbers as Venn to be a faithful port.
   `calibrated: false`.
 - An optional test runs against the real head when `HYPERPLANE_VENN1_DIR` is set.
 
+Refinement recorded 2026-12-05: downloads validate the complete staged/existing artifact set before
+replacing live files, using unique staging files and cleanup on failure
+([PR #92](https://github.com/DavidObando/Hyperplane/pull/92),
+[ADR-0008](0008-fail-closed-boundary-validation.md)). Publication is per-file replacement, not an atomic
+whole-directory transaction.
+
 ## Consequences
 
 - Parity is testable in CI without network access, using a tiny synthetic head.
