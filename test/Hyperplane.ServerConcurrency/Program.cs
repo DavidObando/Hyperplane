@@ -2,8 +2,19 @@ using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
 using System.Text.Json.Nodes;
+using Cider.Native;
 using Hyperplane;
+using Hyperplane.Cider;
 using Hyperplane.Server;
+
+if (args is ["--native-reader-identity", var modelPath, var runtimePath])
+{
+    var device = LlamaDeviceOptions.ExplicitCpu();
+    device.NativeLibraryPath = Path.GetFullPath(runtimePath);
+    using var reader = CiderEmbedder.FromGguf(Path.GetFullPath(modelPath), device: device, nCtx: 128);
+    Console.WriteLine(reader.ReaderIdentity!.ToJson().ToJsonString());
+    return;
+}
 
 if (args is ["--reader-key", var backend])
 {

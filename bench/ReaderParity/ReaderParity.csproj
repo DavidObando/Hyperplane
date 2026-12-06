@@ -9,7 +9,7 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Hyperplane.Cider/Hyperplane.Cider.gsproj" />
     <PackageDownload Include="Cider.Native.Runtime.$([System.Runtime.InteropServices.RuntimeInformation]::RuntimeIdentifier)"
-                     Version="[0.1.52]" Condition="'$(CiderUseBundledLlamaRuntime)' != 'false'" />
+                     Version="[0.1.55]" Condition="'$(CiderUseBundledLlamaRuntime)' != 'false'" />
     <InternalsVisibleTo Include="Hyperplane.Tests" />
   </ItemGroup>
 </Project>

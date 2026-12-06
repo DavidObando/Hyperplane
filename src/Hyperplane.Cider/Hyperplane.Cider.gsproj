@@ -21,8 +21,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Cider.NET" Version="0.1.52" />
-    <PackageReference Include="Cider.Native" Version="0.1.52" />
+    <PackageReference Include="Cider.NET" Version="0.1.55" />
+    <PackageReference Include="Cider.Native" Version="0.1.55" />
   </ItemGroup>
 
   <ItemGroup>

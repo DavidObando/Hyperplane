@@ -5,11 +5,21 @@ using System.Reflection;
 using System.Text.Json.Nodes;
 using Hyperplane;
 
+if (args is ["--native-reader-identity", var modelPath, var runtimePath])
+{
+    var device = Cider.Native.LlamaDeviceOptions.ExplicitCpu();
+    device.NativeLibraryPath = Path.GetFullPath(runtimePath);
+    using var reader = Hyperplane.Cider.CiderEmbedder.FromGguf(Path.GetFullPath(modelPath), device: device, nCtx: 128);
+    var identity = reader.ReaderIdentity!;
+    Console.WriteLine(Js.Write(identity.ToJson()));
+    return identity.Complete ? 0 : 1;
+}
+
 if (args.Length > 0)
 {
     if (args[0] is "--help" or "-h")
     {
-        Console.WriteLine("Usage: Hyperplane.AotSmoke");
+        Console.WriteLine("Usage: Hyperplane.AotSmoke [--native-reader-identity <model> <runtime>]");
         return 0;
     }
     Console.Error.WriteLine($"Unknown argument: {args[0]}");

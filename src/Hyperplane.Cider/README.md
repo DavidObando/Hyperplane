@@ -50,10 +50,9 @@ let options = EmbeddingOptions()
 using let reader = CiderEmbedder(backend, nil, false, nil, nil, nil, options, true, 512)
 ```
 
-`nativeBatchSize` is an assertion, not a value discovered from the backend. In Cider 0.1.34 the native
-library's build identity is unavailable, so supplying it does not make `ReaderIdentity` complete or enable
-persistent caching; `CachedEmbedder(..., directory: path).PersistsToDisk` reports `false` and the cache stays
-in memory. A complete identity is required before the cache uses the supplied directory.
+`nativeBatchSize` is an assertion, not a value discovered from the backend. It can complete the reader identity
+when the other provenance is available. `CachedEmbedder(..., directory: path).PersistsToDisk` reports whether
+the identity is complete enough to use the supplied directory.
 
 Any other backend works too: `CiderEmbedder(backend)` wraps an existing `IEmbeddingBackend` (for example a shared
 `LlamaCppBackend`) without taking ownership unless `ownsBackend: true`. Ownership transfers on constructor
@@ -88,16 +87,17 @@ truncation, literal prompt prefix and special-token setting. For non-SHA-256 opa
 is the SHA-256 of that opaque value. It never uses the model path. `assertVenn1` changes the asserted profile,
 not the identity, and does not establish parity with the PyTorch reader.
 
-With Cider 0.1.34, the adapter cannot read a version or build commit from the loaded `libllama`: Cider exposes
-its expected llama.cpp revision as a managed compile-time constant, not the identity of the native library
-that was actually loaded. The adapter therefore leaves `ReaderIdentity.backend` unset for native readers rather
-than treating the managed Cider or runtime-package version as native provenance. Such identities are
-incomplete; `CachedEmbedder` keeps them in memory only and never reuses a persistent disk cache, and verified
-persistent family storage rejects fitted families carrying one. Previously saved identities using the
-`cider-native-<version>/llama.cpp/...` format are also treated as unverifiable and rejected during family
-loading. Packed native readers still include their sequence cap and capability in `backend_configuration`,
-so those settings remain separated without asserting a native build identity. A future Cider API exposing
-loaded-library build identity can safely populate this field.
+With Cider 0.1.55, the adapter snapshots the loaded runtime through `LlamaRuntime.Identity()`. The native backend
+identity includes the ggml commit, the llama.cpp build when known, and a fingerprint of the reported versions and
+SHA-256 hashes of the core libraries and registered backend modules. It does not contain library
+paths, and backend enumeration order does not change it. Hashes describe the files at the reported paths when the
+identity is captured; they cannot prove that a file was not replaced after it was loaded.
+
+If the loaded runtime cannot report a ggml commit, its backend registry is unavailable, or any required library
+path is unavailable or unreadable, `ReaderIdentity.backend` remains unset. Such identities are incomplete:
+`CachedEmbedder` stays in memory and persistent text-fitted family storage rejects them. Previously saved
+identities using the `cider-native-<version>/llama.cpp/...` format are also treated as unverifiable and rejected
+during family loading. Packed native readers include their sequence cap and capability in `backend_configuration`.
 
 `FromGguf` knows its batch size. With an explicitly constructed `LlamaEmbedder`, the nine-argument
 `CiderEmbedder` constructor accepts `nativeBatchSize` as a caller assertion matching the native `nBatch`.
@@ -132,7 +132,7 @@ truncation does not establish exact parity with SentenceTransformers. `DecisionS
 each input text to 1..32768 UTF-16 code units.
 
 `EmbedWithInfo` / `EmbedWithInfoAsync` return `EmbeddingRow` values with `Vector` and optional `Info`.
-With published Cider 0.1.34, `Info.TokenCount` is the original token count including the
+Since Cider 0.1.34, `Info.TokenCount` is the original token count including the
 configured prompt prefix and special tokens, before truncation; `Info.Truncated` reports whether tokens
 were actually removed. Both information APIs make one batch request and consume ordered `RowTokens`
 from that exact evaluation. Row count, nonnegative original/effective counts, effective <= original,
@@ -263,8 +263,8 @@ measurement is not evidence that other quantizations, devices, texts or decision
 
 ## Native runtime
 
-`FromGguf` uses Cider.Native 0.1.52, which needs libllama. Explicitly reference
-`Cider.Native.Runtime.<rid>` version `0.1.52` for each deployed RID (`linux-x64`, `linux-arm64`,
+`FromGguf` uses Cider.Native 0.1.55, which needs libllama. Explicitly reference
+`Cider.Native.Runtime.<rid>` version `0.1.55` for each deployed RID (`linux-x64`, `linux-arm64`,
 `linux-musl-*`, `win-x64`, `win-arm64`, `osx-*`): automatic transitive download can be missed on the first
 restore, and a warning is not evidence of a matching runtime. This repository's native tests and throughput
 harness explicitly download the matching host runtime. See Cider.Native's README to supply your own build

@@ -9,7 +9,7 @@ Measured 2026-11-26 on Ubuntu 26.04, x86-64, Intel Core i7-13800H CPU for **both
 | Head | `markrussinovich/venn-1` revision `e618a6919e5a15c6ced46c9874424363c2955283`; weights SHA-256 `03c62c7fbc5f5d6b49e171084c9b64291a1201b4cf967b5abbc9ebcfa3137aa9`, config SHA-256 `bc0a852fd28ff2112e32be26e40b7f5ce1b2429feb2a8c992ac81fe8e16024f1` |
 | Reference execution | Python 3.14.4, PyTorch 2.15.0+cpu, SentenceTransformers 6.3.0, Transformers 5.24.1, tokenizers 0.23.3, torchvision 0.29.2+cpu, NumPy 2.5.5; float32 model, batch size 1, `OMP_NUM_THREADS=4`, vision/audio disabled |
 | GGUF execution (measured) | Hyperplane.Cider and Cider.Native 0.1.33, bundled llama.cpp b12110, `LlamaDeviceOptions.Cpu()`, `assertVenn1: true`, auto pooling resolved to mean, 2048 context and batch, truncation enabled; .NET 10.0.15 / SDK 10.0.404 |
-| GGUF execution (current runner) | Cider.Native 0.1.52, bundled llama.cpp b12977, `LlamaDeviceOptions.ExplicitCpu()` by default; the other reader settings remain the same |
+| GGUF execution (current runner) | Cider.Native 0.1.55, bundled llama.cpp b12977, `LlamaDeviceOptions.ExplicitCpu()` by default; the other reader settings remain the same |
 | Prompt | SentenceTransformers `Classification`; Cider prefix exactly `task: classification \| query: ` |
 
 `cases.json` (SHA-256 `81a4ef5cb448d84a2e97522a3b23cfa199bd55dc70fa1edb1b24596d0c71b2dc`)
