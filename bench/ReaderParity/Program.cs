@@ -4,9 +4,9 @@ using Cider;
 using Cider.Native;
 using Hyperplane;
 using Hyperplane.Cider;
+using Hyperplane.ReaderParity;
 
-if (args.Length != 4)
-    throw new ArgumentException("Usage: ReaderParity <gguf> <head-dir> <cases.json> <reference-vectors.json>");
+var device = ReaderParityArguments.Device(args);
 
 var cases = JsonSerializer.Deserialize<Case[]>(File.ReadAllText(args[2]),
     new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
@@ -24,13 +24,13 @@ foreach (var (file, expected) in new[] {
 }
 
 // Ownership transfers to CiderEmbedder even when construction fails.
-var backend = new LlamaEmbedder(args[0], nCtx: 2048, nBatch: 2048,
-    device: LlamaDeviceOptions.Cpu());
+var backend = new LlamaEmbedder(Path.GetFullPath(args[0]), nCtx: 2048, nBatch: 2048,
+    device: device);
 using var reader = new CiderEmbedder(backend, assertVenn1: true,
     options: new EmbeddingOptions { TruncateToContext = true }, ownsBackend: true);
 var actual = reader.Embed(texts);
 var bundle = HeadBundle.Load(args[1]);
-Console.WriteLine($"profile={reader.Profile.Id}; pooling={reader.Provenance.Pooling}; model_hash={reader.Provenance.ModelHash}");
+Console.WriteLine($"profile={reader.Profile.Id}; pooling={reader.Provenance.Pooling}; model_hash={reader.Provenance.ModelHash}; device={reader.ReaderIdentity?.Device}");
 var cosines = actual.Zip(reference, (a, b) =>
     a.Zip(b, (x, y) => (double)x * y).Sum() /
     Math.Sqrt(a.Sum(x => (double)x * x) * b.Sum(x => (double)x * x))).ToArray();
