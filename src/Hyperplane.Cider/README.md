@@ -87,7 +87,7 @@ truncation, literal prompt prefix and special-token setting. For non-SHA-256 opa
 is the SHA-256 of that opaque value. It never uses the model path. `assertVenn1` changes the asserted profile,
 not the identity, and does not establish parity with the PyTorch reader.
 
-With Cider 0.1.55, the adapter snapshots the loaded runtime through `LlamaRuntime.Identity()`. The native backend
+Since Cider 0.1.55, the adapter snapshots the loaded runtime through `LlamaRuntime.Identity()`. The native backend
 identity includes the ggml commit, the llama.cpp build when known, and a fingerprint of the reported versions and
 SHA-256 hashes of the core libraries and registered backend modules. It does not contain library
 paths, and backend enumeration order does not change it. Hashes describe the files at the reported paths when the
@@ -266,8 +266,8 @@ measurement is not evidence that other quantizations, devices, texts or decision
 
 ## Native runtime
 
-`FromGguf` uses Cider.Native 0.1.55, which needs libllama. Explicitly reference
-`Cider.Native.Runtime.<rid>` version `0.1.55` for each deployed RID (`linux-x64`, `linux-arm64`,
+`FromGguf` uses Cider.Native 0.1.59, which needs libllama. Explicitly reference
+`Cider.Native.Runtime.<rid>` version `0.1.59` for each deployed RID (`linux-x64`, `linux-arm64`,
 `linux-musl-*`, `win-x64`, `win-arm64`, `osx-*`): automatic transitive download can be missed on the first
 restore, and a warning is not evidence of a matching runtime. This repository's native tests and throughput
 harness explicitly download the matching host runtime. See Cider.Native's README to supply your own build
