@@ -11,6 +11,9 @@
   <Folder Name="/Docs/">
     <File Path="docs/DESIGN.md" />
   </Folder>
+  <Folder Name="/samples/">
+    <Project Path="samples/Dispatch/Dispatch.csproj" Type="C#" />
+  </Folder>
   <Folder Name="/src/">
     <Project Path="src/Hyperplane/Hyperplane.gsproj" Type="C#" />
     <Project Path="src/Hyperplane.Cider/Hyperplane.Cider.gsproj" Type="C#" />

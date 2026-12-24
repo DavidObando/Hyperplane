@@ -286,7 +286,12 @@ public class CachedEmbedderTests {
             let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
             try {
                 let reader = InformedReader()
-                let cache = CachedEmbedder(reader, capacity: 1, directory: directory, allowLegacyProfileKeys: true)
+                let cache = CachedEmbedder.Borrowed(
+                    reader,
+                    capacity: 1,
+                    directory: directory,
+                    allowLegacyProfileKeys: true
+                )
                 cache.EmbedWithInfo([]string{"a", "b"})
                 let rows = if asynchronous {
                     cache.EmbedWithInfoAsync([]string{"a", "b", "a"}).GetAwaiter().GetResult()
@@ -317,7 +322,12 @@ public class CachedEmbedderTests {
             let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
             try {
                 let reader = InformedReader()
-                let cache = CachedEmbedder(reader, capacity: 1, directory: directory, allowLegacyProfileKeys: true)
+                let cache = CachedEmbedder.Borrowed(
+                    reader,
+                    capacity: 1,
+                    directory: directory,
+                    allowLegacyProfileKeys: true
+                )
                 cache.EmbedWithInfo([]string{"hi"})
                 let initial = cache.EmbedWithInfo([]string{"unknown"})[0]
                 let rows = if asynchronous {
@@ -343,7 +353,12 @@ public class CachedEmbedderTests {
             let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
             try {
                 let reader = CountingReader()
-                let cache = CachedEmbedder(reader, capacity: 1, directory: directory, allowLegacyProfileKeys: true)
+                let cache = CachedEmbedder.Borrowed(
+                    reader,
+                    capacity: 1,
+                    directory: directory,
+                    allowLegacyProfileKeys: true
+                )
                 cache.Embed([]string{"a", "b"})
                 let rows = if asynchronous {
                     cache.EmbedAsync([]string{"a", "b", "a"}).GetAwaiter().GetResult()
@@ -369,7 +384,7 @@ public class CachedEmbedderTests {
         let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
         try {
             let reader = InformedReader()
-            let cache = CachedEmbedder(reader, capacity: 1, directory: directory, allowLegacyProfileKeys: true)
+            let cache = CachedEmbedder.Borrowed(reader, capacity: 1, directory: directory, allowLegacyProfileKeys: true)
             let initial = cache.EmbedWithInfo([]string{"a"})[0]
             let path = Path.Combine(directory, EmbeddingKeys.Key(reader.Profile, "a") + ".embedding-true-complete")
             let upgrades = List[EmbeddingRow]()
@@ -412,7 +427,12 @@ public class CachedEmbedderTests {
         let locked = List[FileStream]()
         try {
             let reader = InformedReader()
-            let cache = CachedEmbedder(reader, capacity: 65536, directory: directory, allowLegacyProfileKeys: true)
+            let cache = CachedEmbedder.Borrowed(
+                reader,
+                capacity: 65536,
+                directory: directory,
+                allowLegacyProfileKeys: true
+            )
             let initial = cache.EmbedWithInfo([]string{"hi", "ok"})
             for text in[]string{"hi", "ok"} {
                 let path = Path.Combine(
@@ -459,7 +479,12 @@ public class CachedEmbedderTests {
         let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
         try {
             let reader = InformedReader(65536)
-            let cache = CachedEmbedder(reader, capacity: 65536, directory: directory, allowLegacyProfileKeys: true)
+            let cache = CachedEmbedder.Borrowed(
+                reader,
+                capacity: 65536,
+                directory: directory,
+                allowLegacyProfileKeys: true
+            )
             let initial = cache.EmbedWithInfo([]string{"hi"})[0]
             let key = EmbeddingKeys.Key(reader.Profile, "hi")
             let vector = [65536]float32
@@ -500,7 +525,7 @@ public class CachedEmbedderTests {
                 let directory = Path.Combine(Environment.CurrentDirectory, "cache-test-" + Guid.NewGuid().ToString("N"))
                 try {
                     let reader = InformedReader()
-                    let cache = CachedEmbedder(
+                    let cache = CachedEmbedder.Borrowed(
                         reader,
                         capacity: 65536,
                         directory: directory,
@@ -564,7 +589,7 @@ public class CachedEmbedderTests {
                         directory,
                         EmbeddingKeys.Key(reader.Profile, "ok") + ".embedding-false-complete"
                     )
-                    let cache = CachedEmbedder(
+                    let cache = CachedEmbedder.Borrowed(
                         reader,
                         capacity: 65536,
                         directory: directory,
@@ -651,7 +676,12 @@ public class CachedEmbedderTests {
                     allowLegacyProfileKeys: true
                 ).EmbedWithInfo([]string{"hi"})
                 let path = Path.Combine(directory, EmbeddingKeys.Key(reader.Profile, "hi") + ".embedding-true-complete")
-                let cache = CachedEmbedder(reader, capacity: 65536, directory: directory, allowLegacyProfileKeys: true)
+                let cache = CachedEmbedder.Borrowed(
+                    reader,
+                    capacity: 65536,
+                    directory: directory,
+                    allowLegacyProfileKeys: true
+                )
                 reader.ProfileAccesses = 0
                 reader.OnProfile = () -> {
                     if reader.ProfileAccesses == 4 {
@@ -729,7 +759,7 @@ public class CachedEmbedderTests {
     public func VectorBatchesDeduplicateHitsAndKeepTheirLruRecency() {
         for asynchronous in[]bool{false, true} {
             let reader = CountingReader()
-            let cache = CachedEmbedder(reader, capacity: 2)
+            let cache = CachedEmbedder.Borrowed(reader, capacity: 2)
             let initial = cache.Embed([]string{"a", "b"})
             let rows = if asynchronous {
                 cache.EmbedAsync([]string{"a", "b", "a"}).GetAwaiter().GetResult()
@@ -748,7 +778,7 @@ public class CachedEmbedderTests {
             Assert.Equal(0, reader.AsyncCalls)
 
             let mixedReader = CountingReader()
-            let mixedCache = CachedEmbedder(mixedReader)
+            let mixedCache = CachedEmbedder.Borrowed(mixedReader)
             let cached = mixedCache.Embed([]string{"a"})[0]
             let mixed = if asynchronous {
                 mixedCache.EmbedAsync([]string{"a", "new", "a", "new"}).GetAwaiter().GetResult()
@@ -786,7 +816,12 @@ public class CachedEmbedderTests {
         let locked = List[FileStream]()
         try {
             let reader = InformedReader()
-            let cache = CachedEmbedder(reader, capacity: 65536, directory: directory, allowLegacyProfileKeys: true)
+            let cache = CachedEmbedder.Borrowed(
+                reader,
+                capacity: 65536,
+                directory: directory,
+                allowLegacyProfileKeys: true
+            )
             let expected = cache.EmbedWithInfo([]string{"long text"})[0]
             Assert.True(expected.Info!!.Truncated!!)
             Assert.Equal(9, expected.Info!!.TokenCount!!)

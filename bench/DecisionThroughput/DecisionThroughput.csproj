@@ -4,10 +4,10 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <CiderDownloadRuntime>true</CiderDownloadRuntime>
   </PropertyGroup>
+  <Import Project="../../build/CiderVersion.props" />
   <ItemGroup>
     <ProjectReference Include="../../src/Hyperplane.Cider/Hyperplane.Cider.gsproj" />
-    <PackageDownload Include="Cider.Native.Runtime.$([System.Runtime.InteropServices.RuntimeInformation]::RuntimeIdentifier)"
-                     Version="[0.1.59]" Condition="'$(CiderUseBundledLlamaRuntime)' != 'false'" />
   </ItemGroup>
 </Project>

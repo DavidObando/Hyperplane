@@ -50,35 +50,41 @@ public class OutcomeService {
 
     public func RemoveStore(handle string) bool -> stores.TryRemove(handle, out let _)
 
-    public func Family(name string) OutcomeHeadFamily {
+    private func RegisteredFamily(name string) OutcomeHeadFamily {
         if families.TryGetValue(name, out let f) {
-            return CopyFamilyTag(f)
+            return f
         }
         throw Fail("Unknown registered family")
     }
+
+    public func Family(name string) OutcomeHeadFamily -> Snapshot(RegisteredFamily(name))
 
     public func AddFamily(name string, family OutcomeHeadFamily) {
         if name.Length == 0 {
             throw Fail("Invalid family name")
         }
-        families[name] = CopyFamilyTag(family)
+        families[name] = Snapshot(family)
     }
 
-    private func CopyFamilyTag(family OutcomeHeadFamily) OutcomeHeadFamily {
+    private func Snapshot(family OutcomeHeadFamily) OutcomeHeadFamily {
+        let vectors = [family.OptionVectors.Length][]float32
+        for i in 0 ... vectors.Length {
+            vectors[i] = (family.OptionVectors[i].Clone() as []float32)!!
+        }
         return OutcomeHeadFamily(
-            family.Head,
-            family.Options,
-            family.OptionVectors,
+            family.Head.Clone(),
+            (family.Options.Clone() as []string)!!,
+            vectors,
             family.Tag.Copy(),
             family.Objective,
             family.Goal,
-            family.MemoryQuestion,
-            family.Report
+            family.MemoryQuestion.DeepClone().AsObject(),
+            family.Report.DeepClone().AsObject()
         )
     }
 
     public func SaveFamily(name string, directory string) string {
-        let f = Family(name)
+        let f = RegisteredFamily(name)
         f.Save(directory)
         return f.Sha256
     }
@@ -89,7 +95,7 @@ public class OutcomeService {
         return f.Sha256
     }
 
-    public func HeadValues(name string, vectors[][]float32)[][]float64 -> Family(name).Predict(vectors)
+    public func HeadValues(name string, vectors[][]float32)[][]float64 -> RegisteredFamily(name).Predict(vectors)
 
     // Compiles the store `fromStore` into a bilinear head. `objective` is "bc" (imitate the store's greedy answer)
     // or "awr" (imitate the stored option with advantage weights). Option vectors default to one-hot rows.

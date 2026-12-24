@@ -278,7 +278,20 @@ text-throughput acceptance criterion.
 
 ### Decision path, d=768
 
-On the same i7-13800H, Ubuntu 26.04.1 x64, .NET 10.0.15 and Gsharp.NET.Sdk 0.5.812, Release,
+**Typed result follow-up (2026-12-24).** One Release run on an Apple M5 Max, macOS 27.3
+Arm64 (18 logical cores), .NET 10.0.16, using the command below and the same fitted scorer
+in all four paths. The harness checks the typed answer, scorer identity and confidence against
+registered JSON before timing. Allocations are on the calling thread. These numbers exclude
+embedding, registration and fitting and should not be compared across machines.
+
+| Input and output | Mean | p50 | Bytes/op |
+| --- | ---: | ---: | ---: |
+| Inline JSON | 399 µs | 411 µs | 12,505 |
+| Registered JSON | 51 µs | 53 µs | 12,220 |
+| Registered vector input, JSON result | 39 µs | 42 µs | 13,068 |
+| Registered vector input, typed `DecideVector` result | 34 µs | 38 µs | 3,636 |
+
+**Earlier comparison.** On the i7-13800H, Ubuntu 26.04.1 x64, .NET 10.0.15 and Gsharp.NET.Sdk 0.5.812, Release,
 seed 7, 80 fit rows and 4 classes, these paired runs use the same instrumented harness, 100 warmups and
 1,000 calls for both baseline `8a1e33c` and the new implementation. The baseline harness was copied from
 the new version with only the unavailable typed row removed. Runs were ordered baseline, new, new, baseline.

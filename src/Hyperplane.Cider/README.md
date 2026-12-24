@@ -5,6 +5,14 @@ Optional reader adapter for [Hyperplane.NET](https://github.com/DavidObando/Hype
 `LlamaEmbedder` over GGUF models — into a Hyperplane `IEmbedder`, so a `DecisionService` can answer questions over raw
 text without a Python reader.
 
+`HybridRouter` registers a catalog of 2..256 `RouteOption` entries on a `DecisionService`.
+`RouteAsync(text, state, threshold, cancellationToken)` accepts the original text and its embedding.
+It returns a `HybridRoute` containing the vector answer and ranked shortlist. Only an abstention
+uses `DecisionClient` to select from that shortlist. Both services are borrowed. If a family is
+named its scorer is required. The router never executes tools or turns backend failures into guesses.
+See [Dispatch](https://github.com/DavidObando/Hyperplane/tree/main/samples/Dispatch) for local
+generation, outcome feedback and a no-model demo.
+
 ## Quick start (G#)
 
 ```gsharp
@@ -97,7 +105,9 @@ If the loaded runtime cannot report a ggml commit, its backend registry is unava
 path is unavailable or unreadable, `ReaderIdentity.backend` remains unset. Such identities are incomplete:
 `CachedEmbedder` stays in memory and persistent text-fitted family storage rejects them. Previously saved
 identities using the `cider-native-<version>/llama.cpp/...` format are also treated as unverifiable and rejected
-during family loading. Packed native readers include their sequence cap and capability in `backend_configuration`.
+during family loading. Ambiguous placement, an unregistered device backend or unknown thread counts also
+leave the identity incomplete. `backend_configuration` records capacity, packing and effective thread counts.
+This separates cache entries and strict reader matches from those made with older configurations.
 
 `FromGguf` knows its batch size. With an explicitly constructed `LlamaEmbedder`, the nine-argument
 `CiderEmbedder` constructor accepts `nativeBatchSize` as a caller assertion matching the native `nBatch`.
@@ -116,8 +126,9 @@ identity. App-owned outcome stores do not provide reader provenance. Native answ
 the identity for embedded state, question, option or index text, including prepared question references;
 Decisions API answers put it in `hyperplane` and `venn`. Descriptive text alongside a supplied vector is not
 treated as embedded. Model metadata describes the configured reader even for vector input. Existing v1/v2 families remain readable; old
-families bound to path-based experimental profiles need their original profile or a refit. Serving does
-not enforce identity matching: compare the stored family reader with the active reader before using text.
+families bound to path-based experimental profiles need their original profile or a refit. Set
+`require_reader_match: true` on a family question to enforce matching for embedded text, including index streams.
+Matching is not required by default.
 
 Both `Embed` and `EmbedAsync` forward cancellation tokens, check cancellation before/after backend work,
 and check disposal even for empty batches.
@@ -181,8 +192,12 @@ readers without an identity, the four-argument `CachedEmbedder` constructor can 
 disk keys with `allowLegacyProfileKeys: true`, but the caller must isolate configurations and trust the
 profile. This opt-in never enables disk caching for an explicitly incomplete identity.
 
-The native integration test is opt-in: set `HYPERPLANE_TEST_GGUF` to a local embedding GGUF and run
+The extended native integration tests are opt-in: set `HYPERPLANE_TEST_GGUF` to a local embedding GGUF and run
 `dotnet test test/Hyperplane.Tests/Hyperplane.Tests.gsproj --filter FullyQualifiedName~CiderEmbedderTests`.
+The separate `CiderRuntimeIdentityTests` CPU smoke runs in CI on a digest-verified synthetic GGUF, checking
+real embedding and disk-cache behavior, not model quality. With `HYPERPLANE_TEST_GGUF` set, run
+`HYPERPLANE_TEST_CIDER_BUILD=b13696 dotnet test test/Hyperplane.Tests --filter FullyQualifiedName~CiderRuntimeIdentityTests`
+to require a complete identity for the bundled build.
 
 ### Native packing (experimental, explicitly opt-in)
 
@@ -266,9 +281,12 @@ measurement is not evidence that other quantizations, devices, texts or decision
 
 ## Native runtime
 
-`FromGguf` uses Cider.Native 0.1.59, which needs libllama. Explicitly reference
-`Cider.Native.Runtime.<rid>` version `0.1.59` for each deployed RID (`linux-x64`, `linux-arm64`,
-`linux-musl-*`, `win-x64`, `win-arm64`, `osx-*`): automatic transitive download can be missed on the first
+The repository pins Cider.NET, Cider.Native and the runtime packs to `0.1.62` (llama.cpp `b13696`)
+in `build/CiderVersion.props`. Keep the managed and native package versions together.
+
+`FromGguf` needs libllama. Explicitly reference `Cider.Native.Runtime.<rid>` at the matching package version
+for each deployed RID (`linux-x64`, `linux-arm64`, `linux-musl-x64`, `linux-musl-arm64`, `win-x64`,
+`win-arm64`, `osx-arm64`; no Intel Mac runtime in 0.1.62). Automatic transitive download can be missed on the first
 restore, and a warning is not evidence of a matching runtime. This repository's native tests and throughput
 harness explicitly download the matching host runtime. See Cider.Native's README to supply your own build
 (`CiderUseBundledLlamaRuntime=false`); explicit device configuration ignores `CIDER_LLAMA_LIB`, so set

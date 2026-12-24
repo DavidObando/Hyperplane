@@ -68,6 +68,9 @@ and never leave half-written state after a crash.
 
 ## Consequences
 
+2026-12-24: [ADR-0016](0016-outcome-storage.md) extends the outcome manifest and recovery algorithm.
+[ADR-0015](0015-loaded-native-runtime-identity.md) describes runtime-bound cache and family eligibility.
+
 - Crash-safe replacement without a database, with readable manifests.
 - Use one live `DecisionService` per home. Its family-writer lock covers staging, publication and deletion
   cleanup; registry readers use a separate short-lived lock. Standalone `FamilyStore` access must be externally

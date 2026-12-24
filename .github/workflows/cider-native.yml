@@ -1,0 +1,44 @@
+name: Cider native CPU smoke
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Configure Git for SHA-256 repository checkout
+        run: sudo git config --system init.defaultObjectFormat sha256
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Fetch pinned synthetic Gemma 3 fixture (random weights)
+        run: |
+          curl --fail --location --retry 3 --output fixture.gguf \
+            https://raw.githubusercontent.com/DavidObando/Cider/e54943b7397d9feabafb26b714ee2dfe87e02879f46821040c2b1013955a817f/test/Cider.Tests/Fixtures/gemma3-random.gguf
+          echo '4a4fc708d18b147657f9502daa93cfcfbaec420c6dc8eee16d92b6fccc820db8  fixture.gguf' | sha256sum --check
+      - name: Exercise the bundled Linux CPU runtime and verify cache eligibility
+        env:
+          HYPERPLANE_TEST_GGUF: ${{ github.workspace }}/fixture.gguf
+          HYPERPLANE_TEST_CIDER_BUILD: b13696
+        run: |
+          project=test/Hyperplane.Tests/Hyperplane.Tests.gsproj
+          dotnet test "$project" -c Release --filter FullyQualifiedName~CiderRuntimeIdentityTests \
+            --logger "trx;LogFileName=native.trx" --results-directory out/native
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          results = ET.parse("out/native/native.trx").findall(".//{*}UnitTestResult")
+          if not any(r.get("testName", "").endswith(".NativeCpuSmoke") and r.get("outcome") == "Passed" for r in results):
+              raise SystemExit("Native CPU smoke did not run successfully")
+          PY

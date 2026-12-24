@@ -27,7 +27,9 @@ public data class BenchRow(
 // Headless benchmarks over synthetic clustered unit vectors. Nothing is downloaded; the generic head has random
 // weights, so the numbers measure cost, not accuracy.
 public shared class Benchmarks {
-    private func Elapsed(start int64) float64 -> float64(Stopwatch.GetTimestamp() - start) * 1000.0 / float64(Stopwatch.Frequency)
+    private func Elapsed(start int64) float64 -> float64(Stopwatch.GetTimestamp() - start) * 1000.0 / float64(
+        Stopwatch.Frequency
+    )
 
     // Runs `action` warmup times untimed, then `iterations` times timed. `work` is units per iteration (rows, ...).
     private func Measure(
@@ -68,7 +70,7 @@ public shared class Benchmarks {
         Console.Error.WriteLine("  ${suite}/${name} [$size]: ${row.MeanMs:F3} ms")
     }
 
-    private func Unit(rng Rng, dims int32) []float32 {
+    private func Unit(rng Rng, dims int32)[]float32 {
         let v = [dims]float32
         for j in 0 ... dims {
             v[j] = float32(rng.NextNormal())
@@ -77,7 +79,7 @@ public shared class Benchmarks {
     }
 
     // `count` unit vectors around `centers`, assigned round-robin; noise norm is about `spread`.
-    private func Clustered(rng Rng, centers [][]float32, count int32, spread float64, offset int32 = 0) [][]float32 {
+    private func Clustered(rng Rng, centers[][]float32, count int32, spread float64, offset int32 = 0)[][]float32 {
         let dims = centers[0].Length
         let sigma = spread / Math.Sqrt(float64(dims))
         let rows = [count][]float32
@@ -92,7 +94,7 @@ public shared class Benchmarks {
         return rows
     }
 
-    private func Centers(rng Rng, count int32, dims int32) [][]float32 {
+    private func Centers(rng Rng, count int32, dims int32)[][]float32 {
         let centers = [count][]float32
         for i in 0 ... count {
             centers[i] = Unit(rng, dims)
@@ -101,7 +103,12 @@ public shared class Benchmarks {
     }
 
     private func Head(rng Rng, dims int32, hidden int32) CosineAbstentionHead {
-        let head = CosineAbstentionHead(HeadBundle.BaselineTemperatureDefault, HeadBundle.BaselineNoneLogitDefault, dims, hidden)
+        let head = CosineAbstentionHead(
+            HeadBundle.BaselineTemperatureDefault,
+            HeadBundle.BaselineNoneLogitDefault,
+            dims,
+            hidden
+        )
         let scale = 1.0 / Math.Sqrt(float64(2 * dims))
         for i in 0 ... head.W1.Length {
             head.W1[i] = float32(rng.NextNormal() * scale)
@@ -114,13 +121,20 @@ public shared class Benchmarks {
     }
 
     private func Service(head CosineAbstentionHead) DecisionService {
-        let bundle = HeadBundle(nil, head, HeadBundle.ChoiceTemperatureDefault, head.Temperature, HeadBundle.BaselineNoneLogitDefault, false)
+        let bundle = HeadBundle(
+            nil,
+            head,
+            HeadBundle.ChoiceTemperatureDefault,
+            head.Temperature,
+            HeadBundle.BaselineNoneLogitDefault,
+            false
+        )
         return DecisionService(bundle, DeterministicEmbedder(head.Dimensions))
     }
 
     private func Ids(count int32) JsonArray -> Js.FromStrings(Enumerable.Range(0, count).Select(i -> "r$i"))
 
-    private func OptionsJson(labels []string, vectors [][]float32) JsonArray {
+    private func OptionsJson(labels[]string, vectors[][]float32) JsonArray {
         let options = JsonArray()
         for i in 0 ... labels.Length {
             let o = JsonObject()
@@ -142,9 +156,19 @@ public shared class Benchmarks {
         let vectors = Js.FromMatrix(references)
         let ids = Ids(o.References)
         var handle = ""
-        Measure(rows, "geometric", "register_index (JSON)", "${o.References}×$d", 0, Math.Min(o.Iterations, 3), float64(o.References), "rows", () -> {
-            handle = service.RegisterIndex(vectors, ids, outcomes)
-        })
+        Measure(
+            rows,
+            "geometric",
+            "register_index (JSON)",
+            "${o.References}×$d",
+            0,
+            Math.Min(o.Iterations, 3),
+            float64(o.References),
+            "rows",
+            () -> {
+                handle = service.RegisterIndex(vectors, ids, outcomes)
+            }
+        )
         let probe = Clustered(rng, centers, 1, 0.6)[0]
         let question = JsonObject()
         question["type"] = "NearestReference"
@@ -157,25 +181,65 @@ public shared class Benchmarks {
         let request = JsonObject()
         request["state"] = state
         request["questions"] = questions
-        Measure(rows, "geometric", "nearest_reference (Decide)", "${o.References} refs", o.Warmup, o.Iterations, float64(o.References), "refs", () -> {
-            service.Decide(request)
-        })
+        Measure(
+            rows,
+            "geometric",
+            "nearest_reference (Decide)",
+            "${o.References} refs",
+            o.Warmup,
+            o.Iterations,
+            float64(o.References),
+            "refs",
+            () -> {
+                service.Decide(request)
+            }
+        )
 
-        let members = Clustered(rng, centers[..1], o.Members, 0.6)
-        let candidate = Clustered(rng, centers[..1], 1, 0.6)[0]
-        Measure(rows, "geometric", "set_membership (SpaceOps)", "${o.Members} members", o.Warmup, o.Iterations, float64(o.Members), "members", () -> {
-            SpaceOps.Membership(candidate, members)
-        })
-        let few = members[..Math.Min(o.Members, 256)]
-        Measure(rows, "geometric", "odd_one_out knn5 (SpaceOps)", "${few.Length} rows", o.Warmup, o.Iterations, float64(few.Length), "rows", () -> {
-            SpaceOps.KnnOutlierScores(few, 5)
-        })
+        let members = Clustered(rng, centers[.. 1], o.Members, 0.6)
+        let candidate = Clustered(rng, centers[.. 1], 1, 0.6)[0]
+        Measure(
+            rows,
+            "geometric",
+            "set_membership (SpaceOps)",
+            "${o.Members} members",
+            o.Warmup,
+            o.Iterations,
+            float64(o.Members),
+            "members",
+            () -> {
+                SpaceOps.Membership(candidate, members)
+            }
+        )
+        let few = members[.. Math.Min(o.Members, 256)]
+        Measure(
+            rows,
+            "geometric",
+            "odd_one_out knn5 (SpaceOps)",
+            "${few.Length} rows",
+            o.Warmup,
+            o.Iterations,
+            float64(few.Length),
+            "rows",
+            () -> {
+                SpaceOps.KnnOutlierScores(few, 5)
+            }
+        )
 
         let a = Clustered(rng, centers, o.Population, 0.6)
         let b = Clustered(rng, centers, o.Population, 0.6, 1)
-        Measure(rows, "geometric", "population_shift (SpaceOps)", "2×${o.Population}, ${o.Permutations} perms", o.Warmup, o.Iterations, float64(2 * o.Population), "rows", () -> {
-            SpaceOps.PopulationShift(a, b, 1.0, o.Permutations)
-        })
+        Measure(
+            rows,
+            "geometric",
+            "population_shift (SpaceOps)",
+            "2×${o.Population}, ${o.Permutations} perms",
+            o.Warmup,
+            o.Iterations,
+            float64(2 * o.Population),
+            "rows",
+            () -> {
+                SpaceOps.PopulationShift(a, b, 1.0, o.Permutations)
+            }
+        )
     }
 
     private func HeadSuite(o BenchOptions, rows List[BenchRow]) {
@@ -189,15 +253,35 @@ public shared class Benchmarks {
         let states = Clustered(rng, centers, o.Rows, 0.8)
         let size = "d=$d h=${o.Hidden} k=${o.Options}"
 
-        Measure(rows, "head", "prepare question", size, o.Warmup, o.Iterations, 1.0, "", () -> {
-            head.Prepare(question, centers)
-        })
+        Measure(
+            rows,
+            "head",
+            "prepare question",
+            size,
+            o.Warmup,
+            o.Iterations,
+            1.0,
+            "",
+            () -> {
+                head.Prepare(question, centers)
+            }
+        )
         let prepared = head.Prepare(question, centers)
-        Measure(rows, "head", "logits_batch (PreparedQuestion)", "${o.Rows} rows, $size", o.Warmup, o.Iterations, float64(o.Rows), "rows", () -> {
-            prepared.LogitsBatch(states)
-        })
+        Measure(
+            rows,
+            "head",
+            "logits_batch (PreparedQuestion)",
+            "${o.Rows} rows, $size",
+            o.Warmup,
+            o.Iterations,
+            float64(o.Rows),
+            "rows",
+            () -> {
+                prepared.LogitsBatch(states)
+            }
+        )
 
-        let small = states[..Math.Min(o.Rows, 512)]
+        let small = states[.. Math.Min(o.Rows, 512)]
         let smallHandle = service.RegisterIndex(Js.FromMatrix(small), Ids(small.Length))
         let indexApply = JsonObject()
         indexApply["type"] = "IndexApply"
@@ -210,9 +294,19 @@ public shared class Benchmarks {
         let request = JsonObject()
         request["state"] = state
         request["questions"] = questions
-        Measure(rows, "head", "index_apply (Decide)", "${small.Length} rows, $size", o.Warmup, o.Iterations, float64(small.Length), "rows", () -> {
-            service.Decide(request)
-        })
+        Measure(
+            rows,
+            "head",
+            "index_apply (Decide)",
+            "${small.Length} rows, $size",
+            o.Warmup,
+            o.Iterations,
+            float64(small.Length),
+            "rows",
+            () -> {
+                service.Decide(request)
+            }
+        )
 
         let handle = service.RegisterIndex(Js.FromMatrix(states), Ids(o.Rows))
         let registered = JsonObject()
@@ -223,12 +317,22 @@ public shared class Benchmarks {
         let stream = JsonObject()
         stream["question_ref"] = reference
         stream["batch_size"] = 1024
-        Measure(rows, "head", "stream_index NDJSON (StreamIndex)", "${o.Rows} rows, $size", o.Warmup, o.Iterations, float64(o.Rows), "rows", () -> {
-            var bytes = 0L
-            for line in service.StreamIndex(handle, stream) {
-                bytes += int64(line.Length)
+        Measure(
+            rows,
+            "head",
+            "stream_index NDJSON (StreamIndex)",
+            "${o.Rows} rows, $size",
+            o.Warmup,
+            o.Iterations,
+            float64(o.Rows),
+            "rows",
+            () -> {
+                var bytes = 0L
+                for line in service.StreamIndex(handle, stream) {
+                    bytes += int64(line.Length)
+                }
             }
-        })
+        )
     }
 
     private func Family(o BenchOptions, rows List[BenchRow]) {
@@ -247,18 +351,72 @@ public shared class Benchmarks {
         }
         let size = "${o.FitRows}×$d"
         // Fits are timed without warmup except the cheap linear fit, which also warms the shared numerics.
-        Measure(rows, "family", "linear choice fit (C=1)", "$size, ${o.FitClasses} classes, ${o.Folds}-fold", Math.Min(o.Warmup, 1), o.FitIterations, float64(o.FitRows), "rows", () -> {
-            LinearChoiceFamily.Fit("bench", tag, x, y, names, centers, 0, nil, nil, o.Folds, nil, nil, []float64{1.0})
-        })
-        Measure(rows, "family", "linear choice fit (C grid ×5)", "$size, ${o.FitClasses} classes, ${o.Folds}-fold", 0, o.FitIterations, float64(o.FitRows), "rows", () -> {
-            LinearChoiceFamily.Fit("bench", tag, x, y, names, centers, 0, nil, nil, o.Folds)
-        })
-        Measure(rows, "family", "ridge regression fit", "$size, ${o.Folds}-fold ×3", 0, o.FitIterations, float64(o.FitRows), "rows", () -> {
-            RegressionFamily.Fit("bench", tag, x, target, "ridge", 0, nil, o.Folds)
-        })
-        Measure(rows, "family", "kernel ridge regression fit", "$size, ${o.Folds}-fold ×3", 0, o.FitIterations, float64(o.FitRows), "rows", () -> {
-            RegressionFamily.Fit("bench", tag, x, target, "kernel_ridge", 0, nil, o.Folds)
-        })
+        Measure(
+            rows,
+            "family",
+            "linear choice fit (C=1)",
+            "$size, ${o.FitClasses} classes, ${o.Folds}-fold",
+            Math.Min(o.Warmup, 1),
+            o.FitIterations,
+            float64(o.FitRows),
+            "rows",
+            () -> {
+                LinearChoiceFamily.Fit(
+                    "bench",
+                    tag,
+                    x,
+                    y,
+                    names,
+                    centers,
+                    0,
+                    nil,
+                    nil,
+                    o.Folds,
+                    nil,
+                    nil,
+                    []float64{1.0}
+                )
+            }
+        )
+        Measure(
+            rows,
+            "family",
+            "linear choice fit (C grid ×5)",
+            "$size, ${o.FitClasses} classes, ${o.Folds}-fold",
+            0,
+            o.FitIterations,
+            float64(o.FitRows),
+            "rows",
+            () -> {
+                LinearChoiceFamily.Fit("bench", tag, x, y, names, centers, 0, nil, nil, o.Folds)
+            }
+        )
+        Measure(
+            rows,
+            "family",
+            "ridge regression fit",
+            "$size, ${o.Folds}-fold ×3",
+            0,
+            o.FitIterations,
+            float64(o.FitRows),
+            "rows",
+            () -> {
+                RegressionFamily.Fit("bench", tag, x, target, "ridge", 0, nil, o.Folds)
+            }
+        )
+        Measure(
+            rows,
+            "family",
+            "kernel ridge regression fit",
+            "$size, ${o.Folds}-fold ×3",
+            0,
+            o.FitIterations,
+            float64(o.FitRows),
+            "rows",
+            () -> {
+                RegressionFamily.Fit("bench", tag, x, target, "kernel_ridge", 0, nil, o.Folds)
+            }
+        )
     }
 
     private func FamilyDecide(o BenchOptions, rows List[BenchRow]) {
@@ -362,6 +520,26 @@ public shared class Benchmarks {
                 service.Decide(state, reference)
             }
         )
+        let vectorAnswer = service.DecideVector(state, reference)
+        if vectorAnswer.Answer != Js.Str(preparedAnswer["answer"]) || vectorAnswer.ScorerIdentity != Js.Str(
+            preparedAnswer["scorer_identity"]
+        ) ||
+            vectorAnswer.Confidence != Js.Num(preparedAnswer["confidence"]) {
+            throw InvalidOperationException("Vector result did not match the registered JSON decision")
+        }
+        Measure(
+            rows,
+            "family-decide",
+            "typed result (DecideVector)",
+            size,
+            o.Warmup,
+            o.Iterations,
+            1.0,
+            "decisions",
+            () -> {
+                service.DecideVector(state, reference)
+            }
+        )
         let pointWeights = [3 * d]float64
         for i in 0 ... d {
             pointWeights[d + i] = float64(centers[0][i])
@@ -380,14 +558,24 @@ public shared class Benchmarks {
         rankRequest["state"] = Js.FromMatrix(Clustered(rng, centers, count, 1.0))
         rankRequest["questions"] = rankNamed
         let rankAnswer = service.Decide(rankRequest)["answers"]!!["q"]!!
-        if rankAnswer["rows"]!!.AsArray().Count != count ||
-            Js.Str(rankAnswer["family_identity"]) != pointwise.Identity {
+        if rankAnswer["rows"]!!.AsArray().Count != count || Js.Str(
+            rankAnswer["family_identity"]
+        ) != pointwise.Identity {
             throw InvalidOperationException("Benchmark did not select the pointwise family")
         }
-        Measure(rows, "family-decide", "pointwise Rank (Decide)", "$count candidates, d=$d",
-            o.Warmup, o.Iterations, float64(count), "rows", () -> {
+        Measure(
+            rows,
+            "family-decide",
+            "pointwise Rank (Decide)",
+            "$count candidates, d=$d",
+            o.Warmup,
+            o.Iterations,
+            float64(count),
+            "rows",
+            () -> {
                 service.Decide(rankRequest)
-            })
+            }
+        )
     }
 
     // Each worker owns its request; all workers score the same question on one service.
@@ -481,8 +669,7 @@ public shared class Benchmarks {
                     }
                 }
             }
-        } catch (e IOException) {
-        }
+        } catch (e IOException) { }
         return RuntimeInformation.ProcessArchitecture.ToString()
     }
 

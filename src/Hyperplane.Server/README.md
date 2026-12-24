@@ -19,16 +19,57 @@ hyperplane-server --self-test                               # start on a free po
 | `--host <addr>` | Listen address (default `127.0.0.1`). |
 | `--port <n>` | Port (default `8000`; `0` picks a free port). |
 | `--request-timeout-ms <n>` | Per-request timeout, integer `0..2147483647` milliseconds (default `0`: disabled). |
+| `--max-requests <n>` | Active HTTP requests, including body reads and response writes (default `16`). |
+| `--max-pending <n>` | Additional admitted requests waiting for an active slot (default `32`; `0` rejects instead of queuing). |
+| `--max-fits <n>` | Concurrent `PUT /families/...` and `PUT /calibrations/...` combined (default `1`). |
+| `--max-streams <n>` | Concurrent `POST /index-apply/...` streams (default `4`). |
 | `--allowed-host <name>` | Accept this `Host` header (repeatable; default loopback names). Wildcards are rejected. |
 | `--home <dir>` | Persist families and calibrations under `<dir>/registry`. |
 | `--head-dir <dir>` | Load the `venn-1` head from `<dir>` (else `HYPERPLANE_HEAD_DIR`, else the default cache when present). |
 | `--download-head` | Download the `venn-1` head before serving. |
 | `--heuristic` | Use the uncalibrated centered-cosine head. |
-| `--reader none\|deterministic` | `none` accepts vectors only; `deterministic` hashes text (not semantic). |
+| `--reader none\|deterministic\|cider` | `none` accepts vectors only; `deterministic` hashes text (not semantic); `cider` embeds text in-process. |
 | `--dimensions <n>` | Deterministic reader dimensions (default 64). |
+| `--gguf <file>` | Required absolute local model file for `--reader cider`. |
+| `--native-library <file>` | Absolute path to the matching libllama shared library for Cider. |
+| `--device <name>` | Cider CPU (`cpu`, default) or an explicit GPU device name, e.g. `Metal0`. |
+| `--assert-venn1` | Explicitly assert a compatible Cider reader; **not** evidence of parity. |
 
-The server has no semantic text reader of its own. Embed text with the pinned `venn-1` reader (or a
-`Hyperplane.Cider` embedder in your own host) and send vectors.
+## Local GGUF reader
+
+The portable .NET tool includes the managed `Hyperplane.Cider` adapter, **not** a model or native binaries.
+The default vector server, deterministic reader, quickstart and self-test require neither libllama nor network
+access. Only `download-head` or `--download-head` requests a head download. The server never downloads a model
+or native runtime.
+
+1. Supply a trusted local GGUF file. Use the absolute file path, not an Ollama tag.
+2. Extract the matching `Cider.Native.Runtime.<rid>` **0.1.62** NuGet package for your OS and architecture
+   (e.g. `osx-arm64` or `linux-x64`). Keep the whole `runtimes/<rid>/native/` directory together.
+   Alternatively extract the matching llama.cpp **b13696** release, keeping the ggml libraries, symlinks and
+   backend modules alongside libllama. Do not mix versions.
+3. Pass the actual shared library file (`libllama.dylib`, `libllama.so` or `llama.dll`), not its directory.
+   Explicit device selection ignores `CIDER_LLAMA_LIB`; use `--native-library` unless the matching runtime
+   is already discoverable by the application.
+
+```sh
+hyperplane-server --reader cider --gguf /models/reader.gguf \
+  --native-library /opt/llama-b13696/libllama.so --device cpu
+curl http://127.0.0.1:8000/health
+```
+
+Use the returned `profile` as the Decisions API `model`. The default `experimental:cider/...` profile comes
+from the model digest and pooling. The server uses a heuristic head sized to the reader, ignoring any cached
+venn-1 head and `HYPERPLANE_HEAD_DIR`. Do not mix these vectors with other profiles. Explicit GPU selection
+fails rather than silently falling back to CPU. Native code can abort the process; validate your runtime and
+model together before deployment.
+
+Only supply `--assert-venn1` if you have independently checked the model, tokenizer, pooling and thresholds
+against the pinned EmbeddingGemma 2 reader. The adapter requires 768 dimensions and uses the Classification
+prompt. Quantization and native kernels can still change decisions. Only this opt-in enables normal venn-1
+head selection (including `--head-dir` or `--download-head`) for Cider. It does not verify parity.
+
+On shutdown the CLI drains the server before disposing the reader. If you call `Launcher.Service` yourself,
+dispose its Cider embedder after all use; `HyperplaneServer` borrows the service and never disposes its reader.
 
 ## Routes
 
@@ -59,6 +100,26 @@ by default; the response explicitly reports this. GET returns the stored report 
 each answer's `calibration_method` indicates whether its question and input also matched.
 
 ## Limits, concurrency and failures
+
+The HTTP listener admits at most `maxRequests + maxPending` requests. Pending requests wait asynchronously
+without reading their bodies. An excess request gets `503 / server_busy` and a closed connection. Fitting
+and streaming consume active slots and also have independent, non-queuing gates: saturation returns
+`503 / fit_busy` or `503 / stream_busy` before fitting or sending stream headers. All three include
+`Retry-After: 1`. Slots cover the entire response, including deferred stream rows, and are returned on
+completion, error or cancellation. Health checks use the same global capacity; there is no reserved slot.
+These are application limits, not limits on the OS backlog or HttpListener's internal buffers.
+
+Limits must be positive integers except `maxPending`, which may be zero. The sum of the two global limits
+must fit in an `Int32`. The original constructor uses the defaults above. To override them in an HTTP host:
+
+```gsharp
+let limits = ServerLimits(maxRequests: 8, maxPending: 8, maxFits: 1, maxStreams: 2)
+using let server = HyperplaneServer(limits, service, defaultRequestTimeout: TimeSpan.FromSeconds(30))
+let port = server.Start()
+```
+
+`Stop()` cancels queued and running work; `Wait()` drains both before allowing a restart with fresh slots.
+Direct `Handle` calls bypass HTTP admission and deadlines; their caller controls concurrency and cancellation.
 
 Population shift and set membership accept at most 512 state rows, including index-backed states
 (`413 / space_rows`); each shift population has that cap. Regression kernel ridge accepts at most
@@ -94,7 +155,7 @@ request duration. Embedded HTTP hosts can pass `defaultRequestTimeout: TimeSpan.
 constructor and inspect `DefaultRequestTimeout` (zero or `Timeout.InfiniteTimeSpan` disables it).
 Embedded hosts can optionally supply `timeProvider` (default `TimeProvider.System`) to control deadline
 timers, including deterministic phase-driven tests without racing HTTP startup against a wall clock.
-The timeout starts in the HTTP handler and covers body reads, cooperative embedding/training, writer-lock
+The timeout starts at HTTP admission and covers queue time, body reads, cooperative embedding/training, writer-lock
 waits, and stream enumeration/output. Before output starts it returns `504 / deadline_exceeded`; started
 streams attempt a terminal `deadline_exceeded` error record and abort. Error-record writes are best effort
 and bounded so an unresponsive client cannot delay abort indefinitely.

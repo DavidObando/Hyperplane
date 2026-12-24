@@ -1,0 +1,29 @@
+<Project>
+  <PropertyGroup>
+    <CiderPackageVersion>0.1.62</CiderPackageVersion>
+  </PropertyGroup>
+
+  <!-- Request the matching runtime on the first restore, before Cider.Native.props is available.
+       Replace its previous download when switching versions in an existing checkout. -->
+  <PropertyGroup Condition="'$(CiderDownloadRuntime)' == 'true'">
+    <_CiderDownloadRid>$(RuntimeIdentifier)</_CiderDownloadRid>
+    <_CiderDownloadRid Condition="'$(_CiderDownloadRid)' == ''">$([System.Runtime.InteropServices.RuntimeInformation]::RuntimeIdentifier)</_CiderDownloadRid>
+    <_CiderDownloadRid Condition="$(_CiderDownloadRid.StartsWith('alpine')) and $(_CiderDownloadRid.EndsWith('-x64'))">linux-musl-x64</_CiderDownloadRid>
+    <_CiderDownloadRid Condition="$(_CiderDownloadRid.StartsWith('alpine')) and $(_CiderDownloadRid.EndsWith('-arm64'))">linux-musl-arm64</_CiderDownloadRid>
+    <_CiderRids>linux-x64;linux-arm64;linux-musl-x64;linux-musl-arm64;win-x64;win-arm64;osx-arm64</_CiderRids>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(CiderDownloadRuntime)' == 'true'">
+    <PackageDownload Remove="Cider.Native.Runtime.$(_CiderDownloadRid)" />
+    <PackageDownload Include="Cider.Native.Runtime.$(_CiderDownloadRid)" Version="[$(CiderPackageVersion)]"
+                     Condition="'$(CiderUseBundledLlamaRuntime)' != 'false' and $([System.String]::Copy(';$(_CiderRids);').Contains(';$(_CiderDownloadRid);'))" />
+  </ItemGroup>
+
+  <!-- PreserveNewest can leave a different native ABI in the output after a package change. -->
+  <Target Name="MatchCiderRuntimeToPackage" BeforeTargets="AssignTargetPaths">
+    <ItemGroup>
+      <None Condition="'%(None.DefiningProjectName)' == 'Cider.Native' and '%(None.CopyToOutputDirectory)' == 'PreserveNewest'">
+        <CopyToOutputDirectory>IfDifferent</CopyToOutputDirectory>
+      </None>
+    </ItemGroup>
+  </Target>
+</Project>

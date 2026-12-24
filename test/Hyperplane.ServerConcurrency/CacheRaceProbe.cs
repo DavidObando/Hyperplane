@@ -71,7 +71,7 @@ internal static class CacheRaceProbe
             try
             {
                 Ready(writer);
-                var cache = new CachedEmbedder(new Reader("false"), capacity: 65536, directory: directory, allowLegacyProfileKeys: true);
+                var cache = CachedEmbedder.Borrowed(new Reader("false"), capacity: 65536, directory: directory, allowLegacyProfileKeys: true);
                 var initial = cache.EmbedWithInfo(["hot-false"])[0];
                 if (initial.Info?.Truncated != false || initial.Info.TokenCount != 12 ||
                     !initial.Vector.SequenceEqual(new float[] { 1, 0 }))

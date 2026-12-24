@@ -35,6 +35,17 @@ Implementation: [NativeRuntimeFingerprint](../../src/Hyperplane.Cider/NativeRunt
 [CiderEmbedder](../../src/Hyperplane.Cider/CiderEmbedder.gs) and
 [ReaderIdentity completeness](../../src/Hyperplane/Reading/ReaderIdentity.gs).
 
+### 2026-12-24 refinement: placement and execution settings
+
+With [Cider 0.1.62](../../build/CiderVersion.props), retain the file fingerprint and require the actual
+placement to match the registered backends. Unknown placement or nonpositive thread counts leave the
+identity incomplete. Include capacity, packing and both effective thread counts in `backend_configuration`,
+even for a single sequence. The [native CPU smoke](../../.github/workflows/cider-native.yml) checks the
+bundled build and [cache reuse](../../test/Hyperplane.Tests/CiderRuntimeIdentityTests.gs).
+
+Older configuration keys are not reused. Re-embed or refit when a strict match is required rather than
+relabeling persisted data. The matching macOS runtime is now Apple silicon only.
+
 ## Consequences
 
 Native file/configuration changes separate cache keys and fitted provenance even when model weights match.

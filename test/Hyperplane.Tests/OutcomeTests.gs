@@ -930,13 +930,14 @@ public class OutcomeTests {
             Directory.Delete(dir, true)
         }
 
-        // AdvantageWeights must fall back to tau = 1.0 when outcome variance overflows to +Infinity.
+        // The spread is representable even though the unscaled squared deviations overflow.
         let (weights, tau) = OutcomeHeads.AdvantageWeights(
             []float64{-1e200, 1e200, -1e200, 1e200},
             []float64{0.0, 0.0, 0.0, 0.0},
             []int32{0, 0, 0, 0}
         )
-        Assert.Equal(1.0, tau)
+        Assert.Equal(1e200, tau)
+        Assert.Equal(float64(float32(Math.Exp(1.0))), weights[1])
         Assert.True(VectorMath.IsFinite64(weights))
     }
 
