@@ -11,6 +11,26 @@ import Xunit
 
 public class ScopedCalibrationTests {
     @Fact
+    public func TypedDecisionUsesTheCurrentScopedCalibration() {
+        let service = DecisionService(embedder: DeterministicEmbedder(2))
+        service.CommitFamily(Family(service))
+        let handle = service.RegisterQuestion(Question())
+        let state = []float32{1, 0}
+        let before = service.DecideVector(state, handle)
+        Assert.Null(before.CalibrationMethod)
+        service.RegisterScopedCalibration("binary", Body("platt"))
+        let typed = service.DecideVector(state, handle)
+        let wire = service.Decide(state, handle)["answers"]!!["q"]!!
+        Assert.Equal("platt", typed.CalibrationMethod)
+        Assert.Equal(Js.Str(wire["scorer_identity"]), typed.ScorerIdentity)
+        Assert.Equal(Js.Num(wire["probabilities"]!!["a"])!!, typed.Probabilities[0])
+        Assert.Equal(Js.Bool(wire["calibrated"])!!, typed.Calibrated)
+        Assert.True(service.DecideVector(state, handle, 1.0).Abstained)
+        service.DeleteCalibration("binary")
+        Assert.Equal(before.ScorerIdentity, service.DecideVector(state, handle).ScorerIdentity)
+    }
+
+    @Fact
     public func IncompleteReaderScopedCalibrationDoesNotSurviveRestart() {
         let home = Path.Combine(
             Directory.GetCurrentDirectory(),

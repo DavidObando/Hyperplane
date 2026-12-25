@@ -29,6 +29,18 @@ public data class EmbeddingInfo(TokenCount int32?, Truncated bool?)
 
 public data class EmbeddingRow(Vector[]float32, Info EmbeddingInfo?)
 
+// A read-only projection of a cached row. ToArray returns caller-owned storage.
+public class EmbeddingView {
+    private let row EmbeddingRow
+    internal init(value EmbeddingRow) {
+        row = value
+    }
+    public prop Vector ReadOnlySpan[float32] -> row.Vector.AsSpan()
+    public prop Info EmbeddingInfo? -> row.Info
+
+    public func ToArray()[]float32 -> row.Vector.ToArray()
+}
+
 public interface IEmbedderWithInfo : IEmbedder {
     func EmbedWithInfo(texts[]string, cancellationToken CancellationToken = default(CancellationToken))[]EmbeddingRow;
 
@@ -132,6 +144,7 @@ public interface IReaderValidation {
 public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IReaderIdentity, IReaderValidation {
     private const MaxInformationPriority = 6
     private let inner IEmbedder
+    private let borrowed bool
     private let capacity int32
     private let directory string?
     private let readerIdentity ReaderIdentity?
@@ -154,7 +167,22 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IRe
         init(inner, capacity, directory, false)
     }
 
-    public init(inner IEmbedder, capacity int32, directory string?, allowLegacyProfileKeys bool) {
+    public convenience init(inner IEmbedder, capacity int32, directory string?, allowLegacyProfileKeys bool) {
+        init(inner, capacity, directory, allowLegacyProfileKeys, false)
+    }
+
+    shared {
+        // Trusted callers only: all vector arrays, including duplicate rows, must be treated as immutable.
+        public func Borrowed(
+            inner IEmbedder,
+            capacity int32 = 65536,
+            directory string? = nil,
+            allowLegacyProfileKeys bool = false
+        ) CachedEmbedder -> CachedEmbedder(inner, capacity, directory, allowLegacyProfileKeys, true)
+    }
+
+    private init(inner IEmbedder, capacity int32, directory string?, allowLegacyProfileKeys bool, borrowed bool) {
+        this.borrowed = borrowed
         this.inner = inner
         this.capacity = Math.Max(1, capacity)
         let provider = inner as IReaderIdentity
@@ -252,7 +280,7 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IRe
                 cancellationToken
             )
         }
-        return EmbeddingInformation.Vectors(result)
+        return ExportVectors(result)
     }
 
     public async func EmbedAsync(
@@ -265,13 +293,44 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IRe
             let rows = await inner.EmbedAsync(pending, cancellationToken).ConfigureAwait(false)
             FinishBatch(result, keys, missing, duplicates, EmbeddingInformation.Wrap(rows), false, cancellationToken)
         }
-        return EmbeddingInformation.Vectors(result)
+        return ExportVectors(result)
+    }
+
+    private func ExportVectors(rows[]EmbeddingRow)[][]float32 {
+        let vectors = EmbeddingInformation.Vectors(rows)
+        if !borrowed {
+            for i in 0 ... vectors.Length {
+                vectors[i] = vectors[i].ToArray()
+            }
+        }
+        return vectors
+    }
+
+    private func ExportRows(rows[]EmbeddingRow)[]EmbeddingRow {
+        if !borrowed {
+            for i in 0 ... rows.Length {
+                rows[i] = EmbeddingRow(rows[i].Vector.ToArray(), rows[i].Info)
+            }
+        }
+        return rows
+    }
+
+    public func ReadOnlyRows(
+        texts[]string,
+        cancellationToken CancellationToken = default(CancellationToken)
+    )[]EmbeddingView {
+        let rows = ReadInformed(texts, cancellationToken)
+        return rows.Select(row -> EmbeddingView(row)).ToArray()
     }
 
     public func EmbedWithInfo(
         texts[]string,
         cancellationToken CancellationToken = default(CancellationToken)
     )[]EmbeddingRow {
+        return ExportRows(ReadInformed(texts, cancellationToken))
+    }
+
+    private func ReadInformed(texts[]string, cancellationToken CancellationToken)[]EmbeddingRow {
         let (result, keys, missing, duplicates) = ReadBatch(texts, true, cancellationToken)
         if missing.Length > 0 {
             let pending = missing.Select(i -> texts[i]).ToArray()
@@ -301,7 +360,7 @@ public class CachedEmbedder : IEmbedderWithInfo, IEmbeddingInfoAvailability, IRe
             }
             FinishBatch(result, keys, missing, duplicates, rows, true, cancellationToken)
         }
-        return result
+        return ExportRows(result)
     }
 
     private func ReadBatch(texts[]string, withInfo bool, cancellationToken CancellationToken)(

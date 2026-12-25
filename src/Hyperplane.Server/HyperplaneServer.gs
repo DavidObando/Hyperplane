@@ -2,7 +2,6 @@ package Hyperplane.Server
 
 import Hyperplane
 import System
-import System.Collections.Concurrent
 import System.Collections.Generic
 import System.IO
 import System.Net
@@ -101,13 +100,23 @@ public class HyperplaneServer : IDisposable {
 
     public let Service DecisionService
     public let DefaultRequestTimeout TimeSpan
+    public let Limits ServerLimits
     private let timeProvider TimeProvider
     private let allowedHosts HashSet[string]
     private let lifecycleGate Object = Object()
-    private var nextRequestId int64 = 0
     private var currentRun ServerRun? = nil
 
+    public convenience init(
+        service DecisionService,
+        allowedHosts[]?string = nil,
+        defaultRequestTimeout TimeSpan = default(TimeSpan),
+        timeProvider TimeProvider? = nil
+    ) {
+        init(ServerLimits(), service, allowedHosts, defaultRequestTimeout, timeProvider)
+    }
+
     public init(
+        limits ServerLimits,
         service DecisionService,
         allowedHosts[]?string = nil,
         defaultRequestTimeout TimeSpan = default(TimeSpan),
@@ -121,6 +130,7 @@ public class HyperplaneServer : IDisposable {
             )
         }
         Service = service
+        Limits = limits
         DefaultRequestTimeout = defaultRequestTimeout
         this.timeProvider = timeProvider ?? TimeProvider.System
         let hosts = allowedHosts ?? []string{"127.0.0.1", "localhost", "::1"}
@@ -141,19 +151,21 @@ public class HyperplaneServer : IDisposable {
     public func Handle(
         request ServerRequest,
         cancellationToken CancellationToken = default(CancellationToken)
-    ) ServerResponse {
+    ) ServerResponse -> Dispatch(request, cancellationToken, nil)
+
+    private func Dispatch(request ServerRequest, cancellationToken CancellationToken, slot RouteSlot?) ServerResponse {
         cancellationToken.ThrowIfCancellationRequested()
         if let rejected = Guard(request) {
             return rejected
         }
         try {
-            return Route(request, cancellationToken)
+            return Route(request, cancellationToken, slot)
         } catch (e ContractError) {
             return ServerResponse.Error(e.Code, e.Message, e.Status)
         }
     }
 
-    private func Route(request ServerRequest, cancellationToken CancellationToken) ServerResponse {
+    private func Route(request ServerRequest, cancellationToken CancellationToken, slot RouteSlot?) ServerResponse {
         let path = request.Path.Split('?')[0].TrimEnd('/')
         let parts = path.Split('/', StringSplitOptions.RemoveEmptyEntries)
         let method = request.Method
@@ -174,6 +186,7 @@ public class HyperplaneServer : IDisposable {
             switch parts[0] {
                 case "families" {
                     if method == "PUT" {
+                        slot?.AcquireFit()
                         let body = Body(request)
                         return ServerResponse.Json(Service.RegisterFamily(name, body, cancellationToken))
                     }
@@ -202,12 +215,14 @@ public class HyperplaneServer : IDisposable {
                     if let m = Only(method, "POST") {
                         return m
                     }
+                    slot?.AcquireStream()
                     let question = StreamingQuestion(Body(request))
                     let lines = Service.StreamIndex(name, question, cancellationToken)
                     return ServerResponse(200, "application/x-ndjson", "", lines)
                 }
                 case "calibrations" {
                     if method == "PUT" {
+                        slot?.AcquireFit()
                         return Calibrate(name, Body(request), cancellationToken)
                     }
                     if method == "GET" {
@@ -483,7 +498,7 @@ public class HyperplaneServer : IDisposable {
                 continue
             }
             let cts = CancellationTokenSource()
-            let run = ServerRun(l, cts)
+            let run = ServerRun(l, cts, Limits)
             lock lifecycleGate {
                 if currentRun != nil {
                     cts.Dispose()
@@ -540,13 +555,7 @@ public class HyperplaneServer : IDisposable {
         if let t = activeLoop {
             t.Wait()
         }
-        let active = List[Task]()
-        for kv in target.InFlight {
-            active.Add(kv.Value)
-        }
-        if active.Count > 0 {
-            Task.WhenAll(active).GetAwaiter().GetResult()
-        }
+        Task.WhenAll(target.InFlight).GetAwaiter().GetResult()
         var disposeCts CancellationTokenSource? = nil
         lock lifecycleGate {
             if target.Stopping && !target.Disposed {
@@ -559,6 +568,9 @@ public class HyperplaneServer : IDisposable {
         }
         if let cts = disposeCts {
             cts.Dispose()
+            target.Requests.Dispose()
+            target.Fits.Dispose()
+            target.Streams.Dispose()
         }
     }
 
@@ -568,15 +580,14 @@ public class HyperplaneServer : IDisposable {
         while !token.IsCancellationRequested && l.IsListening {
             try {
                 let ctx = await l.GetContextAsync().ConfigureAwait(false)
-                let id = Interlocked.Increment(ref nextRequestId)
-                let requestTask = Task.Run(() -> Serve(ctx, token))
-                run.InFlight[id] = requestTask
-                requestTask.ContinueWith(
-                    _ -> {
-                        run.InFlight.TryRemove(id, out let _)
-                    },
-                    TaskScheduler.Default
-                )
+                // Only this loop mutates the list. Never schedule a task or read the body
+                // of excess work, and keep at most one rejection in progress.
+                run.InFlight.RemoveAll(t -> t.IsCompleted)
+                if run.InFlight.Count >= Limits.MaxRequests + Limits.MaxPending {
+                    await Reject(ctx.Response, token).ConfigureAwait(false)
+                } else {
+                    run.InFlight.Add(Serve(ctx, run))
+                }
             } catch (e HttpListenerException) {
                 return
             } catch (e ObjectDisposedException) {
@@ -587,7 +598,23 @@ public class HyperplaneServer : IDisposable {
         }
     }
 
-    private async func Serve(ctx HttpListenerContext, stopping CancellationToken) {
+    private async func Reject(response HttpListenerResponse, stopping CancellationToken) {
+        try {
+            using let feedback = CancellationTokenSource.CreateLinkedTokenSource(stopping)
+            feedback.CancelAfter(250)
+            response.KeepAlive = false
+            let error = ServerResponse.Error("server_busy", "Request queue full", 503)
+            await Write(response, error, () -> { }, feedback.Token).ConfigureAwait(false)
+            response.Close()
+        } catch (e Exception) {
+            try {
+                response.Abort()
+            } catch (ignored Exception) { }
+        }
+    }
+
+    private async func Serve(ctx HttpListenerContext, run ServerRun) {
+        let stopping = run.Cancellation.Token
         let response = ctx.Response
         let timeout = if DefaultRequestTimeout > TimeSpan.Zero {
             DefaultRequestTimeout
@@ -596,6 +623,8 @@ public class HyperplaneServer : IDisposable {
         }
         using let deadline = CancellationTokenSource(timeout, timeProvider)
         using let requestCancellation = CancellationTokenSource.CreateLinkedTokenSource(stopping, deadline.Token)
+        let slot = RouteSlot(run)
+        var active = false
         var writing = false
         var streaming = false
         var aborted = false
@@ -603,6 +632,11 @@ public class HyperplaneServer : IDisposable {
             writing = true
         }
         try {
+            await run.Requests.WaitAsync(requestCancellation.Token).ConfigureAwait(false)
+            active = true
+            // A completed wait must not run synchronous scoring on the accept loop.
+            await Task.Yield()
+            requestCancellation.Token.ThrowIfCancellationRequested()
             let req = ctx.Request
             var result ServerResponse
             if req.ContentLength64 > MaxBodyBytes {
@@ -629,7 +663,7 @@ public class HyperplaneServer : IDisposable {
                         // HttpListener surfaces Host through the URL when the header collection omits it.
                         request.With("Host", req.Url!!.Authority)
                     }
-                    result = Handle(request, requestCancellation.Token)
+                    result = Dispatch(request, requestCancellation.Token, slot)
                 } else {
                     result = ServerResponse.Error("request_size", "Request exceeds 8MB", 413)
                 }
@@ -696,6 +730,10 @@ public class HyperplaneServer : IDisposable {
                 try {
                     response.Close()
                 } catch (e Exception) { }
+            }
+            slot.Dispose()
+            if active {
+                run.Requests.Release()
             }
         }
     }
@@ -764,6 +802,9 @@ public class HyperplaneServer : IDisposable {
         response.StatusCode = result.Status
         response.ContentType = result.ContentType
         response.Headers["X-Content-Type-Options"] = "nosniff"
+        if result.Status == 503 {
+            response.Headers["Retry-After"] = "1"
+        }
         if let lines = result.Lines {
             response.SendChunked = true
             let output = response.OutputStream
@@ -794,11 +835,14 @@ public class HyperplaneServer : IDisposable {
 
 public data class OriginParts(Scheme string, Host string, Port int32)
 
-internal class ServerRun(listener HttpListener, cancellation CancellationTokenSource) {
+internal class ServerRun(listener HttpListener, cancellation CancellationTokenSource, limits ServerLimits) {
     public let OriginalListener HttpListener = listener
     public var Listener HttpListener? = listener
     public let Cancellation CancellationTokenSource = cancellation
-    public let InFlight ConcurrentDictionary[int64, Task] = ConcurrentDictionary[int64, Task]()
+    public let InFlight List[Task] = List[Task]()
+    public let Requests SemaphoreSlim = SemaphoreSlim(limits.MaxRequests, limits.MaxRequests)
+    public let Fits SemaphoreSlim = SemaphoreSlim(limits.MaxFits, limits.MaxFits)
+    public let Streams SemaphoreSlim = SemaphoreSlim(limits.MaxStreams, limits.MaxStreams)
     public var Loop Task? = nil
     public var Stopping bool = false
     public var Disposed bool = false

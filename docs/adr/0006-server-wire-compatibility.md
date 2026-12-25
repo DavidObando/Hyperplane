@@ -43,6 +43,9 @@ own routes. Responses carry a `venn` metadata block, and existing clients parse 
 
 ## Consequences
 
+2026-12-24: [ADR-0017](0017-server-admission-and-reader.md) adds bounded HTTP admission and supersedes the
+original restriction on loading Cider in the server tool. The core remains independent of Cider.
+
 - Venn and Decisions API clients work unchanged.
 - The duplicated metadata block costs a few hundred bytes per response.
 

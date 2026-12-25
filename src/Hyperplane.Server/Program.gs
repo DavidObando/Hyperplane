@@ -1,6 +1,8 @@
 package Hyperplane.Server
 
+import Cider.Native
 import Hyperplane
+import Hyperplane.Cider
 import System
 import System.Collections.Generic
 import System.IO
@@ -14,19 +16,63 @@ public class ServerOptions {
     public var Host string = "127.0.0.1"
     public var Port int32 = 8000
     public var RequestTimeoutMs int32 = 0
+    public var Limits ServerLimits = ServerLimits()
     public let AllowedHosts List[string] = List[string]()
     public var Home string? = nil
     public var HeadDir string? = nil
     public var DownloadHead bool = false
     public var Heuristic bool = false
     public var Reader string = "none"
+    public var Gguf string? = nil
+    public var NativeLibrary string? = nil
+    public var Device string? = nil
+    public var AssertVenn1 bool = false
     public var Dimensions int32 = 64
     public var SelfTest bool = false
     public var ShowHelp bool = false
 
+    internal func ValidateReader() {
+        if Reader != "cider" {
+            if Reader != "none" && Reader != "deterministic" {
+                throw ArgumentException("--reader must be none, deterministic or cider")
+            }
+            if Gguf != nil || NativeLibrary != nil || Device != nil || AssertVenn1 {
+                throw ArgumentException("--gguf, --native-library, --device and --assert-venn1 require --reader cider")
+            }
+            return
+        }
+        if Command != "serve" || SelfTest {
+            throw ArgumentException("--reader cider applies only to serve")
+        }
+        if Gguf == nil || !Path.IsPathFullyQualified(Gguf!!) {
+            throw ArgumentException("--reader cider requires --gguf /absolute/path/to/model.gguf")
+        }
+        if let library = NativeLibrary && !Path.IsPathFullyQualified(library) {
+            throw ArgumentException("--native-library requires an absolute path to libllama")
+        }
+        if let device = Device && String.IsNullOrWhiteSpace(device) {
+            throw ArgumentException("--device requires cpu or a GPU device name")
+        }
+        if (HeadDir != nil || DownloadHead) && (!AssertVenn1 || Heuristic) {
+            throw ArgumentException("Using a venn-1 head with Cider requires --assert-venn1 and no --heuristic")
+        }
+    }
+
     shared {
+        private func Limit(name string, text string, minimum int32) int32 {
+            if Int32.TryParse(text, out let n) && n >= minimum {
+                return n
+            }
+            throw ArgumentException("$name must be an integer >= $minimum")
+        }
+
         public func Parse(args[]string) ServerOptions {
             let o = ServerOptions()
+            var requests = o.Limits.MaxRequests
+            var pending = o.Limits.MaxPending
+            var fits = o.Limits.MaxFits
+            var streams = o.Limits.MaxStreams
+            var dimensionsSet = false
             var i = 0
             if args.Length > 0 && !args[0].StartsWith("-") {
                 o.Command = args[0]
@@ -58,6 +104,18 @@ public class ServerOptions {
                     case "--allowed-host" {
                         o.AllowedHosts.Add(value(a))
                     }
+                    case "--max-requests" {
+                        requests = Limit(a, value(a), 1)
+                    }
+                    case "--max-pending" {
+                        pending = Limit(a, value(a), 0)
+                    }
+                    case "--max-fits" {
+                        fits = Limit(a, value(a), 1)
+                    }
+                    case "--max-streams" {
+                        streams = Limit(a, value(a), 1)
+                    }
                     case "--request-timeout-ms" {
                         let milliseconds = value(a)
                         if !Int32.TryParse(milliseconds, out let n) || n < 0 {
@@ -81,11 +139,21 @@ public class ServerOptions {
                     }
                     case "--reader" {
                         o.Reader = value(a)
-                        if o.Reader != "none" && o.Reader != "deterministic" {
-                            throw ArgumentException("--reader must be none or deterministic")
-                        }
+                    }
+                    case "--gguf" {
+                        o.Gguf = value(a)
+                    }
+                    case "--native-library" {
+                        o.NativeLibrary = value(a)
+                    }
+                    case "--device" {
+                        o.Device = value(a)
+                    }
+                    case "--assert-venn1" {
+                        o.AssertVenn1 = true
                     }
                     case "--dimensions" {
+                        dimensionsSet = true
                         let d = value(a)
                         if !Int32.TryParse(d, out let n) || n < 2 || n > 8192 {
                             throw ArgumentException("--dimensions must be 2..8192")
@@ -104,6 +172,11 @@ public class ServerOptions {
                 }
                 i += 1
             }
+            o.Limits = ServerLimits(requests, pending, fits, streams)
+            if o.Reader == "cider" && dimensionsSet {
+                throw ArgumentException("Cider determines dimensions from the model; omit --dimensions")
+            }
+            o.ValidateReader()
             return o
         }
 
@@ -123,15 +196,22 @@ public class ServerOptions {
                     "  --host <addr>          Listen address (default 127.0.0.1)",
                     "  --port <n>             Port (default 8000; 0 picks a free port)",
                     "  --request-timeout-ms <n> Per-request deadline in milliseconds (default 0: disabled)",
+                    "  --max-requests <n>     Active HTTP requests (default 16)",
+                    "  --max-pending <n>      Additional queued requests (default 32; 0 disables queuing)",
+                    "  --max-fits <n>         Concurrent family and calibration fits (default 1)",
+                    "  --max-streams <n>      Concurrent index-apply streams (default 4)",
                     "  --allowed-host <name>  Accept this Host header (repeatable; default loopback names)",
                     "  --home <dir>           Persist families and calibrations under <dir>/registry",
                     "  --head-dir <dir>       Load the venn-1 head from <dir> (default HYPERPLANE_HEAD_DIR,",
                     "                         then the download cache when present)",
                     "  --download-head        Download the venn-1 head to the cache before serving",
                     "  --heuristic            Use the uncalibrated cosine head instead of venn-1",
-                    "  --reader <kind>        none (vectors only, venn-1 profile) or deterministic",
-                    "                         (hash vectors under an experimental profile, for demos)",
+                    "  --reader <kind>        none (vectors only), deterministic (demo) or cider (local GGUF)",
                     "  --dimensions <n>       Deterministic reader dimensions (default 64)",
+                    "  --gguf <file>          Absolute model path required by --reader cider",
+                    "  --native-library <file> Absolute libllama path; deploy matching libraries together",
+                    "  --device <name>        Cider: cpu (default) or an explicit GPU such as Metal0",
+                    "  --assert-venn1         Cider: assert venn-1 compatibility; NOT proof of parity",
                     "  -h, --help             Show this help",
                     "",
                     ""
@@ -147,6 +227,7 @@ public shared class Launcher {
     Service(o, log, Environment.GetEnvironmentVariable("HYPERPLANE_HEAD_DIR"))
 
     public func Service(o ServerOptions, log TextWriter, envHeadDir string?) DecisionService {
+        o.ValidateReader()
         if o.Reader == "deterministic" {
             let embedder = DeterministicEmbedder(o.Dimensions)
             log.WriteLine(
@@ -154,6 +235,47 @@ public shared class Launcher {
             )
             return DecisionService(HeadBundle.Heuristic(o.Dimensions), embedder, o.Home)
         }
+        if o.Reader == "cider" {
+            return CiderService(o, log, envHeadDir)
+        }
+        let head = LoadHead(o, log, envHeadDir)
+        log.WriteLine("Reader: none; send venn-1 vectors (text states return reader_missing).")
+        return DecisionService(head, nil, o.Home)
+    }
+
+    private func CiderService(o ServerOptions, log TextWriter, envHeadDir string?) DecisionService {
+        let path = o.Gguf!!
+        if !File.Exists(path) {
+            throw FileNotFoundException("--gguf file not found: $path")
+        }
+        let name = o.Device ?? "cpu"
+        let device = if name.Equals("cpu", StringComparison.OrdinalIgnoreCase) {
+            LlamaDeviceOptions.ExplicitCpu()
+        } else {
+            LlamaDeviceOptions.ExplicitGpu(name)
+        }
+        if let library = o.NativeLibrary {
+            if !File.Exists(library) {
+                throw FileNotFoundException("--native-library file not found: $library")
+            }
+            device.NativeLibraryPath = library
+        }
+        let reader = CiderEmbedder.FromGguf(path, device: device, assertVenn1: o.AssertVenn1)
+        try {
+            log.WriteLine("Reader: Cider (${reader.Profile.Id}, ${reader.Profile.Dimensions} dimensions)")
+            if o.AssertVenn1 {
+                log.WriteLine("Warning: operator-asserted venn-1 profile; GGUF parity is not verified.")
+                return DecisionService(LoadHead(o, log, envHeadDir), reader, o.Home)
+            }
+            log.WriteLine("Head: heuristic centered cosine (experimental Cider profile; uncalibrated).")
+            return DecisionService(embedder: reader, home: o.Home)
+        } catch {
+            reader.Dispose()
+            rethrow
+        }
+    }
+
+    private func LoadHead(o ServerOptions, log TextWriter, envHeadDir string?) HeadBundle {
         var head HeadBundle
         if o.Heuristic {
             head = HeadBundle.Heuristic()
@@ -188,8 +310,7 @@ public shared class Launcher {
         } else {
             log.WriteLine("Head: venn-1 from ${head.Directory ?? "?"}")
         }
-        log.WriteLine("Reader: none; send venn-1 vectors (text states return reader_missing).")
-        return DecisionService(head, nil, o.Home)
+        return head
     }
 }
 
@@ -222,12 +343,13 @@ func Main(args[]string) {
             return
         }
         let service = Launcher.Service(o, Console.Error)
+        using let ownedReader = service.Embedder as IDisposable
         let hosts = if o.AllowedHosts.Count > 0 {
             o.AllowedHosts.ToArray()
         } else {
             nil
         }
-        using let server = HyperplaneServer(service, hosts, TimeSpan.FromMilliseconds(o.RequestTimeoutMs))
+        using let server = HyperplaneServer(o.Limits, service, hosts, TimeSpan.FromMilliseconds(o.RequestTimeoutMs))
         let port = server.Start(o.Host, o.Port)
         Console.Error.WriteLine("hyperplane-server listening on http://${o.Host}:$port (profile ${service.Profile.Id})")
         Console.CancelKeyPress += (sender, e) -> {
@@ -246,6 +368,10 @@ func Main(args[]string) {
         Environment.ExitCode = 1
     } catch (e HttpRequestException) {
         Console.Error.WriteLine("Download failed: ${e.Message}")
+        Environment.ExitCode = 1
+    } catch (e Exception) when o.Reader == "cider" {
+        Console.Error.WriteLine("Cider startup failed: ${e.GetBaseException().Message}")
+        Console.Error.WriteLine("Check --gguf, --device and --native-library with matching llama.cpp dependencies.")
         Environment.ExitCode = 1
     }
 }

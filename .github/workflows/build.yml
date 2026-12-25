@@ -96,6 +96,9 @@ jobs:
       - name: Smoke-test Hyperplane.Server
         run: dotnet run --project src/Hyperplane.Server/Hyperplane.Server.gsproj --configuration Release --no-build -- --self-test
 
+      - name: Exercise hybrid routing and feedback without models
+        run: dotnet run --project samples/Dispatch --configuration Release --no-build -- --check true
+
       - name: Pack NuGet packages
         run: |
           rm -rf out/bin/Release/nupkgs

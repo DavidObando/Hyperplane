@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <Import Project="../../build/CiderVersion.props" />
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Hyperplane.Cider/Hyperplane.Cider.gsproj" />
+    <!-- Cider 0.1.62's LlamaSession uses G# defer. Unlike a .gsproj, a C# host
+         does not implicitly reference the channels runtime from the SDK. -->
+    <PackageReference Include="Gsharp.NET.Sdk" Version="0.5.812" GeneratePathProperty="true"
+                      PrivateAssets="all" ExcludeAssets="all" />
+    <Reference Include="Gsharp.Runtime.Channels" HintPath="$(PkgGsharp_NET_Sdk)/tools/channels/Gsharp.Runtime.Channels.dll" />
+    <PackageReference Include="Cider.Native" Version="$(CiderPackageVersion)" ExcludeAssets="build;buildTransitive" />
+    <PackageReference Include="Cider.Native.Runtime.$(NETCoreSdkRuntimeIdentifier)" Version="$(CiderPackageVersion)"
+                      Condition="'$(DispatchNative)' == 'true'" />
+    <EmbeddedResource Include="../../docs/site/index.html" LogicalName="Dispatch.index.html" />
+  </ItemGroup>
+</Project>

@@ -381,7 +381,11 @@ public shared class OutcomeHeads {
                 }
                 xs.Add(key)
                 actions.Add(index)
-                outcomes.Add(float64(float32(cases.Outcomes[i])))
+                let reward = float32(cases.Outcomes[i])
+                if !Single.IsFinite(reward) {
+                    throw ContractError("outcome_request", "Training outcomes must be representable as finite float32")
+                }
+                outcomes.Add(float64(reward))
             }
             splits.AddRange(ChunkSplit(cases.Vectors.Length, seed * 7 + int64(index)))
             var begin = 0
@@ -446,13 +450,13 @@ public shared class OutcomeHeads {
                     let evidence = found[options[index]][row]
                     var mean float64? = nil
                     if evidence.Length > 0 {
-                        var acc = 0.0
-                        for e in evidence {
+                        let rewards = [evidence.Length]float64
+                        for i, e in evidence {
                             OperationScope.Check()
-                            acc += e.Outcome
+                            rewards[i] = e.Outcome
                             pool.Add(KeyValuePair[float64, float64](e.Distance, e.Outcome))
                         }
-                        mean = acc / float64(evidence.Length)
+                        mean = Prob.Mean(rewards)
                     } else {
                         mean = unsupportedValue
                     }
@@ -513,14 +517,7 @@ public shared class OutcomeHeads {
                         SiftDownPoolMax(heapDist, heapIdx, heapVal, 0, end)
                         end -= 1
                     }
-                    var acc = 0.0
-                    for i in 0 ... heapSize {
-                        if (i & 255) == 0 {
-                            OperationScope.Check()
-                        }
-                        acc += heapVal[i]
-                    }
-                    baseline[begin + row] = acc / float64(take)
+                    baseline[begin + row] = Prob.Mean(heapVal)
                 }
             }
             begin += count
@@ -610,7 +607,13 @@ public shared class OutcomeHeads {
             if (i & 255) == 0 {
                 OperationScope.Check()
             }
-            w[i] = float64(float32(Math.Min(Math.Exp(sign * (outcomes[i] - baseline[i]) / tau), clip)))
+            let delta = outcomes[i] - baseline[i]
+            let advantage = if Double.IsInfinity(delta) {
+                outcomes[i] / tau - baseline[i] / tau
+            } else {
+                delta / tau
+            }
+            w[i] = float64(float32(Math.Min(Math.Exp(sign * advantage), clip)))
         }
         return (w, tau)
     }

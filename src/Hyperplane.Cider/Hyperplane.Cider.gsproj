@@ -1,5 +1,7 @@
 <Project Sdk="Gsharp.NET.Sdk">
 
+  <Import Project="../../build/CiderVersion.props" />
+
   <PropertyGroup>
     <OutputType>Library</OutputType>
     <TargetFramework>net10.0</TargetFramework>
@@ -21,8 +23,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Cider.NET" Version="0.1.59" />
-    <PackageReference Include="Cider.Native" Version="0.1.59" />
+    <PackageReference Include="Cider.NET" Version="$(CiderPackageVersion)" />
+    <PackageReference Include="Cider.Native" Version="$(CiderPackageVersion)" />
   </ItemGroup>
 
   <ItemGroup>

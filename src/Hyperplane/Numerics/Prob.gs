@@ -203,7 +203,26 @@ public shared class Prob {
         for v in x {
             s += v
         }
+        // Preserve the reference summation order unless intermediate values overflow.
+        if !Double.IsFinite(s) {
+            let scale = MaxMagnitude(x)
+            if Double.IsFinite(scale) && scale > 0 {
+                var scaled = 0.0
+                for v in x {
+                    scaled += v / scale
+                }
+                return (scaled / float64(x.Length)) * scale
+            }
+        }
         return s / float64(x.Length)
+    }
+
+    private func MaxMagnitude(x[]float64) float64 {
+        var scale = 0.0
+        for v in x {
+            scale = Math.Max(scale, Math.Abs(v))
+        }
+        return scale
     }
 
     // Population standard deviation (numpy default ddof=0).
@@ -212,6 +231,17 @@ public shared class Prob {
         var s = 0.0
         for v in x {
             s += (v - m) * (v - m)
+        }
+        if (Double.IsInfinity(s) || s == 0.0) && x.Length > 0 {
+            let scale = MaxMagnitude(x)
+            if Double.IsFinite(scale) && scale > 0.0 {
+                var squares = 0.0
+                for v in x {
+                    let delta = v / scale - m / scale
+                    squares += delta * delta
+                }
+                return scale * Math.Min(1.0, Math.Sqrt(squares / float64(x.Length)))
+            }
         }
         return Math.Sqrt(s / float64(x.Length))
     }

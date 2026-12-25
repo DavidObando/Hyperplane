@@ -6,23 +6,75 @@
 [![Hyperplane.Server](https://img.shields.io/nuget/v/Hyperplane.Server.svg?label=Hyperplane.Server)](https://www.nuget.org/packages/Hyperplane.Server/)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**A Vector Decision Model (VDM) library for .NET, written in [G#](https://github.com/DavidObando/gsharp).**
+**Learn from experience. Decide in microseconds.**
 
-Hyperplane brings the ideas of [Venn](https://github.com/markrussinovich/venn-vdm) to .NET. A frozen
-**reader** turns content into reusable vectors once. A small **decision layer** then answers typed
-questions over those vectors in microseconds, without calling a language model per decision:
+Hyperplane is an embeddable vector decision engine for .NET. Encode content once, then ask many
+questions without calling a language model for each answer. A [registered vector decision](docs/BENCHMARKS.md#decision-path-d768)
+averaged 34 microseconds in one four-class benchmark. That excludes embedding and is not a latency guarantee.
 
-- **Described options** scored by a generic head (the published `venn-1` head, or an uncalibrated cosine fallback).
-- **Historical cases** in outcome stores: "which option worked best for states like this one?", with evidence IDs.
-- **Fitted families** trained on your own labeled vectors: linear Choice, ridge / kernel-ridge regression,
-  compiled bilinear outcome heads and residual Choice over `venn-1`.
-- **Space operations** that need no head at all: nearest reference, set membership, population shift and
-  counterfactual comparisons.
+| | Example | API |
+| --- | --- | --- |
+| **Decide** | Route a ticket or abstain when uncertain | `DecisionService`, `VectorDecision` |
+| **Remember** | Find which action worked in similar cases, with evidence IDs | `OutcomeService`, outcome stores |
+| **Learn** | Fit a model from labeled examples or update it as labels arrive | [Families](src/Hyperplane/README.md#families), [online learning](docs/LEARNING.md) |
+| **Compare** | Detect changes in incoming data or evaluate a proposed policy | `SpaceOps`, `PopulationDriftMonitor`, `OffPolicy` |
 
-Answers are typed and honest: explicit `none` abstention, a `calibrated` flag, evidence IDs and "not a
-posterior" labels on geometric tests. The core is pure G#, has no native dependencies and is NativeAOT compatible.
+The core is written in [G#](https://github.com/DavidObando/gsharp), is NativeAOT compatible and has
+no native dependencies. The [Cider adapter](src/Hyperplane.Cider/README.md) is optional.
 
-## TL;DR
+## Try Dispatch: Hyperplane + Cider
+
+From a source checkout with the .NET 10 SDK:
+
+```sh
+dotnet run --project samples/Dispatch -c Release
+```
+
+Open **[127.0.0.1:5078](http://127.0.0.1:5078/)**. Route a mixed billing and support ticket,
+change the confidence threshold, and record whether the proposed route worked. Send it again
+to see how a previous outcome changes the decision. No external tool is executed.
+
+The default demo uses authored features and scripted Cider logits, without model downloads.
+For real embeddings, System One decisions and grammar-constrained arguments, see the
+[local model setup](samples/Dispatch/README.md). You can also open [the shared docs](docs/site/index.html)
+in a browser directly from disk for the offline walkthrough.
+
+## Start with vectors
+
+Here two authored coordinates represent billing and support evidence. Register the question once;
+the scoring path needs no JSON request or response. Use a project reference to `src/Hyperplane`
+for APIs not yet in the latest NuGet package.
+
+```csharp
+using Hyperplane;
+
+var profile = new EmbedderProfile("experimental:tickets", "demo",
+    "0123456789abcdef0123456789abcdef01234567", 2, "none");
+var service = new DecisionService(profile: profile);
+var question = service.RegisterVectorQuestion([1, 1], [
+    new VectorOption("billing", [1, 0]),
+    new VectorOption("support", [0, 1])
+]);
+var decision = service.DecideVector([0.9f, 0.1f], question, 0.8);
+Console.WriteLine(decision.Answer); // billing
+```
+
+```gsharp
+import Hyperplane
+
+let profile = EmbedderProfile("experimental:tickets", "demo", "0123456789abcdef0123456789abcdef01234567", 2, "none")
+let service = DecisionService(profile: profile)
+let question = service.RegisterVectorQuestion(
+    []float32{1, 1},
+    []VectorOption{VectorOption("billing", []float32{1, 0}), VectorOption("support", []float32{0, 1})}
+)
+Console.WriteLine(service.DecideVector([]float32{0.9F, 0.1F}, question, 0.8).Answer)
+```
+
+`none` means the model abstained. `Calibrated` is false for this heuristic example. Check the
+scorer and calibration metadata before using confidence as a production threshold.
+
+## Try the HTTP API
 
 ```sh
 # 1. Install the server tool
@@ -53,23 +105,23 @@ curl -s http://127.0.0.1:8000/api/alpha/decisions \
   }' | jq .
 ```
 
-The deterministic reader hashes text into vectors, so its answers only show the wire format. For real
-decisions, embed with the pinned `venn-1` reader (or the [Cider adapter](src/Hyperplane.Cider/README.md)),
-send vectors, and load the head with `--download-head`.
+The deterministic reader hashes text into vectors, so its answers only show the wire format.
+For real text, use the [local GGUF reader](src/Hyperplane.Server/README.md#local-gguf-reader).
+Use the learned `venn-1` head only with its pinned reader profile.
 
 ## NuGet packages
 
 | Package | Description |
 | --- | --- |
 | [`Hyperplane.NET`](https://www.nuget.org/packages/Hyperplane.NET/) | Core VDM library: profiles and vector tags, `IEmbedder` seam and embedding cache, safetensors reader, `venn-1` head loader and downloader, `DecisionService`, `DecisionsApi`, space operations, outcome stores and `OutcomeService`, event history, and trainable families. Pure managed code, NativeAOT compatible. |
-| [`Hyperplane.Cider`](https://www.nuget.org/packages/Hyperplane.Cider/) | Optional reader adapter over [Cider](https://github.com/DavidObando/Cider) embedding backends (for example GGUF EmbeddingGemma via `Cider.Native`). |
+| [`Hyperplane.Cider`](https://www.nuget.org/packages/Hyperplane.Cider/) | `CiderEmbedder` and `HybridRouter` for local embeddings and conditional System One decisions. |
 | [`Hyperplane.Server`](https://www.nuget.org/packages/Hyperplane.Server/) | `hyperplane-server` .NET tool: local Decisions API plus Venn-compatible routes (`/decide-batch`, `/families`, `/indexes`, `/questions`, `/index-apply`, `/calibrations`, `/health`). |
 
 ```sh
 dotnet add package Hyperplane.NET
 ```
 
-## Library example
+## Native JSON example
 
 ```gsharp
 import Hyperplane
@@ -92,13 +144,13 @@ and [pointwise ranking of unseen candidates](src/Hyperplane/README.md#pointwise-
 
 ## How it works
 
-1. **Profiles.** Every vector, store, index and family carries a `VectorTag` (profile, revision,
-   representation, dimensions). Mixing profiles is an error; vectors are never padded, truncated or relabeled.
+1. **Profiles.** Tags bind vector spaces to a profile, revision, representation, dimensions and field order.
+   Raw arrays carry no provenance; supply only vectors from the configured space.
 2. **Generic head.** `venn-1` centers the question and options on the option centroid, scores options by
    cosine over a temperature, and predicts a `none` logit with a small MLP over `[state; question]`.
 3. **Outcome learning.** Write back what happened (`outcome`) for each `(state, option)`; later decisions
    average the outcomes of the nearest cases per option, with `min_support`, a `goal` and epsilon-greedy
-   propensities for use by external off-policy evaluators. IPS/SNIPS/ESS estimation itself is not implemented.
+   propensities. [Evaluate a target policy](docs/LEARNING.md) with IPS, SNIPS and effective sample size.
 4. **Families.** When you have labels or outcomes, fit a family. Hyperplane trains without PyTorch, using
    hand-written gradients, L-BFGS and AdamW in float64, and persists weights with SHA-256 checks.
 
@@ -124,7 +176,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for development checks and when changes r
   for family provenance and compatibility details.
 - Shared text readers can opt into bounded concurrent batching with
   [`CoalescingEmbedder`](src/Hyperplane/README.md#coalescing-concurrent-text-reads); the default remains serialized.
-  Cider 0.1.34 adds exact batch metadata and separately opt-in
+  The Cider adapter adds exact batch metadata and separately opt-in
   [experimental native packing](src/Hyperplane.Cider/README.md#native-packing-experimental-explicitly-opt-in),
   with configuration-bound profiles and measured CPU/Vulkan limitations.
 - Host-built feature vectors are supported through explicit `features` tags. Choice/regression states are
@@ -134,12 +186,16 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for development checks and when changes r
   cooperate with cancellation; canceled training does not publish a family. See
   [cancellation semantics](src/Hyperplane/README.md#cancellation).
 
-## Venn or Cider?
+## Hyperplane and Cider
 
-[Cider](https://github.com/DavidObando/Cider) asks a small language model one question per decision and reads
-the next-token logits: it is **stateless** and works from instructions alone. Hyperplane decides over **vectors**:
-embed once, then decide many times, learn from outcomes and fit families. They compose: `Hyperplane.Cider` uses a
-Cider embedding backend as Hyperplane's reader. Neither depends on the other otherwise.
+[Cider](https://github.com/DavidObando/Cider) runs local models: it embeds text, scores bounded questions
+from logits and generates constrained text. Hyperplane decides over vectors and learns from experience.
+`HybridRouter` scores a catalog in Hyperplane and sends only the shortlisted options to Cider on abstention.
+The [Dispatch app](samples/Dispatch) adds outcome recall and generates a proposed call for the host to validate.
+
+Hyperplane uses [Cider 0.1.62](build/CiderVersion.props) with llama.cpp **b13696**. Use the
+[matching native runtime](src/Hyperplane.Cider/README.md#native-runtime) for your platform.
+The bundled macOS runtime requires Apple silicon.
 
 ## Building
 

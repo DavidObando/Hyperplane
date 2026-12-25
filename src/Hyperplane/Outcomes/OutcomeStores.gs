@@ -3,6 +3,7 @@ package Hyperplane
 import System
 import System.Collections.Generic
 import System.IO
+import System.IO.MemoryMappedFiles
 import System.Runtime.ExceptionServices
 import System.Security.Cryptography
 import System.Text
@@ -15,6 +16,12 @@ public data class Evidence(Id string, Outcome float64, Distance float64)
 
 // Every stored case of one option, for compiling outcome heads.
 public data class OptionCases(Vectors[][]float32, Outcomes[]float64)
+
+// Only the exact-hit shortcut uses this key. Distances always use the original float32 vectors.
+public enum OutcomeExactMatchPolicy {
+    VennFloat16,
+    Float32
+}
 
 // An app-owned store of (state vector, option, outcome) cases (Venn outcome adapter contract).
 public interface IOutcomeStore {
@@ -31,8 +38,8 @@ public interface IOutcomeStore {
     }
 
     // Per option, one list per query of up to k nearest cases. Filters are scalar equality predicates on
-    // app-owned metadata, applied before the k-NN (never as a post-filter). With exactMatch, a stored case whose
-    // float16 key equals the query is returned alone at distance 0.
+    // app-owned metadata, applied before the k-NN (never as a post-filter). With exactMatch, the first eligible
+    // case with the store's exact key (by default Venn float16) is returned alone at distance 0.
     func Search(queries[][]float32, options[]string, k int32, filters JsonObject?, exactMatch bool) Dictionary[
         string,
         [][]Evidence
@@ -68,19 +75,33 @@ public interface IWritableOutcomeStore : IOutcomeStore {
 }
 
 // Brute-force exact store with per-option partitions and squared-L2 distance (Venn `FaissOutcomeAdapter` analogue).
-// Thread-safe: reads and writes are serialized.
+// Readers snapshot partitions under a short lock, then rank without holding it.
 public class InMemoryOutcomeStore : IWritableOutcomeStore {
     private class PartitionSnapshot {
         public let Ids[]string
         public let Vectors[][]float32
         public let Outcomes[]float64
         public let Metadata[]JsonObject?
+        public let Offsets[]int64
+        private var index OutcomeCandidateIndex? = nil
+        private let indexGate Object = Object()
 
-        public init(ids[]string, vectors[][]float32, outcomes[]float64, metadata[]JsonObject?) {
-            Ids = ids
-            Vectors = vectors
-            Outcomes = outcomes
-            Metadata = metadata
+        public init(partition Partition) {
+            Ids = partition.Ids.ToArray()
+            Vectors = partition.Vectors.ToArray()
+            Outcomes = partition.Outcomes.ToArray()
+            Metadata = partition.Metadata.ToArray()
+            Offsets = partition.Offsets.ToArray()
+        }
+
+        public func GetIndex() OutcomeCandidateIndex {
+            using let reader = OperationScope.Acquire(indexGate)
+            if let existing = index {
+                return existing
+            }
+            let created = OutcomeCandidateIndex(Vectors)
+            index = created
+            return created
         }
     }
 
@@ -89,6 +110,7 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
         public let Vectors List[[]float32] = List[[]float32]()
         public let Outcomes List[float64] = List[float64]()
         public let Metadata List[JsonObject?] = List[JsonObject?]()
+        public let Offsets List[int64] = List[int64]()
         public let Exact Dictionary[string, List[int32]] = Dictionary[string, List[int32]]()
         public var Snapshot PartitionSnapshot? = nil
 
@@ -96,7 +118,7 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
             if let existing = Snapshot {
                 return existing
             }
-            let created = PartitionSnapshot(Ids.ToArray(), Vectors.ToArray(), Outcomes.ToArray(), Metadata.ToArray())
+            let created = PartitionSnapshot(this)
             Snapshot = created
             return created
         }
@@ -106,12 +128,33 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
     private let order List[string] = List[string]()
     private let gate Object = Object()
     private let tag VectorTag
+    private let mapped MemoryMappedViewAccessor?
+    private let candidateCount int32
+    private let policy OutcomeExactMatchPolicy
 
-    public init(tag VectorTag) {
+    public convenience init(tag VectorTag) {
+        init(tag, OutcomeExactMatchPolicy.VennFloat16, 0, nil)
+    }
+
+    public convenience init(tag VectorTag, exactMatchPolicy OutcomeExactMatchPolicy) {
+        init(tag, exactMatchPolicy, 0, nil)
+    }
+
+    internal init(
+        tag VectorTag,
+        exactMatchPolicy OutcomeExactMatchPolicy,
+        candidates int32,
+        view MemoryMappedViewAccessor?
+    ) {
+        ValidatePolicy(exactMatchPolicy)
         this.tag = tag.Copy()
+        policy = exactMatchPolicy
+        mapped = view
+        candidateCount = candidates
     }
 
     public prop Tag VectorTag -> tag.Copy()
+    public prop ExactMatchPolicy OutcomeExactMatchPolicy -> policy
     public prop ReadAfterWrite string -> "immediate in-process"
     public prop Distance string -> "squared_l2"
 
@@ -128,9 +171,22 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
     }
 
     public func Add(id string, option string, vector[]float32, outcome float64, metadata JsonObject? = nil) {
-        ValidateCase(tag, id, option, vector, outcome)
         let copy = [vector.Length]float32
         Array.Copy(vector, copy, vector.Length)
+        AppendRow(id, option, copy, outcome, metadata?.DeepClone() as JsonObject, 0L)
+    }
+
+    // Takes ownership of the row, or retains only its file offset when backed by a mapped view.
+    internal func AppendRow(
+        id string,
+        option string,
+        vector[]float32,
+        outcome float64,
+        metadata JsonObject?,
+        offset int64
+    ) {
+        ValidateCase(tag, id, option, vector, outcome)
+        let fingerprint = Fingerprint(vector, policy)
         lock gate {
             var p = partitions.GetValueOrDefault(option)
             if p == nil {
@@ -139,21 +195,18 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
                 order.Add(option)
             }
             let part = p
-            let fingerprint = Fingerprint(copy)
             if !part.Exact.ContainsKey(fingerprint) {
                 part.Exact[fingerprint] = List[int32]()
             }
             part.Exact[fingerprint].Add(part.Ids.Count)
             part.Ids.Add(id)
-            part.Vectors.Add(copy)
+            if mapped == nil {
+                part.Vectors.Add(vector)
+            } else {
+                part.Offsets.Add(offset)
+            }
             part.Outcomes.Add(outcome)
-            part.Metadata.Add(
-                if let m = metadata {
-                    m.DeepClone().AsObject()
-                } else {
-                    nil
-                }
-            )
+            part.Metadata.Add(metadata)
             part.Snapshot = nil
         }
     }
@@ -164,17 +217,28 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
         for option in order {
             OperationScope.Check()
             let p = partitions[option]
-            let vectors = [p.Vectors.Count][]float32
-            for i in 0 ... p.Vectors.Count {
+            let vectors = [p.Ids.Count][]float32
+            for i in 0 ... vectors.Length {
                 OperationScope.Check()
-                let src = p.Vectors[i]
-                let copy = [src.Length]float32
-                Array.Copy(src, copy, src.Length)
+                let copy = [tag.Dimensions]float32
+                if let view = mapped {
+                    ReadMapped(view, p.Offsets[i], copy)
+                } else {
+                    Array.Copy(p.Vectors[i], copy, copy.Length)
+                }
                 vectors[i] = copy
             }
             result[option] = OptionCases(vectors, p.Outcomes.ToArray())
         }
         return result
+    }
+
+    private func ReadVector(snap PartitionSnapshot, pos int32, scratch[]float32)[]float32 {
+        if let view = mapped {
+            ReadMapped(view, snap.Offsets[pos], scratch)
+            return scratch
+        }
+        return snap.Vectors[pos]
     }
 
     public func Search(queries[][]float32, options[]string, k int32, filters JsonObject?, exactMatch bool) Dictionary[
@@ -187,10 +251,10 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
         }
         for q in queries {
             OperationScope.Check()
-            if q.Length != Tag.Dimensions || !VectorMath.IsFinite(q) {
+            if q.Length != tag.Dimensions || !VectorMath.IsFinite(q) {
                 throw ContractError(
                     "outcome_query",
-                    "Search queries must be finite ${Tag.Dimensions}-dimensional vectors"
+                    "Search queries must be finite ${tag.Dimensions}-dimensional vectors"
                 )
             }
         }
@@ -198,7 +262,7 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
             let fps = [queries.Length]string
             for r in 0 ... queries.Length {
                 OperationScope.Check()
-                fps[r] = Fingerprint(queries[r])
+                fps[r] = Fingerprint(queries[r], policy)
             }
             fps
         } else {
@@ -241,6 +305,11 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
             }
         }
         let result = Dictionary[string, [][]Evidence]()
+        let scratch = if mapped != nil {
+            [tag.Dimensions]float32
+        } else {
+            []float32{}
+        }
         for oi in 0 ... options.Length {
             OperationScope.Check()
             let option = options[oi]
@@ -258,17 +327,23 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
             guard let snap = snapshots[oi] else {
                 continue
             }
-            let eligible = List[int32]()
-            for i in 0 ... snap.Ids.Length {
-                OperationScope.Check()
-                if Matches(snap.Metadata[i], filters) {
-                    eligible.Add(i)
+            let budget = Math.Max(k, candidateCount)
+            let indexed = candidateCount > 0 && budget < snap.Ids.Length
+            var eligible = List[int32]()
+            if !indexed && filters != nil {
+                for i in 0 ... snap.Ids.Length {
+                    OperationScope.Check()
+                    if Matches(snap.Metadata[i], filters) {
+                        eligible.Add(i)
+                    }
                 }
             }
-            if eligible.Count == 0 {
-                continue
+            let allRows = !indexed && filters == nil
+            let count = if indexed || allRows {
+                Math.Min(k, snap.Ids.Length)
+            } else {
+                Math.Min(k, eligible.Count)
             }
-            let count = Math.Min(k, eligible.Count)
             let heapDist = [count]float64
             let heapPos = [count]int32
             for r in 0 ... queries.Length {
@@ -278,25 +353,42 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
                     if let exactRows = exactTable[oi * queries.Length + r] {
                         for pos in exactRows {
                             OperationScope.Check()
-                            if Matches(snap.Metadata[pos], filters) {
-                                rows[r] = []Evidence{Evidence(snap.Ids[pos], snap.Outcomes[pos], 0.0)}
-                                break
+                            if !Matches(snap.Metadata[pos], filters) {
+                                continue
                             }
+                            if policy == OutcomeExactMatchPolicy.Float32 &&
+                                !SameBits(q, ReadVector(snap, pos, scratch)) {
+                                continue
+                            }
+                            rows[r] = []Evidence{Evidence(snap.Ids[pos], snap.Outcomes[pos], 0.0)}
+                            break
                         }
                         if rows[r].Length == 1 {
                             continue
                         }
                     }
                 }
+                if indexed {
+                    eligible = snap.GetIndex().Candidates(q, budget, snap.Metadata, filters)
+                }
+                let candidates = if allRows {
+                    snap.Ids.Length
+                } else {
+                    eligible.Count
+                }
                 // Maintain a bounded max-heap of size `count` ordered by worst (distance, position) at root.
                 var heapSize = 0
-                for e in 0 ... eligible.Count {
+                for e in 0 ... candidates {
                     if e == 1 {
                         OperationProbe.Reach("builtin-search")
                     }
                     OperationScope.Check()
-                    let pos = eligible[e]
-                    let dist = Math.Max(0.0, VectorMath.SquaredDistance(q, snap.Vectors[pos]))
+                    let pos = if allRows {
+                        e
+                    } else {
+                        eligible[e]
+                    }
+                    let dist = VectorMath.SquaredDistance(q, ReadVector(snap, pos, scratch))
                     if heapSize < count {
                         heapDist[heapSize] = dist
                         heapPos[heapSize] = pos
@@ -339,6 +431,28 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
     }
 
     shared {
+        private func ReadMapped(view MemoryMappedViewAccessor, offset int64, row[]float32) {
+            if view.ReadArray[float32](offset, row, 0, row.Length) != row.Length {
+                throw EndOfStreamException("Incomplete mapped outcome vector")
+            }
+        }
+
+        private func SameBits(a[]float32, b[]float32) bool {
+            for i in 0 ... a.Length {
+                if BitConverter.SingleToInt32Bits(a[i]) != BitConverter.SingleToInt32Bits(b[i]) {
+                    return false
+                }
+            }
+            return true
+        }
+
+        internal func ValidatePolicy(exactMatchPolicy OutcomeExactMatchPolicy) {
+            if exactMatchPolicy != OutcomeExactMatchPolicy.VennFloat16 &&
+                exactMatchPolicy != OutcomeExactMatchPolicy.Float32 {
+                throw ArgumentOutOfRangeException("exactMatchPolicy")
+            }
+        }
+
         private func SiftUpMax(dist[]float64, pos[]int32, index int32) {
             var i = index
             while i > 0 {
@@ -399,8 +513,21 @@ public class InMemoryOutcomeStore : IWritableOutcomeStore {
             }
         }
 
-        // SHA-256 of the float16 key of a vector (exact-match lookups).
-        public func Fingerprint(vector[]float32) string {
+        public func Fingerprint(vector[]float32) string -> Fingerprint(vector, OutcomeExactMatchPolicy.VennFloat16)
+
+        // SHA-256 of the little-endian key. Full-precision hits are also checked bit for bit.
+        public func Fingerprint(vector[]float32, exactMatchPolicy OutcomeExactMatchPolicy) string {
+            ValidatePolicy(exactMatchPolicy)
+            if exactMatchPolicy == OutcomeExactMatchPolicy.Float32 {
+                let full = [vector.Length * 4]byte
+                for i in 0 ... vector.Length {
+                    let bits = BitConverter.SingleToUInt32Bits(vector[i])
+                    for j in 0 ... 4 {
+                        full[4 * i + j] = byte((bits >> (8 * j)) & 0xFFU)
+                    }
+                }
+                return Convert.ToHexString(SHA256.HashData(full))
+            }
             let bytes = [vector.Length * 2]byte
             for i in 0 ... vector.Length {
                 let bits = BitConverter.HalfToUInt16Bits(Half(vector[i]))
@@ -459,23 +586,35 @@ public class FileOutcomeStore : IWritableOutcomeStore {
     private let gate Object = Object()
     private var writeFailure Exception? = nil
 
-    private init(directory string, tag VectorTag) {
+    private init(directory string, tag VectorTag, policy OutcomeExactMatchPolicy) {
         this.directory = directory
-        memory = InMemoryOutcomeStore(tag)
+        memory = InMemoryOutcomeStore(tag, policy)
     }
 
     shared {
         // Opens the store at `directory`, creating it with `tag` when it does not exist.
         public func Open(directory string, tag VectorTag? = nil) FileOutcomeStore {
+            return OpenCore(directory, tag, nil)
+        }
+
+        public func Open(directory string, tag VectorTag?, exactMatchPolicy OutcomeExactMatchPolicy) FileOutcomeStore {
+            InMemoryOutcomeStore.ValidatePolicy(exactMatchPolicy)
+            return OpenCore(directory, tag, exactMatchPolicy)
+        }
+
+        private func OpenCore(directory string, tag VectorTag?, requested OutcomeExactMatchPolicy?) FileOutcomeStore {
             Directory.CreateDirectory(directory)
             let meta = Path.Combine(directory, "store.json")
             let existing = File.Exists(meta)
             var storeTag VectorTag
+            var policy = requested ?? OutcomeExactMatchPolicy.VennFloat16
             if existing {
-                storeTag = VectorTag.Parse(Js.Get(JsonNode.Parse(File.ReadAllText(meta))!!.AsObject(), "tag"))
-                if let t = tag {
-                    storeTag.Check(t)
+                let (savedTag, savedPolicy) = OutcomeStoreFiles.ReadManifest(directory, tag)
+                if let expected = requested && expected != savedPolicy {
+                    throw ContractError("outcome_store", "Exact-match policy does not match the stored policy")
                 }
+                storeTag = savedTag
+                policy = savedPolicy
             } else {
                 guard let t = tag else {
                     throw ContractError("outcome_store", "A new store needs its vector tag")
@@ -483,8 +622,13 @@ public class FileOutcomeStore : IWritableOutcomeStore {
                 storeTag = t.Copy()
                 let o = JsonObject()
                 o["format_version"] = 1
+                if policy == OutcomeExactMatchPolicy.Float32 {
+                    o["format_version"] = 2
+                    o["exact_match_policy"] = "float32"
+                }
                 o["tag"] = storeTag.ToJson()
                 let metaBytes = Encoding.UTF8.GetBytes(Js.Write(o, true, true) + "\n")
+                OutcomeStoreFiles.CheckRecordSize(metaBytes.Length)
                 let pendingMeta = meta + "." + Guid.NewGuid().ToString("N") + ".pending"
                 try {
                     using let output = FileStream(pendingMeta, FileMode.Create, FileAccess.Write)
@@ -500,108 +644,17 @@ public class FileOutcomeStore : IWritableOutcomeStore {
                     } catch (IOException) { } catch (UnauthorizedAccessException) { }
                 }
             }
-            let store = FileOutcomeStore(directory, storeTag)
-            store.Load(!existing)
+            let store = FileOutcomeStore(directory, storeTag, policy)
+            OutcomeStoreFiles.Load(directory, store.memory, !existing, true)
             return store
         }
     }
 
     public prop Tag VectorTag -> memory.Tag
+    public prop ExactMatchPolicy OutcomeExactMatchPolicy -> memory.ExactMatchPolicy
     public prop ReadAfterWrite string -> "immediate in-process; durable after both append flushes; recovery keeps the consistent prefix"
     public prop Distance string -> "squared_l2"
     public prop Count int32 -> memory.Count
-
-    private func Load(initialize bool) {
-        let casesPath = Path.Combine(directory, "cases.jsonl")
-        let vectorsPath = Path.Combine(directory, "vectors.f32")
-        let casesExist = File.Exists(casesPath)
-        let vectorsExist = File.Exists(vectorsPath)
-        if !initialize && !casesExist && !vectorsExist {
-            return
-        }
-        let text = if casesExist {
-            File.ReadAllText(casesPath)
-        } else {
-            ""
-        }
-        let bytes = if vectorsExist {
-            File.ReadAllBytes(vectorsPath)
-        } else {
-            []byte{}
-        }
-        let d = memory.Tag.Dimensions
-        let rowBytes = int64(d) * 4L
-        let available = int64(bytes.Length) / rowBytes
-        var position = 0
-        var row = 0
-        while position < text.Length {
-            let end = text.IndexOf('\n', position)
-            if end < 0 {
-                break
-            }
-            let line = text.Substring(position, end - position)
-            if line.Trim().Length == 0 {
-                position = end + 1
-                continue
-            }
-            if int64(row) >= available {
-                break
-            }
-            var parsed JsonObject? = nil
-            var id string? = nil
-            var option string? = nil
-            var outcome float64? = nil
-            var metadata JsonObject? = nil
-            try {
-                parsed = Js.Obj(JsonNode.Parse(line))
-                if let obj = parsed {
-                    id = Js.Str(Js.Get(obj, "id"))
-                    option = Js.Str(Js.Get(obj, "option"))
-                    outcome = Js.Num(Js.Get(obj, "outcome"))
-                    metadata = Js.Obj(Js.Get(obj, "metadata"))
-                }
-            } catch (JsonException) {
-                break
-            } catch (ArgumentException) {
-                break
-            }
-            guard let caseId = id, let caseOption = option, let caseOutcome = outcome else {
-                break
-            }
-            let v = [d]float32
-            Buffer.BlockCopy(bytes, row * d * 4, v, 0, d * 4)
-            try {
-                memory.Add(caseId, caseOption, v, caseOutcome, metadata)
-            } catch (ContractError) {
-                break
-            }
-            row += 1
-            position = end + 1
-        }
-        // Healthy stores require no writes; only repair the unmatched tails or missing files.
-        let vectorLength = int64(row) * rowBytes
-        if !vectorsExist || int64(bytes.Length) != vectorLength {
-            using let vectors = FileStream(vectorsPath, FileMode.OpenOrCreate, FileAccess.Write)
-            vectors.SetLength(vectorLength)
-            vectors.Flush(true)
-        }
-        if !casesExist || position != text.Length {
-            let repaired = Encoding.UTF8.GetBytes(text.Substring(0, position))
-            let pending = casesPath + ".pending"
-            try {
-                WriteCases(pending, repaired)
-                File.Move(pending, casesPath, true)
-            } finally {
-                File.Delete(pending)
-            }
-        }
-    }
-
-    private func WriteCases(path string, bytes[]byte) {
-        using let output = FileStream(path, FileMode.Create, FileAccess.Write)
-        output.Write(bytes, 0, bytes.Length)
-        output.Flush(true)
-    }
 
     public func Add(id string, option string, vector[]float32, outcome float64, metadata JsonObject? = nil) {
         AddWithStreams(
@@ -643,6 +696,7 @@ public class FileOutcomeStore : IWritableOutcomeStore {
             let bytes = [snapshot.Length * 4]byte
             Buffer.BlockCopy(snapshot, 0, bytes, 0, bytes.Length)
             let record = Encoding.UTF8.GetBytes(Js.Write(o, true) + "\n")
+            OutcomeStoreFiles.CheckRecordSize(record.Length - 1)
             var vectorStream FileStream? = nil
             var caseStream FileStream? = nil
             let failures = List[Exception]()
@@ -710,7 +764,7 @@ public class FileOutcomeStore : IWritableOutcomeStore {
                 }
                 ExceptionDispatchInfo.Capture(failure).Throw()
             }
-            memory.Add(id, option, snapshot, outcome, storedMetadata)
+            memory.AppendRow(id, option, snapshot, outcome, storedMetadata, 0L)
         }
     }
 

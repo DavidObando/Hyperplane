@@ -13,12 +13,16 @@ import System.Text.Json.Nodes
 internal data class NativeBackendFile(Name string, Path string?)
 
 internal shared class NativeRuntimeFingerprint {
-    internal func Capture() string? {
+    internal func Capture(placement LlamaPlacement) string? {
         try {
             let runtime = LlamaRuntime.Identity()
             let backends = List[NativeBackendFile]()
             for backend in runtime.Backends {
                 backends.Add(NativeBackendFile(backend.Name, backend.LibraryPath))
+            }
+            let modules = backends.ToArray()
+            if !MatchesPlacement(placement, modules) {
+                return nil
             }
             return Create(
                 runtime.LlamaBuild,
@@ -27,7 +31,7 @@ internal shared class NativeRuntimeFingerprint {
                 runtime.GgmlVersion,
                 []string? {runtime.LlamaLibraryPath, runtime.GgmlLibraryPath, runtime.GgmlBaseLibraryPath},
                 runtime.BackendRegistryAvailable,
-                backends.ToArray()
+                modules
             )
         } catch (DllNotFoundException) {
             return nil
@@ -40,6 +44,28 @@ internal shared class NativeRuntimeFingerprint {
         } catch (SecurityException) {
             return nil
         }
+    }
+
+    internal func MatchesPlacement(placement LlamaPlacement, modules[]NativeBackendFile) bool {
+        if placement.LlamaChoosesDevices {
+            return false
+        }
+        let registered = HashSet[string](StringComparer.OrdinalIgnoreCase)
+        for module in modules {
+            registered.Add(module.Name)
+        }
+        if !placement.UsesGpu {
+            return registered.Contains("CPU")
+        }
+        for device in placement.Devices {
+            if !registered.Contains(device.BackendName) || String.IsNullOrWhiteSpace(device.Name) || device.Name.Equals(
+                "unknown",
+                StringComparison.OrdinalIgnoreCase
+            ) {
+                return false
+            }
+        }
+        return placement.Devices.Length > 0
     }
 
     internal func Create(

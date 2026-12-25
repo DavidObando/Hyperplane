@@ -13,9 +13,10 @@ The library is pure managed code with no native dependencies, and is NativeAOT c
 | Profiles | `EmbedderProfile`, `VectorTag`, `Venn1`, `Profiles` |
 | Readers | `IEmbedder`, `CachedEmbedder` (content-addressed LRU + optional file cache), `CoalescingEmbedder` (opt-in batching), `DeterministicEmbedder` (tests) |
 | Generic head | `HeadBundle` (`Load`, `Resolve`, `Heuristic`), `HeadDownloader`, `CosineAbstentionHead`, `SafeTensors`, `PreparedQuestion`, `TemperatureCalibration` |
-| Decisions | `DecisionService` (native requests, indexes, prepared questions, calibrations, families), `DecisionsApi` (Decisions API translator), `ContractError` |
+| Decisions | `DecisionService`, `VectorOption`, `VectorDecision`, `DecisionsApi`, `ContractError` |
 | Space operations | `SpaceOps` (nearest reference, set membership, population shift, counterfactual choice) |
-| Outcomes | `IOutcomeStore`, `InMemoryOutcomeStore`, `FileOutcomeStore`, `OutcomeService`, `OutcomeHeadFamily`, `EventHistory` |
+| Outcomes | `IOutcomeStore`, `InMemoryOutcomeStore`, `FileOutcomeStore`, `MemoryMappedOutcomeStore`, `ApproximateOutcomeStore`, `OutcomeService`, `OutcomeHeadFamily`, `EventHistory` |
+| Learning | `OnlineChoiceTrainer`, `OffPolicy`, `PopulationDriftMonitor` ([guide](https://github.com/DavidObando/Hyperplane/blob/main/docs/LEARNING.md)) |
 | Families | `LinearChoiceFamily`, `PointwiseFamily`, `RegressionFamily`, `ResidualChoiceFamily`, `FamilyStore`, `FamilyFormats` |
 | Numerics | `VectorMath`, `Prob`, `Linalg`, `Lbfgs`, `AdamW`, `Rng` |
 
@@ -56,6 +57,20 @@ The head is tied to the `venn-1` profile (EmbeddingGemma 2, 768 dimensions, `Cla
 Vectors from any other reader must use an `experimental:` profile and a fitted family or the heuristic head.
 
 ## Deciding
+
+Use `RegisterVectorQuestion(instructions, options, kind, family, requireFamilyScorer, scores)` once,
+then `DecideVector(state, handle, threshold)` for typed single-vector Choice, Score and Noul answers.
+The handle also works with `Decide` and `question_ref`. The result's `Probabilities` follows
+`Labels`, with one additional `NoneProbability` at the end. `ExpectedScore` is conditional on
+not abstaining. Noul reports `in_scope` or `none`, based on `NoneProbability` rather than the
+largest option. Calibrations and family replacements apply on the next call. The caller retains
+ownership of the input: do not mutate it during scoring. For tagged features, indexes, regression
+and multi-vector states, use the JSON paths below.
+
+`MediaReader(profile, encoder)` accepts a host-provided encoder for `MediaInput` image/audio bytes.
+`Embed` validates and normalizes its output. `Decide` requires the same experimental profile on
+the target service; train options in the same joint space. No media decoder or model is shipped.
+The HTTP API still accepts vectors, not media uploads.
 
 `DecisionService.Decide` takes Venn's native request: a `state` (a vector, `{"vectors": [...]}`, an
 `index_ref`, or text when a reader is configured) and named `questions` of type `Choice`, `Score`, `Noul`,
@@ -299,6 +314,10 @@ count, dimensions, finite coordinates and nonzero norm before use or publication
 `CachedEmbedder` looks up each cached key once per batch, reusing its vector-and-info pair for duplicates,
 and deduplicates misses. Later batches can observe cache updates from other instances. It forwards its async
 path to the inner `EmbedAsync`; `Misses` counts unique backend rows and `Hits` includes reuse within a batch.
+Array-returning calls now give each result its own mutable vector. `ReadOnlyRows(texts)` instead
+exposes a `ReadOnlySpan<float>` per row without copying vector storage. For the previous reference-sharing
+behavior use `CachedEmbedder.Borrowed(reader)` and **never mutate** the returned arrays. That mode
+is for trusted consumers only: hits and duplicate rows may share storage.
 
 Readers whose frozen configuration can become invalid can implement `IReaderValidation.ValidateReader`.
 `CachedEmbedder` checks validity before/after reads, including cache hits, and forwards it through nested
@@ -346,7 +365,7 @@ is delivered to every request in that batch; subsequent batches can continue. Di
 cooperative cancellation of active work, then waits for the worker; an uncooperative reader can delay disposal.
 The wrapper uses the inner **synchronous** methods on its worker even for async callers. There is no guarantee
 batching improves performance: measure with your reader, concurrency and text sizes. See
-[benchmarks](../../docs/BENCHMARKS.md#coalescing-real-text-decisions).
+[benchmarks](../../docs/BENCHMARKS.md#coalescing-real-text-decisions-historical-cider-0133).
 
 ## Host-built feature vectors
 
@@ -422,7 +441,19 @@ Register an `IOutcomeStore` with `service.Outcomes.RegisterStore(store)`, then c
 `service.DecideBatch(states, questions)` with `nearest_outcome` questions to get per-option means, counts,
 spreads and evidence IDs from the nearest historical cases, with `min_support`, `goal` (`max`/`min`) and
 epsilon-greedy propensities. Write outcomes back with `IWritableOutcomeStore.Add`.
-The optional Venn `offpolicy.estimate_logged_policy` IPS/SNIPS/ESS evaluator is not implemented.
+Use `LoggedOutcome.FromAnswer` and `OffPolicy.Estimate` for IPS, SNIPS and effective sample size.
+Use the sampled action and logged propensity, not the greedy recommendation. Only estimate policies
+whose actions had support under the logging policy.
+
+The default exact-match shortcut uses Venn float16 keys. For raw features choose
+`new InMemoryOutcomeStore(tag, OutcomeExactMatchPolicy.Float32)` or
+`FileOutcomeStore.Open(directory, tag, OutcomeExactMatchPolicy.Float32)`. This compares bits
+(including signed zero); distance calculations still use the original coordinates. Reopening
+preserves the policy. File recovery streams one record and vector at a time; complete case records
+and manifests are limited to 16 MiB each. Use `MemoryMappedOutcomeStore.Open(directory)` for a
+read-only, already recovered store. Keep its files immutable until disposal. For lower search cost,
+`ApproximateOutcomeStore(tag, candidateCount: 128)` reranks a projection shortlist by squared L2.
+Compare recall with the exact store for your data. See [ADR-0016](https://github.com/DavidObando/Hyperplane/blob/main/docs/adr/0016-outcome-storage.md).
 
 `FileOutcomeStore.Add` validates and durably flushes both vector and case appends **before** publishing
 to memory after both streams close successfully. Failed writes leave memory unchanged. Incomplete rollback

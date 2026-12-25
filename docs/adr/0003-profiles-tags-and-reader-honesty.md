@@ -28,6 +28,8 @@ bit-identical with, those of the PyTorch reader the venn-1 head was trained on.
 
 ## Consequences
 
+2026-12-24: [ADR-0019](0019-typed-decisions-and-ownership.md) enforces the full profile at loaded-head construction.
+
 - Users cannot accidentally run the venn-1 head on foreign vectors.
 - Families, outcome stores and space operations work with any profile, so GGUF readers remain fully useful.
 

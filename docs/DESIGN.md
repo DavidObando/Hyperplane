@@ -35,6 +35,13 @@ There are three ways to decide:
 | What happened before | Outcome store: nearest historical cases per option | Logged outcomes |
 | Labels for this task | A fitted family | 10+ labeled examples |
 
+The managed `DecisionService` keeps a single registry snapshot per operation. Its source is split by
+responsibility under `src/Hyperplane/Decisions`. The [typed API](adr/0019-typed-decisions-and-ownership.md)
+shares registration, calibration and scorer selection with JSON. The optional Cider adapter can
+escalate an abstention to a bounded model decision. The [HTTP server](adr/0017-server-admission-and-reader.md)
+applies separate admission limits for general work, fits and streams. [Online learning](adr/0018-online-learning.md)
+keeps incremental updates separate from publication.
+
 ## 2. Generic head (`CosineAbstentionHead`)
 
 Inputs: a state `s`, a question vector `q` and option vectors `o₁…o_K`, all of dimension `d`.
@@ -108,7 +115,7 @@ Directories are single-writer (one store instance/process), not a multi-process 
 
 `OutcomeService.DecideBatch` answers `nearest_outcome` questions for 1..128 states: for each option it reports
 `mean`, `count`, `spread`, `mean_distance` and `evidence_ids` over the `k` nearest cases. Options below
-`min_support` are unsupported (optionally valued by `unsupported_value`). The `goal` (`max` or `min`) picks the
+`min_support` are unsupported (optionally valued by `unsupported_value`). The `goal` (`maximize` or `minimize`) picks the
 answer; ties keep option order. With `epsilon`, the service samples an `action` epsilon-greedily and reports the
 full `action_probability` propensity so that logged outcomes support off-policy evaluation.
 
@@ -360,8 +367,9 @@ Nonfinite dual Cholesky results also use this fallback, including zero-rank data
 Training/report values remain float64; persisted outcome/residual weights are float32, so reload/report drift
 and universal training/inference drift at float32 tolerances are expected, not parity failures.
 
-The optional Venn off-policy estimator (`estimate_logged_policy`: IPS/SNIPS/ESS) is not implemented. Logged
-action propensities support external evaluators; they do not imply that Hyperplane provides one.
+[Online learning](LEARNING.md) includes `OffPolicy.Estimate` (IPS/SNIPS/ESS) over logged action
+propensities, `OnlineChoiceTrainer` and a bounded two-sample drift monitor. The caller must check
+policy overlap; a finite estimate does not establish that unobserved actions have support.
 
 Existing fixtures also cover
 decide responses, event history hashes, and each family's forward pass, gradients and fitted weights. Where
@@ -381,8 +389,9 @@ watchdog. A deliberately noncooperative probe verifies that timeout exits also r
 - Not a guardrail or a safety classifier.
 - The venn-1 head is only meaningful with vectors from the pinned PyTorch reader. GGUF / llama.cpp vectors are
   close but not identical, so `Hyperplane.Cider` defaults to an `experimental:` profile.
-- Indexes and stores are brute-force and in-memory or file-backed. Large-scale stores belong behind
-  `IOutcomeStore` adapters.
+- Indexes are in-memory. Outcome stores can also use a read-only memory map or approximate projection
+  candidates with exact reranking ([ADR-0016](adr/0016-outcome-storage.md)); the latter trades recall
+  for fewer distance evaluations.
 - Built-in multi-vector "field" training is not implemented. Custom field families must bind an
   `IFieldChoiceScorer`; scoring passes every field, rejects invalid K+1 logits and refuses single-vector
   index rows rather than silently scoring only the first field

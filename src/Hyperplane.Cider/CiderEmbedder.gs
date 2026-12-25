@@ -580,16 +580,18 @@ IDisposable {
             var capability bool? = nil
             var resolvedCapacity EmbeddingCapacity? = probedResult?.Capacity ?? suppliedCapacity
             if let llama = backend as LlamaEmbedder {
-                backendName = NativeRuntimeFingerprint.Capture()
                 capability = llama.SupportsMultiSequenceEvaluation
                 let placement = llama.Placement
+                if llama.Threads > 0 && llama.ThreadsBatch > 0 {
+                    backendName = NativeRuntimeFingerprint.Capture(placement)
+                }
                 // Always keep per-input context distinct from aggregate native context storage.
                 context = llama.ContextWindowTokens
                 resolvedCapacity = llama.Capacity
                 if let supplied = suppliedCapacity && supplied != resolvedCapacity {
                     throw ArgumentException("Supplied capacity does not match the backend", "suppliedCapacity")
                 }
-                if !placement.UsesGpu {
+                if !placement.LlamaChoosesDevices && !placement.UsesGpu {
                     deviceName = "cpu"
                 } else if placement.Devices.Length > 0 {
                     let devices = StringBuilder()
@@ -626,17 +628,21 @@ IDisposable {
                     packing += FormatCapacity(cap)
                 }
             }
-            let backendConfiguration = if backend is LlamaEmbedder && packing.Length > 0 {
-                packing.Substring(1)
-            } else {
-                nil
-            }
-            if packing.Length > 0 {
-                if backendName != nil {
-                    backendName += packing
-                } else if !(backend is LlamaEmbedder) {
-                    backendName = "cider-backend" + packing
+            var backendConfiguration string? = nil
+            if let loaded = backend as LlamaEmbedder, let cap = resolvedCapacity {
+                let inv = CultureInfo.InvariantCulture
+                let configuration = if packing.Length > 0 {
+                    packing.Substring(1)
+                } else {
+                    "packing=1" + FormatCapacity(cap)
                 }
+                backendConfiguration = configuration + "/threads=" + loaded.Threads.ToString(inv) +
+                    "/" +
+                    loaded.ThreadsBatch.ToString(inv)
+            } else if packing.Length > 0 && backend is LlamaEmbedder {
+                backendConfiguration = packing.Substring(1)
+            } else if packing.Length > 0 {
+                backendName = "cider-backend" + packing
             }
             let resolvedBatchSize = if let cap = resolvedCapacity &&
                 cap.RequestedTotalTokens > 0 &&
