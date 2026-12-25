@@ -1,0 +1,201 @@
+---
+title: Generate text under constraints
+sidebar_label: Generate
+description: Generate tokens with LlamaSession, limit them with a grammar or mask, and rewind to a checkpoint when your code rejects one.
+---
+
+Generate when the answer is not a known set. You can limit the output with a grammar, inspect every token in a callback, and rewind to an earlier point when your own check fails.
+
+## Add one reference to C# projects
+
+In Cider 0.1.62, `LlamaSession` needs `Gsharp.Runtime.Channels.dll`, which the NuGet package does not bring along. Without it a C# project compiles, then throws `FileNotFoundException` for `Gsharp.Runtime.Channels` when it creates a session. Add this to the `.csproj`, as [Dispatch does](https://github.com/DavidObando/Hyperplane/blob/main/samples/Dispatch/Dispatch.csproj):
+
+```xml
+<PackageReference Include="Gsharp.NET.Sdk" Version="0.5.812" GeneratePathProperty="true"
+                  PrivateAssets="all" ExcludeAssets="all" />
+<Reference Include="Gsharp.Runtime.Channels" HintPath="$(PkgGsharp_NET_Sdk)/tools/channels/Gsharp.Runtime.Channels.dll" />
+```
+
+Both lines go inside an `ItemGroup`. G# projects reference the library already. Programs that only decide or embed do not need it.
+
+## Limit the output with a grammar
+
+A `LlamaSession` holds the model and one token sequence. A sampler picks the next token. A `TokenGenerator` repeats evaluate, sample and append until something stops it.
+
+A *grammar* restricts sampling to tokens that keep the text valid. It is written in GBNF, the notation `llama.cpp` uses:
+
+<Tabs groupId="language">
+<TabItem value="csharp" label="C#">
+
+```csharp model
+using Cider.Native;
+
+using var session = new LlamaSession("qwen3:0.6b");
+var grammar = "root ::= \"invoice=\" [0-9]+ \"\\n\"";
+using var sampler = session.CreateSampler(SamplingOptions.Greedy().WithGrammar(grammar));
+var prompt = session.Tokenize("Extract the invoice number: I was charged twice for invoice #912.\n");
+var result = new TokenGenerator(session, sampler).Run(prompt, new GenerationOptions { MaxTokens = 32 });
+
+Console.WriteLine($"{result.Reason}: {result.Text}");
+```
+
+</TabItem>
+<TabItem value="gsharp" label="G#">
+
+```gsharp model
+import Cider.Native
+
+using let session = LlamaSession("qwen3:0.6b")
+let grammar = `root ::= "invoice=" [0-9]+ "\n"`
+using let sampler = session.CreateSampler(SamplingOptions.Greedy().WithGrammar(grammar))
+let prompt = session.Tokenize("Extract the invoice number: I was charged twice for invoice #912.\n")
+let result = TokenGenerator(session, sampler).Run(prompt, GenerationOptions() { MaxTokens = 32 })
+
+Console.WriteLine("${result.Reason}: ${result.Text}")
+```
+
+</TabItem>
+</Tabs>
+
+```text title="One run with qwen3:0.6b on an Apple M5 Max"
+EndOfGeneration: invoice=912
+```
+
+A grammar enforces the format. It does not make the number correct, and `MaxTokens` can cut the text short before the rule is complete. Check for both.
+
+`SamplingOptions.Greedy()` always takes the top token. `SamplingOptions.WithTemperature(0.7f, seed: 42)` draws at random from the distribution; without a seed, each sampler gets a new one.
+
+Unlike `DecisionClient`, a session evaluates exactly the tokens you give it. If the model expects a chat template, put it in the prompt text.
+
+## Reject a token and rewind
+
+A grammar knows which names are legal, but only your program knows which are taken. The callback passed to `Run` sees each token before the model evaluates it, and returns what to do next: `StepAction.Continue`, `StepAction.Stop` or `StepAction.RollbackTo(checkpoint)`.
+
+This example saves a checkpoint after `let v`, rejects the first digit as if that name were in use, and retries only the digit:
+
+<Tabs groupId="language">
+<TabItem value="csharp" label="C#">
+
+```csharp model
+using Cider.Native;
+
+using var session = new LlamaSession("qwen3:0.6b");
+var grammar = "root ::= \"let v\" [0-9] \" = 42\"";
+using var sampler = session.CreateSampler(SamplingOptions.Greedy().WithGrammar(grammar));
+var generator = new TokenGenerator(session, sampler);
+var prompt = session.Tokenize("Bind 42 to a variable named v followed by one digit.\n");
+GenerationCheckpoint? prefix = null;
+string? rejected = null;
+
+var result = generator.Run(prompt, new GenerationOptions { MaxTokens = 24, MaxRollbacks = 1 }, step =>
+{
+    if (generator.Text == "let v")
+    {
+        prefix = generator.Checkpoint();
+    }
+    else if (prefix != null && rejected == null)
+    {
+        rejected = generator.Text;
+        generator.Mask = TokenMask.DenyTokens(step.Token);
+        return StepAction.RollbackTo(prefix);
+    }
+    else
+    {
+        generator.Mask = null;
+    }
+    return StepAction.Continue;
+});
+
+Console.WriteLine($"Rejected: {rejected}. Result: {result.Text}. Rollbacks: {result.Rollbacks}");
+```
+
+</TabItem>
+<TabItem value="gsharp" label="G#">
+
+```gsharp model
+import Cider.Native
+
+using let session = LlamaSession("qwen3:0.6b")
+let grammar = `root ::= "let v" [0-9] " = 42"`
+using let sampler = session.CreateSampler(SamplingOptions.Greedy().WithGrammar(grammar))
+let generator = TokenGenerator(session, sampler)
+let prompt = session.Tokenize("Bind 42 to a variable named v followed by one digit.\n")
+var prefix GenerationCheckpoint? = nil
+var rejected string? = nil
+
+let result = generator.Run(prompt, GenerationOptions() { MaxTokens = 24, MaxRollbacks = 1 }, (step GenerationStep) -> {
+    if generator.Text == "let v" {
+        prefix = generator.Checkpoint()
+    } else if prefix != nil && rejected == nil {
+        rejected = generator.Text
+        generator.Mask = TokenMask.DenyTokens(step.Token)
+        return StepAction.RollbackTo(prefix!!)
+    } else {
+        generator.Mask = nil
+    }
+    return StepAction.Continue
+})
+
+Console.WriteLine("Rejected: $rejected. Result: ${result.Text}. Rollbacks: ${result.Rollbacks}")
+```
+
+</TabItem>
+</Tabs>
+
+```text title="One run with qwen3:0.6b on an Apple M5 Max"
+Rejected: let v1. Result: let v2 = 42. Rollbacks: 1
+```
+
+Step through the tokens of this sample, and watch what the rollback restores:
+
+<RollbackTrace />
+
+Three details matter when you write your own check:
+
+- Rollback restores the sequence, the grammar state and the output text. It does not restore `Mask`, which stays until you change it.
+- Greedy sampling repeats the rejected token unless you change the mask before rolling back.
+- The checkpoint above depends on a token ending exactly after `let v`. Another model may split the text elsewhere.
+
+`TokenMask` can also `Allow` only certain tokens or `AddBias` to a token's logit. The mask applies before the grammar.
+
+:::warning[Rollback cannot recall text you sent]
+If you stream `step.TextDelta` to a user or another system, hold back anything your check might still reject. Send it once you will no longer return to a checkpoint before it.
+:::
+
+## Find out why generation stopped
+
+`result.Reason` is one of:
+
+| `StopReason` | Meaning |
+| --- | --- |
+| `EndOfGeneration` | The model ended its answer. With a grammar, the rule was complete. |
+| `MaxTokens` | The output reached `MaxTokens` (256 by default) and may be incomplete. |
+| `Callback` | Your callback returned `StepAction.Stop`. |
+| `NoCandidates` | The grammar and mask together left no token to pick. |
+| `StepLimit` | Sampled tokens, including discarded ones, reached `MaxSteps` (8 times `MaxTokens` by default). |
+| `RollbackLimit` | The callback asked for more than `MaxRollbacks` (64 by default). |
+
+`Run` appends to whatever the session already holds. Call `session.Clear()` before an unrelated prompt. Prompt and output together must fit the session's context window, 4,096 tokens unless you pass `nCtx`.
+
+## Draft tokens to speed up a large model
+
+In *speculative decoding*, a cheaper source proposes several tokens and the main model checks them in one batch. The main model still decides every token, so drafts are meant to change only speed. Batched and single-token arithmetic can differ slightly, though, and a greedy run may diverge where two tokens are nearly tied.
+
+The drafts can come from a small model with the same vocabulary, from a prediction head built into some models (`LlamaContextOptions.Mtp`), or from a DFlash2 draft for Qwen4. With a small model:
+
+```csharp
+using Cider.Native;
+
+using var target = new LlamaSession("/models/large.gguf",
+    context: new LlamaContextOptions { MaxDraftTokens = 4 });
+using var small = new LlamaSession("/models/small.gguf");
+using var sampler = target.CreateSampler(SamplingOptions.Greedy());
+
+var options = new GenerationOptions { Speculative = new SpeculativeOptions(new LlamaDraftModel(small), 4) };
+var result = new TokenGenerator(target, sampler).Run(target.Tokenize("def square(x):\n"), options);
+Console.WriteLine($"accepted {result.AcceptedDraftTokens} of {result.DraftedTokens} drafted tokens");
+```
+
+Drafting helps when the main model is large and most drafts are accepted. It hurts when drafts are often wrong or the main model is already cheap to run. [Cider's measurements](https://github.com/DavidObando/Cider/blob/main/docs/adr/0029-speculative-decoding-in-token-generator.md#consequences), each from one prompt on one machine using the built-in head, show both: a 27B model on an Apple M5 Max went from 12.7 to 20.9 tokens per second, and a 0.8B model on an RTX 4060 laptop with CUDA fell from 210 to 138. Measure with your own prompts.
+
+The [Cider.Native guide](https://github.com/DavidObando/Cider/blob/main/src/Cider.Native/README.md#generation-checkpoints) covers state snapshots, hybrid models and cache types.

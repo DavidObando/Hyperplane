@@ -1,0 +1,117 @@
+---
+title: How Cider uses a model
+sidebar_label: Concepts
+description: A language model scores every possible next token. Cider can read those scores, pick from them, or take the vector behind them.
+---
+
+Cider runs a language model inside your .NET process and gives you three operations on it: decide, generate and embed. All three start from the same computation, and knowing what it produces tells you which one to use.
+
+## A model scores every possible next token
+
+A model reads text as *tokens*, which are short pieces of text with integer ids. After reading a sequence, it produces one score for every token in its vocabulary. That score is a *logit*. A higher logit means the model finds that token a more likely continuation.
+
+The softmax function turns logits into probabilities that sum to 1. From there, Cider can do three things:
+
+| Operation | What Cider does | What you get |
+| --- | --- | --- |
+| [Decide](./decide.mdx) | Reads the logits of the permitted answers and stops | A probability for each answer |
+| [Generate](./generate.mdx) | Picks a token, appends it and evaluates again, until a stop condition | Text, under rules you set |
+| [Embed](./embed.mdx) | Combines the hidden states, the vectors from which logits are computed | One vector per input text |
+
+## See the scores behind a decision
+
+To decide, Cider writes a prompt that contains your text, the question and a one-token label for each option. The prompt ends where the label would go. `IncludeRawLogits` shows what the model scored at that point:
+
+<Tabs groupId="language">
+<TabItem value="csharp" label="C#">
+
+```csharp model
+using Cider;
+using Cider.Native;
+
+using var backend = new LlamaCppBackend("qwen3:0.6b");
+var client = new DecisionClient(backend, "qwen3:0.6b");
+client.DefaultOptions.IncludeRawLogits = true;
+
+var answer = client.DecideChoice(
+    "My webhook for paid invoices stopped firing.",
+    "Which team should handle this ticket?",
+    new ChoiceOption("billing", "Invoices, duplicate charges, and refunds"),
+    new ChoiceOption("technical", "API errors and outages"));
+
+foreach (var option in answer.ChoiceOrder)
+{
+    var logit = answer.RawLogits![option];
+    Console.WriteLine($"{option}: logit {logit:F2}, probability {answer.ChoiceProbabilities[option]:F3}");
+}
+Console.WriteLine($"label mass: {answer.LabelMass:F3}");
+```
+
+</TabItem>
+<TabItem value="gsharp" label="G#">
+
+```gsharp model
+import Cider
+import Cider.Native
+
+using let backend = LlamaCppBackend("qwen3:0.6b")
+let client = DecisionClient(backend, "qwen3:0.6b")
+client.DefaultOptions.IncludeRawLogits = true
+
+let answer = client.DecideChoice(
+    "My webhook for paid invoices stopped firing.",
+    "Which team should handle this ticket?",
+    ChoiceOption("billing", "Invoices, duplicate charges, and refunds"),
+    ChoiceOption("technical", "API errors and outages")
+)
+
+for option in answer.ChoiceOrder {
+    let logit = answer.RawLogits!![option]
+    Console.WriteLine("$option: logit ${logit:F2}, probability ${answer.ChoiceProbabilities[option]:F3}")
+}
+Console.WriteLine("label mass: ${answer.LabelMass:F3}")
+```
+
+</TabItem>
+</Tabs>
+
+```text title="One run with qwen3:0.6b on an Apple M5 Max"
+billing: logit 29.99, probability 0.010
+technical: logit 34.63, probability 0.990
+label mass: 1.000
+```
+
+A gap of 4.6 between two logits is already a 99% preference.
+
+*Label mass* is the share of the model's whole next-token probability that landed on the permitted labels. A low value means the model wanted to say something else, and the probabilities over your options describe only what was left.
+
+## Read when you know the answers, generate when you do not
+
+When the valid answers are known in advance, reading their scores has three advantages over asking the model to write one:
+
+- There is no decoding loop. Cider evaluates the prompt and reads one position per question.
+- The result is always one of your options, so there is no output to parse.
+- You see the probability of every option, including the runner-up.
+
+Reading cannot produce a value you did not list, or an explanation. Use generation for an invoice number, a summary or tool arguments.
+
+Embedding answers a different question: which texts are close to this one. It is also how text reaches Hyperplane, which decides over vectors. See [Turn text into decisions](../together/text-to-decisions.mdx).
+
+## What runs in your process
+
+`Cider.Native` loads `llama.cpp` as a native library and the weights from a file. There is no server and no HTTP. The model's memory belongs to your process, and a native crash or out-of-memory failure takes your process down.
+
+Three kinds of object own a loaded model. Each one you construct loads the weights again, so create them once and dispose them:
+
+- A **backend** scores decision prompts. `LlamaCppBackend` runs a GGUF model in-process and can also embed.
+- A **session**, `LlamaSession`, holds one token sequence that you extend, sample from and rewind. Generation uses it.
+- An **embedder**, `LlamaEmbedder`, turns texts into vectors, usually with a model trained for that.
+
+`DecisionClient` sits on top of a backend. It validates the question, writes the prompt and turns logits into a typed answer. It accepts any `ILogitBackend`, and `Cider.NET` includes others: `OllamaRawBackend` and `SystemOneHttpBackend` call a model in another process, and `DeterministicLogitBackend` returns logits you set, so tests need no weights.
+
+Cider does not call tools, retry or loop on its own. Your code owns thresholds, fallbacks and side effects. [ADR-0007](https://github.com/DavidObando/Cider/blob/main/docs/adr/0007-stateless-primitives-boundary-embeddings-and-vdm-scope.md) records that boundary.
+
+## Next
+
+- [Decide between known answers](./decide.mdx)
+- [Generate text under constraints](./generate.mdx)

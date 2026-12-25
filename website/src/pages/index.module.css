@@ -1,0 +1,122 @@
+.home {
+  width: min(1160px, calc(100% - 2.5rem));
+  margin-inline: auto;
+  padding-bottom: 4rem;
+}
+.home > section {
+  padding-block: 3.5rem;
+  border-top: 1px solid var(--hp-border);
+}
+.home h2 {
+  font-size: 1.75rem;
+  letter-spacing: -0.02em;
+}
+.hero {
+  display: grid;
+  gap: 2rem;
+  align-items: center;
+  padding-block: 3rem;
+}
+.hero h1 {
+  margin-bottom: 1.25rem;
+  font-size: clamp(2.4rem, 5vw, 3.7rem);
+  line-height: 1.08;
+  letter-spacing: -0.035em;
+  text-wrap: balance;
+}
+.hero > * {
+  min-width: 0;
+}
+.lede {
+  text-wrap: pretty;
+  max-width: 34em;
+  font-size: 1.15rem;
+  color: var(--hp-muted);
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-top: 1.75rem;
+}
+.blue {
+  --tone: var(--hp-hyperplane);
+}
+.orange {
+  --tone: var(--hp-cider);
+}
+.button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 46px;
+  padding: 0 1.2rem;
+  font-weight: 650;
+  color: var(--hp-on-accent);
+  background: var(--tone);
+  border-radius: 6px;
+}
+.button:hover {
+  color: var(--hp-on-accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.products,
+.pair {
+  display: grid;
+  gap: 2.5rem;
+}
+.products > *,
+.pair > * {
+  min-width: 0;
+}
+.product {
+  padding-top: 1.25rem;
+  border-top: 3px solid var(--tone);
+}
+.product h2 {
+  color: var(--tone);
+}
+.hero section,
+.pair section {
+  margin: 0;
+}
+.product dl {
+  margin: 1.5rem 0 0;
+}
+.product dl > div {
+  display: grid;
+  grid-template-columns: 6.5rem 1fr;
+  gap: 0.75rem;
+  padding: 0.7rem 0;
+  border-top: 1px solid var(--hp-border);
+}
+.product dt a {
+  color: var(--tone);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.product dd {
+  margin: 0;
+}
+.intro {
+  max-width: 44em;
+}
+.home p a,
+.home li a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+@media (min-width: 900px) {
+  .hero {
+    grid-template-columns: 5fr 6fr;
+    gap: 3rem;
+  }
+  .products {
+    grid-template-columns: 1fr 1fr;
+    gap: 3.5rem;
+  }
+  .pair {
+    grid-template-columns: 5fr 7fr;
+    gap: 3.5rem;
+  }
+}

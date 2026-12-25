@@ -1,0 +1,151 @@
+---
+title: Choose a model and a device
+sidebar_label: Models and devices
+description: Load a GGUF path or Ollama tag, add the right runtime package, and choose CPU, Metal, Vulkan or CUDA explicitly.
+---
+
+Cider needs two things at run time: a GGUF model and the native `llama.cpp` libraries for your platform. By default it then puts the whole model on the best GPU it finds, or on the CPU when there is none.
+
+## Point Cider at a model
+
+`LlamaCppBackend`, `LlamaSession` and `LlamaEmbedder` take the same first argument:
+
+- **A GGUF path**, such as `/models/qwen3-0.6b.gguf`. For a split model, pass the first file.
+- **An Ollama tag**, such as `qwen3:0.6b`. Cider reads Ollama's files on disk, in `~/.ollama/models` or the directory in `OLLAMA_MODELS`. It neither starts Ollama nor downloads anything.
+
+Prefer an absolute path in production. A tag can point to different weights after the next `ollama pull`.
+
+## Let Cider detect the prompt layout
+
+Each model family marks the turns of a conversation with its own tokens. `DecisionClient` picks a layout from the chat template in the GGUF, or else from the architecture name:
+
+| Layout | Model family |
+| --- | --- |
+| `chatml` | Qwen, and the fallback for unknown models |
+| `llama3` | Llama 3 |
+| `gemma` | Gemma |
+| `phi3` | Phi-3 |
+| `mistral` | Mistral Instruct |
+
+`backend.DetectedPromptLayout` shows the result, and `DecisionOptions.LayoutName` overrides it. Answer labels must each be one token in that model; if not, Cider throws `InvalidLabelTokenException` before running it. [ADR-0016](https://github.com/DavidObando/Cider/blob/main/docs/adr/0016-non-qwen-prompt-layouts-and-label-validation.md) covers custom layouts.
+
+Layouts apply to decisions only. For [generation](./generate.mdx), you write the prompt yourself.
+
+## Add the runtime package for each platform
+
+Reference `Cider.Native.Runtime.<rid>` for every platform you deploy to, at the same version as `Cider.Native`:
+
+| `<rid>` | Platform | Bundled backends |
+| --- | --- | --- |
+| `osx-arm64` | macOS on Apple silicon | CPU, BLAS, Metal |
+| `linux-x64` | Linux x64, glibc | CPU, Vulkan |
+| `linux-arm64` | Linux Arm64, glibc | CPU |
+| `linux-musl-x64` | Alpine x64 | CPU |
+| `linux-musl-arm64` | Alpine Arm64 | CPU |
+| `win-x64` | Windows x64 | CPU, Vulkan |
+| `win-arm64` | Windows Arm64 | CPU |
+
+Intel Macs are not supported. Vulkan covers NVIDIA, AMD and Intel GPUs and needs the loader that comes with the GPU driver; without it, the model runs on the CPU. The build warns with `CIDER001` when the package for the target platform is missing.
+
+## See what was loaded
+
+Ask the runtime which devices it found, and the backend where it put the model:
+
+<Tabs groupId="language">
+<TabItem value="csharp" label="C#">
+
+```csharp model
+using Cider;
+using Cider.Native;
+
+LlamaRuntime.SetLogger(new DelegateCiderLogger((level, category, message) =>
+{
+    if (level >= CiderLogLevel.Warning) Console.Error.WriteLine($"{category}: {message}");
+}));
+
+foreach (var device in LlamaRuntime.Devices())
+    Console.WriteLine($"{device.Name}: {device.Description} ({device.Kind})");
+
+using var backend = new LlamaCppBackend("qwen3:0.6b");
+Console.WriteLine(backend.Placement.Describe());
+Console.WriteLine($"layout: {backend.DetectedPromptLayout?.Name}");
+```
+
+</TabItem>
+<TabItem value="gsharp" label="G#">
+
+```gsharp model
+import Cider
+import Cider.Native
+
+LlamaRuntime.SetLogger(DelegateCiderLogger((level, category, message) -> {
+    if level >= CiderLogLevel.Warning {
+        Console.Error.WriteLine("$category: $message")
+    }
+}))
+
+for device in LlamaRuntime.Devices() {
+    Console.WriteLine("${device.Name}: ${device.Description} (${device.Kind})")
+}
+
+using let backend = LlamaCppBackend("qwen3:0.6b")
+Console.WriteLine(backend.Placement.Describe())
+Console.WriteLine("layout: ${backend.DetectedPromptLayout?.Name}")
+```
+
+</TabItem>
+</Tabs>
+
+```text title="One run with qwen3:0.6b on an Apple M5 Max"
+MTL0: Apple M5 Max (Gpu)
+BLAS: Accelerate (Accelerator)
+CPU: Apple M5 Max (Cpu)
+metal on MTL0 (Apple M5 Max), gpu layers all, threads 4, threads_batch 4
+layout: chatml
+```
+
+Setting a logger also stops `llama.cpp` from writing to stderr. `LlamaRuntime.BackendLoadErrors()` explains why a bundled GPU module did not load.
+
+## Choose the CPU or a GPU yourself
+
+Pass `device:` to any of the three classes:
+
+```csharp
+using Cider.Native;
+
+var path = "/models/qwen3-0.6b.gguf";
+using var cpu = new LlamaCppBackend(path, device: LlamaDeviceOptions.Cpu());
+using var vulkan = new LlamaCppBackend(path, device: LlamaDeviceOptions.Gpu("vulkan", requireGpu: true));
+using var partial = new LlamaCppBackend(path, device: LlamaDeviceOptions.Gpu("Vulkan1", gpuLayers: 20));
+```
+
+`Gpu` takes a backend name (`metal`, `vulkan`, `cuda`) or a device name from the list above. `gpuLayers` moves only that many layers, for a model that does not fit in GPU memory.
+
+:::warning[A missing GPU is not an error by default]
+If the GPU you asked for is unavailable, Cider writes a warning and runs on the CPU, which can be much slower. Set `requireGpu: true` to fail instead, or check `Placement.FallbackReason`.
+:::
+
+With default options, the environment variables `CIDER_LLAMA_BACKEND` and `CIDER_LLAMA_DEVICE` make the same choice without a rebuild, for example `CIDER_LLAMA_BACKEND=cpu`.
+
+## Bring your own CUDA module
+
+CUDA is not bundled because of its size. NVIDIA GPUs work through Vulkan on `linux-x64` and `win-x64` without it. To use CUDA, download the `ggml-cuda` module and matching CUDA runtime from the `llama.cpp` release that Cider bundles, `b13696`, and pass the module's path:
+
+```csharp
+using Cider.Native;
+
+using var backend = new LlamaCppBackend("/models/qwen3-0.6b.gguf",
+    device: LlamaDeviceOptions.Cuda("/opt/llama-b13696/libggml-cuda.so"));
+```
+
+A module that cannot load or does not match throws an error that names the expected release. The [CUDA section](https://github.com/DavidObando/Cider/blob/main/src/Cider.Native/README.md#cuda) lists the archives.
+
+To replace `llama.cpp` itself, set the environment variable `CIDER_LLAMA_LIB` to the path of your `libllama`, and the MSBuild property `CiderUseBundledLlamaRuntime` to `false`. Use the same release: native structures change between versions.
+
+## Turn off ambient settings
+
+A host that must not depend on its environment can use `LlamaDeviceOptions.ExplicitCpu(logger)`, `ExplicitGpu` or `ExplicitCuda`. Cider then ignores the environment variables above, accepts only absolute GGUF paths, never falls back to the CPU, and logs only to your logger.
+
+## Publish with NativeAOT
+
+`Cider.NET` and `Cider.Native` support NativeAOT and trimming. Reference the runtime package for the platform you publish, and deploy the native libraries it copies along with the executable. The weights stay a separate file.

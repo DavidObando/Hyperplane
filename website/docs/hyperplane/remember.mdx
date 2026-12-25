@@ -1,0 +1,226 @@
+---
+title: Remember what worked
+sidebar_label: Remember
+description: Store past outcomes, compare options by their nearest cases and get the case IDs behind each answer.
+---
+
+Record what you did and how it turned out, then ask which action worked best in similar situations. Each answer lists the past cases it came from. No training step is involved: a case counts from the moment you add it.
+
+## Compare actions by past outcomes
+
+An *outcome store* holds cases. A case has an ID, an option, a state vector and an outcome. You choose the outcome scale. Here 1 means the action resolved the ticket and 0 means it did not.
+
+<Tabs groupId="language">
+<TabItem value="csharp" label="C#">
+
+```csharp run
+using System.Text.Json.Nodes;
+using Hyperplane;
+
+var tag = new VectorTag("experimental:tickets",
+    "0123456789abcdef0123456789abcdef01234567", "text", 2);
+var store = new InMemoryOutcomeStore(tag);
+store.Add("t-101", "refund", [0.9f, 0.1f], 1);
+store.Add("t-102", "refund", [0.8f, 0.2f], 1);
+store.Add("t-103", "refund", [0.7f, 0.3f], 0);
+store.Add("t-104", "escalate", [0.8f, 0.1f], 0);
+store.Add("t-105", "escalate", [0.6f, 0.3f], 1);
+store.Add("t-106", "escalate", [0.9f, 0.2f], 0);
+
+var outcomes = new OutcomeService(seed: 0);
+var handle = outcomes.RegisterStore(store);
+var states = new JsonArray(new JsonObject
+{
+    ["vector"] = Js.FromVector([0.85f, 0.15f]),
+    ["tag"] = tag.ToJson()
+});
+var questions = new JsonObject
+{
+    ["action"] = new JsonObject
+    {
+        ["type"] = "nearest_outcome",
+        ["store"] = handle,
+        ["options"] = Js.FromStrings(["refund", "escalate"]),
+        ["k"] = 3,
+        ["min_support"] = 2,
+        ["goal"] = "maximize"
+    }
+};
+var answer = outcomes.DecideBatch(states, questions)["results"]![0]!["answers"]!["action"]!;
+Console.WriteLine($"best: {answer["answer"]}");
+foreach (var option in answer["options"]!.AsObject())
+{
+    var stats = option.Value!;
+    Console.WriteLine($"{option.Key}: mean {(double)stats["mean"]!:F2} from {stats["evidence_ids"]!.ToJsonString()}");
+}
+```
+
+</TabItem>
+<TabItem value="gsharp" label="G#">
+
+```gsharp run
+import Hyperplane
+import System.Text.Json.Nodes
+
+let tag = VectorTag("experimental:tickets",
+    "0123456789abcdef0123456789abcdef01234567", "text", 2)
+let store = InMemoryOutcomeStore(tag)
+store.Add("t-101", "refund", []float32{0.9F, 0.1F}, 1)
+store.Add("t-102", "refund", []float32{0.8F, 0.2F}, 1)
+store.Add("t-103", "refund", []float32{0.7F, 0.3F}, 0)
+store.Add("t-104", "escalate", []float32{0.8F, 0.1F}, 0)
+store.Add("t-105", "escalate", []float32{0.6F, 0.3F}, 1)
+store.Add("t-106", "escalate", []float32{0.9F, 0.2F}, 0)
+
+let outcomes = OutcomeService(seed: 0)
+let handle = outcomes.RegisterStore(store)
+let state = JsonObject()
+state["vector"] = Js.FromVector([]float32{0.85F, 0.15F})
+state["tag"] = tag.ToJson()
+let states = JsonArray()
+Js.Add(states, state)
+let question = JsonObject()
+question["type"] = "nearest_outcome"
+question["store"] = handle
+question["options"] = Js.FromStrings([]string{"refund", "escalate"})
+question["k"] = 3
+question["min_support"] = 2
+question["goal"] = "maximize"
+let questions = JsonObject()
+questions["action"] = question
+let answer = outcomes.DecideBatch(states, questions)["results"]!![0]!!["answers"]!!["action"]!!
+Console.WriteLine("best: ${answer["answer"]}")
+for option in answer["options"]!!.AsObject() {
+    let stats = option.Value!!
+    Console.WriteLine("${option.Key}: mean ${Js.Num(stats["mean"])!!:F2} from ${stats["evidence_ids"]!!.ToJsonString()}")
+}
+```
+
+</TabItem>
+</Tabs>
+
+```text title="Output"
+best: refund
+refund: mean 0.67 from ["t-101","t-102","t-103"]
+escalate: mean 0.33 from ["t-106","t-104","t-105"]
+```
+
+For each option, the service finds the `k` nearest cases, averages their outcomes and picks the best mean. A `DecisionService` offers the same calls as `service.Outcomes.RegisterStore` and `service.DecideBatch`.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `k` | 11 | Nearest cases to average per option, 1 to 1024. |
+| `min_support` | 1 | Fewest cases an option needs before it can be the answer. |
+| `goal` | `maximize` | Use `minimize` when the outcome is a cost. |
+| `filters` | none | Equality checks on case metadata, applied before the search. |
+| `unsupported_value` | none | Outcome to assume when choosing an `action` for an option without enough cases. |
+
+If no option has enough cases, `answer` is `none`. Each option also reports `count`, `spread` and `mean_distance`. Check the distance: the nearest cases can still be far away, and the service does not discard them.
+
+A mean of past outcomes shows what happened in similar cases. It does not prove that the action caused the result, because someone chose those actions for a reason.
+
+Flip the outcomes of the nearby cases below and watch the mean, the support and the pick change.
+
+<OutcomeMemory />
+
+## Try other options on purpose
+
+If you always take the best-looking action, you never learn about the others. Pass `epsilon`, one value per state, to pick a random option with that probability. The result then separates two fields:
+
+- `answer` is the option with the best mean.
+- `action` is the option to carry out, with `action_probability`, the chance it had of being picked.
+
+```csharp run continues
+var explored = outcomes.DecideBatch(states, questions, [0.2], new Rng(1))
+    ["results"]![0]!["answers"]!["action"]!;
+Console.WriteLine($"do: {explored["action"]}, probability {(double)explored["action_probability"]!:F2}");
+```
+
+```text title="Output"
+best: refund
+refund: mean 0.67 from ["t-101","t-102","t-103"]
+escalate: mean 0.33 from ["t-106","t-104","t-105"]
+do: refund, probability 0.90
+```
+
+The last line is new. Log `action` and `action_probability` with the eventual outcome, then add the outcome to the store. [Compare policies](./compare.mdx#estimate-a-policy-you-have-not-run) needs both.
+
+Without enough cases `answer` is `none`, but `action` still names an option. Check `answer` first if doing nothing is an acceptable choice.
+
+## Choose where cases live
+
+| Store | Use it when | Limits |
+| --- | --- | --- |
+| `InMemoryOutcomeStore` | Tests, or cases you load yourself. | Lost at exit. Searches every case of an option. |
+| `FileOutcomeStore` | Cases must survive a restart. | One writer per directory. Also keeps all cases in memory. |
+| `MemoryMappedOutcomeStore` | A large file store should keep its vectors out of the managed heap. | Read-only. Do not change the files while it is open. |
+| `ApproximateOutcomeStore` | Exact search is too slow for your data. | In memory. Can miss the nearest cases. |
+
+`FileOutcomeStore.Add` flushes the case to disk before searches can see it. After a crash, reopening keeps every complete case.
+
+<Tabs groupId="language">
+<TabItem value="csharp" label="C#">
+
+```csharp run
+using Hyperplane;
+
+var tag = new VectorTag("experimental:tickets",
+    "0123456789abcdef0123456789abcdef01234567", "text", 2);
+var file = FileOutcomeStore.Open("ticket-outcomes", tag);
+file.Add("t-101", "refund", [0.9f, 0.1f], 1);
+file.Add("t-103", "refund", [0.7f, 0.3f], 0);
+
+using var snapshot = MemoryMappedOutcomeStore.Open("ticket-outcomes");
+var nearest = snapshot.Search([[0.85f, 0.15f]], ["refund"], 2, null, false)["refund"][0];
+foreach (var item in nearest)
+{
+    Console.WriteLine($"{item.Id}: outcome {item.Outcome}, distance {item.Distance:F3}");
+}
+```
+
+</TabItem>
+<TabItem value="gsharp" label="G#">
+
+```gsharp run
+import Hyperplane
+
+let tag = VectorTag("experimental:tickets",
+    "0123456789abcdef0123456789abcdef01234567", "text", 2)
+let file = FileOutcomeStore.Open("ticket-outcomes", tag)
+file.Add("t-101", "refund", []float32{0.9F, 0.1F}, 1)
+file.Add("t-103", "refund", []float32{0.7F, 0.3F}, 0)
+
+using let snapshot = MemoryMappedOutcomeStore.Open("ticket-outcomes")
+let nearest = snapshot.Search([][]float32{[]float32{0.85F, 0.15F}}, []string{"refund"}, 2, nil, false)["refund"][0]
+for item in nearest {
+    Console.WriteLine("${item.Id}: outcome ${item.Outcome}, distance ${item.Distance:F3}")
+}
+```
+
+</TabItem>
+</Tabs>
+
+```text title="Output"
+t-101: outcome 1, distance 0.005
+t-103: outcome 0, distance 0.045
+```
+
+`Search` returns the cases themselves. The distance is the squared Euclidean distance between the vectors as you supplied them. Nothing is scaled to unit length, so normalize your vectors first if only their direction matters.
+
+For `ApproximateOutcomeStore`, `candidateCount` (default 128) sets how many cases per option are compared in full. Before you rely on it, run the same queries against an exact store and count how many nearest cases it misses.
+
+To implement your own store, for example over a database, implement `IOutcomeStore`.
+
+## Let an identical state answer alone
+
+With `"exact_match": true`, a stored case with the same vector as the state answers for its option alone, at distance 0. Without a match, the normal search runs.
+
+:::note[The default match is approximate]
+Vectors are compared after rounding to 16-bit floats, as Venn does, so two slightly different vectors can count as identical. If your vectors are measurements, create the store with `OutcomeExactMatchPolicy.Float32` to compare every bit. A file store remembers the policy it was created with.
+:::
+
+[ADR-0016](https://github.com/DavidObando/Hyperplane/blob/main/docs/adr/0016-outcome-storage.md) records the storage design.
+
+## Next
+
+- [Compare](./compare.mdx) estimates how a different policy would have done on your logged outcomes.

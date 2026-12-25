@@ -1,0 +1,66 @@
+---
+title: How Hyperplane decides
+sidebar_label: Concepts
+description: Vectors, profiles, questions, scorers and the three sources of knowledge a Hyperplane decision can use.
+---
+
+Hyperplane answers questions about content that has already been turned into numbers. This page introduces its terms in the order you meet them.
+
+## A vector stands for content
+
+A *vector* is a fixed-length array of `float` values. A *reader* is whatever turns content into vectors, usually an embedding model that places texts with similar meaning close together. In code it is an `IEmbedder`.
+
+Run the reader once per ticket, and you can ask many questions about the resulting vector without running a model again. The vector you ask about is called the *state*.
+
+You can also skip the reader and build vectors from your own measurements, such as counts and flags. See [host-built feature vectors](https://github.com/DavidObando/Hyperplane/blob/main/src/Hyperplane/README.md#host-built-feature-vectors) for the rules.
+
+## Vectors only compare within one profile
+
+Two embedding models give the same text unrelated numbers. A *profile* (`EmbedderProfile`) records which space a vector belongs to: profile name, reader, revision, dimensions and prompt format. Change any of them and you must embed your data again.
+
+A *vector tag* (`VectorTag`) attaches that identity to stored vectors: profile, revision, representation (such as `text`), dimensions and field order. An outcome store rejects a query whose tag differs from its own.
+
+:::warning[A plain array carries no identity]
+`DecideVector` takes a `float[]`, so it can check the values and their count, but not where they came from. A vector from the wrong model with the right length gives a wrong answer and no error.
+:::
+
+## A question is a set of option vectors
+
+A *question* has an instruction vector, which says what is being asked, and one *option* per possible answer. An option is a label and a vector, often the embedding of a sentence that describes it.
+
+Every question also has the built-in answer `none`, for a state that no option fits. You cannot use `none` as a label.
+
+## A scorer turns vectors into probabilities
+
+A *scorer* gives each option a raw score, called a *logit*. Hyperplane converts the logits to probabilities that add up to 1 across the options and `none`. There are two kinds:
+
+- A *head* is general. It scores any options by how closely the state points towards each of them. The heuristic head needs no download. The published `venn-1` head adds a learned `none` score and works only with vectors from its own reader.
+- A *family* is specific. It is a small model you fit on your own examples for one task.
+
+[Choose a scorer](./decide.mdx#choose-a-scorer) compares them.
+
+## Knowledge comes from three places
+
+| You have | Hyperplane uses | API | You get |
+| --- | --- | --- | --- |
+| A description of each option | Similarity between state and option | `RegisterVectorQuestion`, `DecideVector` | A probability per option |
+| A record of what was tried and how it went | The most similar past cases | `OutcomeService` and an outcome store | A mean outcome per option, with case IDs |
+| Examples with the correct answer | A fitted family | `RegisterFamily`, `OnlineChoiceTrainer` | A probability per option, from a model of your task |
+
+An *outcome store* holds past cases. Each case is a state, the option that was chosen, and a number for how well it went. An *index* is a registered set of vectors with IDs. Use one to apply a question to many rows, or to find the nearest labeled reference.
+
+To pick a starting point:
+
+1. With no history, write a description for each option and [decide](./decide.mdx).
+2. When you can observe results but not the correct answer, [remember outcomes](./remember.mdx). "The refund closed the ticket" is an outcome. It does not tell you what escalating would have done.
+3. When people have labeled the correct answer, [fit a family](./learn.mdx) and compare it with step 1 on examples that neither has seen.
+
+## Probability and accuracy are separate claims
+
+A decision's largest probability is its *confidence*. Treat it as a statement about accuracy only after you [calibrate](./calibrate.mdx) the scorer and check it on held-out examples. Each decision reports `Calibrated`, so your code can tell.
+
+The [design document](https://github.com/DavidObando/Hyperplane/blob/main/docs/DESIGN.md) has the formula behind each scorer.
+
+## Next
+
+- [Decide between options](./decide.mdx) covers the three question kinds and every field of the result.

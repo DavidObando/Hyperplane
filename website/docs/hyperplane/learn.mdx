@@ -1,0 +1,220 @@
+---
+title: Learn from labels
+sidebar_label: Learn
+description: Fit a small model on labeled vectors, update one as labels arrive, save it and measure it on held-out data.
+---
+
+When you have examples with known answers, fit a *family*: a small model for one task that replaces the general head. Fitting runs in process on the CPU, with no Python or PyTorch.
+
+## Match the family to your data
+
+| You have | Family | How to fit it |
+| --- | --- | --- |
+| States with a correct label, from a fixed set | Linear | `RegisterFamily` with `"form": "linear"` |
+| The same, and you want to correct a head's scores and keep a learned `none` | Residual | `RegisterFamily` with `"form": "residual"`, the default |
+| States with a number to predict | Regression | `RegisterFamily` with `"objective": "regress"` |
+| Pairs of context and candidate, marked good or bad, where candidates change | Pointwise | `RegisterFamily` with `"objective": "pointwise"` |
+| An outcome store with at least 320 cases | Outcome head | `service.Outcomes.RegisterFamily` |
+| Labels that arrive one at a time | Linear, updated online | `OnlineChoiceTrainer` |
+
+Start with linear. It has the fewest settings and gives you a baseline for the others. It never answers `none` by itself, so set a threshold. An outcome head replaces the nearest-case search of [an outcome store](./remember.mdx) with a compiled model, and gives up the case IDs in return.
+
+The sample below queries a Choice family with `DecideVector`. The other two go through [`service.Decide`](./decide.mdx#use-json-for-everything-else): a `Score` question that names a regression family returns a `score` and an 80% interval, and a `Rank` question that names a pointwise family orders the candidates.
+
+## Fit a linear family
+
+A Choice family needs at least 10 examples, and a linear one needs five distinct states per label. This program generates 40 labeled tickets, fits a family and tests it on 200 tickets that it did not see.
+
+<Tabs groupId="language">
+<TabItem value="csharp" label="C#">
+
+```csharp run
+using System.Text.Json.Nodes;
+using Hyperplane;
+
+var profile = new EmbedderProfile("experimental:tickets", "demo",
+    "0123456789abcdef0123456789abcdef01234567", 2, "none");
+var service = new DecisionService(profile: profile);
+var rng = new Rng(1);
+float[] Ticket(string label) => label == "billing"
+    ? [(float)(0.8 + 0.3 * rng.NextNormal()), (float)(0.4 + 0.3 * rng.NextNormal())]
+    : [(float)(0.4 + 0.3 * rng.NextNormal()), (float)(0.8 + 0.3 * rng.NextNormal())];
+
+var examples = new JsonArray();
+for (var i = 0; i < 40; i++)
+{
+    var label = i % 2 == 0 ? "billing" : "support";
+    examples.Add((JsonNode)new JsonObject { ["state"] = Js.FromVector(Ticket(label)), ["label"] = label });
+}
+var body = new JsonObject
+{
+    ["form"] = "linear",
+    ["examples"] = examples,
+    ["options"] = new JsonArray(
+        new JsonObject { ["label"] = "billing", ["vector"] = Js.FromVector([1, 0]) },
+        new JsonObject { ["label"] = "support", ["vector"] = Js.FromVector([0, 1]) }),
+    ["instructions_vec"] = Js.FromVector([1, 1])
+};
+var report = service.RegisterFamily("tickets", body);
+Console.WriteLine($"cross-validated accuracy: {(double)report["cv_accuracy"]!:F2}");
+
+var question = service.RegisterVectorQuestion([1, 1], [
+    new VectorOption("billing", [1, 0]),
+    new VectorOption("support", [0, 1])
+], family: "tickets", requireFamilyScorer: true);
+var correct = 0;
+for (var i = 0; i < 200; i++)
+{
+    var label = i % 2 == 0 ? "billing" : "support";
+    if (service.DecideVector(Ticket(label), question).Answer == label) correct++;
+}
+Console.WriteLine($"held-out accuracy: {correct / 200.0:F2}");
+```
+
+</TabItem>
+<TabItem value="gsharp" label="G#">
+
+```gsharp run
+import Hyperplane
+import System.Text.Json.Nodes
+
+let profile = EmbedderProfile("experimental:tickets", "demo",
+    "0123456789abcdef0123456789abcdef01234567", 2, "none")
+let service = DecisionService(profile: profile)
+let rng = Rng(1)
+let ticket = (label string) -> if label == "billing" {
+    []float32{float32(0.8 + 0.3 * rng.NextNormal()), float32(0.4 + 0.3 * rng.NextNormal())}
+} else {
+    []float32{float32(0.4 + 0.3 * rng.NextNormal()), float32(0.8 + 0.3 * rng.NextNormal())}
+}
+
+let examples = JsonArray()
+for i in 0 ... 40 {
+    let label = i % 2 == 0 ? "billing" : "support"
+    let example = JsonObject()
+    example["state"] = Js.FromVector(ticket(label))
+    example["label"] = label
+    Js.Add(examples, example)
+}
+let body = JsonObject()
+body["form"] = "linear"
+body["examples"] = examples
+body["options"] = Js.Parse(`[{"label": "billing", "vector": [1, 0]}, {"label": "support", "vector": [0, 1]}]`)
+body["instructions_vec"] = Js.FromVector([]float32{1, 1})
+let report = service.RegisterFamily("tickets", body)
+Console.WriteLine("cross-validated accuracy: ${Js.Num(report["cv_accuracy"])!!:F2}")
+
+let question = service.RegisterVectorQuestion([]float32{1, 1}, []VectorOption{
+    VectorOption("billing", []float32{1, 0}),
+    VectorOption("support", []float32{0, 1})
+}, family: "tickets", requireFamilyScorer: true)
+var correct = 0
+for i in 0 ... 200 {
+    let label = i % 2 == 0 ? "billing" : "support"
+    if service.DecideVector(ticket(label), question).Answer == label {
+        correct += 1
+    }
+}
+Console.WriteLine("held-out accuracy: ${float64(correct) / 200.0:F2}")
+```
+
+</TabItem>
+</Tabs>
+
+```text title="Output"
+cross-validated accuracy: 0.78
+held-out accuracy: 0.82
+```
+
+The numbers describe this synthetic data and nothing else. The question must use the option vectors you registered with the family. States are scaled to unit length before fitting and scoring, so their magnitude is lost.
+
+## Hold out data that decides nothing
+
+Cross-validation reuses the training rows to choose settings. For a number you can act on, keep a separate set and use it once.
+
+- Add a `group_id` to examples that belong together, such as tickets from one customer. Grouped examples stay on the same side of each cross-validation split.
+- Pass `"split": {"train": [...], "selection": [...], "report": [...]}` with row numbers to choose the slices yourself. Without it, a linear fit trains on every row and has no report slice.
+- Compare the family with the heuristic head on the same held-out rows. Keep the head if the family does not beat it.
+
+`Calibrated` on a decision stays `false` until a report slice of at least 500 rows passes the check described in [Calibrate](./calibrate.mdx).
+
+## Update as labels arrive
+
+`OnlineChoiceTrainer` takes one gradient step per labeled example and keeps no copy of it. Decisions change only when you publish a snapshot.
+
+<Tabs groupId="language">
+<TabItem value="csharp" label="C#">
+
+```csharp run
+using Hyperplane;
+
+var profile = new EmbedderProfile("experimental:tickets", "demo",
+    "0123456789abcdef0123456789abcdef01234567", 2, "none");
+var tag = new VectorTag(profile.Id, profile.Revision, "text", 2);
+var service = new DecisionService(home: "ticket-models", profile: profile);
+
+var trainer = new OnlineChoiceTrainer("live", tag, ["billing", "support"], [[1, 0], [0, 1]], 0.25);
+trainer.Update([0.9f, 0.1f], "billing");
+trainer.Update([0.2f, 0.8f], "support");
+service.CommitFamily(trainer.Snapshot().ToFamily());
+
+var restarted = new DecisionService(home: "ticket-models", profile: profile);
+if (restarted.Family("live") is LinearChoiceFamily saved)
+{
+    var resumed = OnlineChoiceTrainer.Resume(saved);
+    resumed.Update([0.7f, 0.2f], "billing");
+    restarted.CommitFamily(resumed.Snapshot().ToFamily());
+    Console.WriteLine($"updates so far: {resumed.Updates}");
+}
+```
+
+</TabItem>
+<TabItem value="gsharp" label="G#">
+
+```gsharp run
+import Hyperplane
+
+let profile = EmbedderProfile("experimental:tickets", "demo",
+    "0123456789abcdef0123456789abcdef01234567", 2, "none")
+let tag = VectorTag(profile.Id, profile.Revision, "text", 2)
+let service = DecisionService(home: "ticket-models", profile: profile)
+
+let trainer = OnlineChoiceTrainer("live", tag, []string{"billing", "support"},
+    [][]float32{[]float32{1, 0}, []float32{0, 1}}, 0.25)
+trainer.Update([]float32{0.9F, 0.1F}, "billing")
+trainer.Update([]float32{0.2F, 0.8F}, "support")
+service.CommitFamily(trainer.Snapshot().ToFamily())
+
+let restarted = DecisionService(home: "ticket-models", profile: profile)
+if let saved = restarted.Family("live") as LinearChoiceFamily {
+    let resumed = OnlineChoiceTrainer.Resume(saved)
+    resumed.Update([]float32{0.7F, 0.2F}, "billing")
+    restarted.CommitFamily(resumed.Snapshot().ToFamily())
+    Console.WriteLine("updates so far: ${resumed.Updates}")
+}
+```
+
+</TabItem>
+</Tabs>
+
+```text title="Output"
+updates so far: 3
+```
+
+Order and repetition matter, and the result differs from a batch fit on the same rows. Call the trainer from one thread at a time. Updates you have not committed are lost at exit, so record how far through your label stream each commit got.
+
+## Save and reload
+
+Pass `home` to keep families on disk under `<home>/registry`. A new service with the same `home` and profile loads them at startup. A file that fails its checksum is set aside and reported on standard error, and the other families still load. Without `home`, families last as long as the service.
+
+:::warning[One service per home]
+Use one live `DecisionService` per `home` directory. Two at once do not see each other's changes and do not share a write lock. The sample above opens a second one only to stand in for a restart.
+:::
+
+Outcome heads are separate. Save and load them with `service.Outcomes.SaveFamily` and `LoadFamily`.
+
+The [library README](https://github.com/DavidObando/Hyperplane/blob/main/src/Hyperplane/README.md#families) lists the request format and limits for each family, and [LEARNING.md](https://github.com/DavidObando/Hyperplane/blob/main/docs/LEARNING.md) covers online updates.
+
+## Next
+
+- [Calibrate](./calibrate.mdx) turns the family's confidence into something you can set a threshold on.

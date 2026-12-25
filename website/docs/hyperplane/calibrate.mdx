@@ -1,0 +1,201 @@
+---
+title: Calibrate confidence
+sidebar_label: Calibrate
+description: Fit temperature or Platt scaling on labeled states, pick a threshold for a target accuracy and check it applies.
+---
+
+Calibration adjusts a scorer's probabilities so that, among answers given with confidence 0.8, about 80% are right. You need at least 200 labeled states to fit it, and by default 500 more to verify it.
+
+## Know what confidence means
+
+Before calibration, confidence ranks answers from one scorer: higher means the scorer saw a clearer winner. The number has no fixed relation to accuracy. The heuristic head is often far too sure.
+
+After calibration, confidence estimates accuracy for states like the ones you fitted on. It is an average over many answers and says nothing certain about one ticket. If your tickets change, fit again.
+
+## Fit a temperature on labeled states
+
+*Temperature scaling* divides every logit by one number. A value above the scorer's own makes it less sure, and the order of the options never changes.
+
+The sample needs labels whose true accuracy is known, so it draws them from the head's own scores at temperature 3. A correct fit recovers a value close to 3. With real data you supply labels that people assigned.
+
+<Tabs groupId="language">
+<TabItem value="csharp" label="C#">
+
+```csharp run
+using System.Text.Json.Nodes;
+using Hyperplane;
+
+var profile = new EmbedderProfile("experimental:tickets", "demo",
+    "0123456789abcdef0123456789abcdef01234567", 2, "none");
+var service = new DecisionService(profile: profile);
+var question = service.RegisterVectorQuestion([1, 1], [
+    new VectorOption("billing", [1, 0]),
+    new VectorOption("support", [0, 1])
+]);
+var before = service.DecideVector([0.8f, 0.5f], question);
+
+var scorer = service.Question(question)!.Scorer;
+var rng = new Rng(1);
+(JsonArray States, JsonArray Targets) Sample(int count)
+{
+    var states = new JsonArray();
+    var targets = new JsonArray();
+    for (var i = 0; i < count; i++)
+    {
+        var angle = rng.NextDouble() * Math.PI / 2;
+        float[] state = [(float)Math.Cos(angle), (float)Math.Sin(angle)];
+        var truth = Prob.Softmax(scorer.Logits(state), 3.0);
+        var draw = rng.NextDouble();
+        states.Add((JsonNode)Js.FromVector(state));
+        targets.Add((JsonNode)(draw < truth[0] ? 0 : draw < truth[0] + truth[1] ? 1 : 2));
+    }
+    return (states, targets);
+}
+
+var fit = Sample(2000);
+var check = Sample(2000);
+var report = service.RegisterScopedCalibration("", new JsonObject
+{
+    ["question"] = new JsonObject { ["question_ref"] = question },
+    ["method"] = "temperature",
+    ["states"] = fit.States,
+    ["targets"] = fit.Targets,
+    ["target_accuracy"] = 0.9,
+    ["report_states"] = check.States,
+    ["report_targets"] = check.Targets
+});
+Console.WriteLine($"temperature {(double)report["temperature"]!:F1}, calibrated: {report["calibrated"]}");
+Console.WriteLine($"threshold {(double)report["threshold"]!:F2} answers {(double)report["coverage"]!:P0} of states");
+
+var after = service.DecideVector([0.8f, 0.5f], question);
+Console.WriteLine($"before: {before.Answer} at {before.Confidence:F2}, calibrated: {before.Calibrated}");
+Console.WriteLine($"after: {after.Answer} at {after.Confidence:F2}, calibrated: {after.Calibrated}, {after.CalibrationMethod}");
+```
+
+</TabItem>
+<TabItem value="gsharp" label="G#">
+
+```gsharp run
+import Hyperplane
+import System.Text.Json.Nodes
+
+let profile = EmbedderProfile("experimental:tickets", "demo",
+    "0123456789abcdef0123456789abcdef01234567", 2, "none")
+let service = DecisionService(profile: profile)
+let question = service.RegisterVectorQuestion([]float32{1, 1}, []VectorOption{
+    VectorOption("billing", []float32{1, 0}),
+    VectorOption("support", []float32{0, 1})
+})
+let before = service.DecideVector([]float32{0.8F, 0.5F}, question)
+
+let scorer = service.Question(question)!!.Scorer
+let rng = Rng(1)
+let sample = (count int32) -> {
+    let states = JsonArray()
+    let targets = JsonArray()
+    for i in 0 ... count {
+        let angle = rng.NextDouble() * Math.PI / 2.0
+        let state = []float32{float32(Math.Cos(angle)), float32(Math.Sin(angle))}
+        let truth = Prob.Softmax(scorer.Logits(state), 3.0)
+        let draw = rng.NextDouble()
+        Js.Add(states, Js.FromVector(state))
+        Js.Add(targets, JsonValue.Create(draw < truth[0] ? 0 : draw < truth[0] + truth[1] ? 1 : 2))
+    }
+    return (states, targets)
+}
+
+let (fitStates, fitTargets) = sample(2000)
+let (checkStates, checkTargets) = sample(2000)
+let reference = JsonObject()
+reference["question_ref"] = question
+let body = JsonObject()
+body["question"] = reference
+body["method"] = "temperature"
+body["states"] = fitStates
+body["targets"] = fitTargets
+body["target_accuracy"] = 0.9
+body["report_states"] = checkStates
+body["report_targets"] = checkTargets
+let report = service.RegisterScopedCalibration("", body)
+Console.WriteLine("temperature ${Js.Num(report["temperature"])!!:F1}, calibrated: ${report["calibrated"]}")
+Console.WriteLine("threshold ${Js.Num(report["threshold"])!!:F2} answers ${Js.Num(report["coverage"])!!:P0} of states")
+
+let after = service.DecideVector([]float32{0.8F, 0.5F}, question)
+Console.WriteLine("before: ${before.Answer} at ${before.Confidence:F2}, calibrated: ${before.Calibrated}")
+Console.WriteLine("after: ${after.Answer} at ${after.Confidence:F2}, calibrated: ${after.Calibrated}, ${after.CalibrationMethod}")
+```
+
+</TabItem>
+</Tabs>
+
+```text title="Output"
+temperature 2.9, calibrated: true
+threshold 0.81 answers 52% of states
+before: billing at 0.89, calibrated: False
+after: none at 0.64, calibrated: True, temperature
+```
+
+Targets are positions in the option list, and the position after the last option means `none`. The first argument is the family name. An empty string means the head, for a question that names no family.
+
+## Choose a method
+
+| Method | Fits | Use it when |
+| --- | --- | --- |
+| `temperature` | One number | Default, for any number of options. |
+| `platt` | A slope and an offset | Exactly two options, and the scorer leans towards one of them. |
+| `none` | Nothing | You only want a threshold for a target accuracy. |
+
+Platt scaling leaves the probability of `none` alone and divides the rest between the two options. It fails with `calibration_labels` if the scores separate the two labels perfectly, because no finite slope fits that.
+
+## Pick a threshold for a target accuracy
+
+`target_accuracy` finds the threshold that answers the most states while the answered ones are at least that accurate. *Coverage* is the share of all states that get an answer. `answered_accuracy` is the accuracy among them.
+
+The threshold then applies whenever you do not pass one to `DecideVector`. In the sample, the calibrated confidence of 0.64 is below it, so the answer became `none`.
+
+Both figures are measured on the fitting rows, so expect slightly worse results on new states. If no threshold reaches the target, the report says `"attainable": false`, and nothing is installed or replaced.
+
+## Earn the calibrated flag
+
+The flag becomes `true` only when separate `report_states` pass two checks:
+
+- There are at least 500 of them (`calibration_minimum_report_rows`).
+- The upper end of a 95% interval for calibration error is at most 0.05 (`calibration_error_bar`).
+
+*Calibration error* is the average gap between confidence and accuracy, measured here in 15 confidence bins. Without report states the fitted values still apply to answers, and `Calibrated` stays `false`. Both limits can be changed in the request, so record them if you compare flags between systems.
+
+## Check that it applies
+
+A calibration belongs to one exact combination: the scorer, the instruction vector, the options and their order, and the kind of input. When any part differs, the decision goes ahead without it and no error is raised.
+
+```csharp run continues
+var swapped = service.RegisterVectorQuestion([1, 1], [
+    new VectorOption("support", [0, 1]),
+    new VectorOption("billing", [1, 0])
+]);
+var other = service.DecideVector([0.8f, 0.5f], swapped);
+Console.WriteLine($"swapped: {other.Answer} at {other.Confidence:F2}, method: {other.CalibrationMethod ?? "not applied"}");
+```
+
+```text title="Output"
+temperature 2.9, calibrated: true
+threshold 0.81 answers 52% of states
+before: billing at 0.89, calibrated: False
+after: none at 0.64, calibrated: True, temperature
+swapped: billing at 0.89, method: not applied
+```
+
+:::warning[Test for it in your code]
+Check `decision.CalibrationMethod` for null, or `calibration_method` in a JSON answer. These changes each stop a calibration from applying:
+
+- editing, adding or reordering options
+- refitting the family or changing the head
+- fitting on tagged or text states, then calling `DecideVector` with a plain array
+- asking a Score or Noul question, which scoped calibration does not cover
+:::
+
+There is one calibration per family name, so fitting a second question under the same name replaces the first. Use `home` to keep calibrations across restarts, as with [families](./learn.mdx#save-and-reload).
+
+A fitted family can also set `Calibrated` from its own report slice. `CalibrationMethod` is null in that case, because the family's built-in temperature was used.
+
+The [design document](https://github.com/DavidObando/Hyperplane/blob/main/docs/DESIGN.md#scoped-calibration) has the full rules.

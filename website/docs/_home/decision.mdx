@@ -1,0 +1,44 @@
+<Tabs groupId="language">
+<TabItem value="csharp" label="C#">
+
+```csharp run
+using Hyperplane;
+
+var profile = new EmbedderProfile("experimental:tickets", "demo",
+    "0123456789abcdef0123456789abcdef01234567", 2, "none");
+var service = new DecisionService(profile: profile);
+var question = service.RegisterVectorQuestion([1, 1], [
+    new VectorOption("billing", [1, 0]),
+    new VectorOption("support", [0, 1])
+]);
+
+var clear = service.DecideVector([0.9f, 0.1f], question, 0.8);
+var close = service.DecideVector([0.6f, 0.5f], question, 0.8);
+Console.WriteLine($"{clear.Answer}, {close.Answer}");
+```
+
+</TabItem>
+<TabItem value="gsharp" label="G#">
+
+```gsharp run
+import Hyperplane
+
+let profile = EmbedderProfile("experimental:tickets", "demo",
+    "0123456789abcdef0123456789abcdef01234567", 2, "none")
+let service = DecisionService(profile: profile)
+let question = service.RegisterVectorQuestion([]float32{1, 1}, []VectorOption{
+    VectorOption("billing", []float32{1, 0}),
+    VectorOption("support", []float32{0, 1})
+})
+
+let clear = service.DecideVector([]float32{0.9F, 0.1F}, question, 0.8)
+let close = service.DecideVector([]float32{0.6F, 0.5F}, question, 0.8)
+Console.WriteLine("${clear.Answer}, ${close.Answer}")
+```
+
+</TabItem>
+</Tabs>
+
+```text title="Output"
+billing, none
+```

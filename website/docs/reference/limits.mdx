@@ -1,0 +1,120 @@
+---
+title: Operational limits
+sidebar_label: Limits
+description: Input sizes, row counts, cache sizes and request admission limits for Hyperplane, its server and Cider.
+---
+
+Look up a bound here before you size a request or a deployment. Values were read from the source of Hyperplane 0.1.65 and Cider 0.1.62. Each table links to the files that enforce them.
+
+A value marked "default" can be changed. The others are fixed. Going over a fixed Hyperplane bound throws, usually a `ContractError` with the code shown.
+
+## Hyperplane decisions
+
+| Bound | Value | Error code |
+| --- | --- | --- |
+| Text length | 1 to 32,768 UTF-16 code units | `text_length` |
+| Texts in one state | 1 to 512 | `state_texts` |
+| Questions per request | 1 to 32 | `question_limit` |
+| Options per question | 1 to 256 | `option_limit` |
+| Vector dimensions in a tag | 1 to 16,384 | |
+| Rows in one direct `IndexApply` or regression answer | 512. Stream the index for more. | `stream_required` |
+| Candidates in one `Rank` question | 1 to 512 | `rank_candidates` |
+| References returned by `NearestReference` (`k`) | 1 to 100, default 5 | `nearest_k` |
+| Rows in an index | 1,000,000 | |
+| Rows per batch when streaming an index | 1 to 65,536 | `stream_limit` |
+| Prepared questions cached from inline requests | 1,024. Evicted entries are rebuilt when needed. | |
+
+Questions you register explicitly are stored separately and do not count toward the 1,024.
+
+Source: [`DecisionService.gs`](https://github.com/DavidObando/Hyperplane/blob/main/src/Hyperplane/Decisions/DecisionService.gs), [`DecisionService.Decide.gs`](https://github.com/DavidObando/Hyperplane/blob/main/src/Hyperplane/Decisions/DecisionService.Decide.gs), [`DecisionService.Geometry.gs`](https://github.com/DavidObando/Hyperplane/blob/main/src/Hyperplane/Decisions/DecisionService.Geometry.gs), [`DecisionService.Indexes.gs`](https://github.com/DavidObando/Hyperplane/blob/main/src/Hyperplane/Decisions/DecisionService.Indexes.gs), [`Profiles.gs`](https://github.com/DavidObando/Hyperplane/blob/main/src/Hyperplane/Profiles/Profiles.gs).
+
+## Hyperplane comparison and outcomes
+
+| Bound | Value |
+| --- | --- |
+| `SetMembership` state rows | 512 (`space_rows`) |
+| `PopulationShift` rows | 512 in each population (`space_rows`) |
+| `PopulationDriftMonitor` baseline and window | 2 to 512 rows each |
+| States in one `OutcomeService.DecideBatch` | 1 to 128 |
+| Questions in one `OutcomeService.DecideBatch` | 1 to 32 |
+| One record in a file outcome store | 16 MiB |
+| One `EventHistory` event | 64 KiB by default, at most 1 MiB |
+
+Source: [`SpaceOps.gs`](https://github.com/DavidObando/Hyperplane/blob/main/src/Hyperplane/Space/SpaceOps.gs), [`PopulationDriftMonitor.gs`](https://github.com/DavidObando/Hyperplane/blob/main/src/Hyperplane/Space/PopulationDriftMonitor.gs), [`OutcomeService.gs`](https://github.com/DavidObando/Hyperplane/blob/main/src/Hyperplane/Outcomes/OutcomeService.gs), [`OutcomeStoreFiles.gs`](https://github.com/DavidObando/Hyperplane/blob/main/src/Hyperplane/Outcomes/OutcomeStoreFiles.gs), [`EventHistory.gs`](https://github.com/DavidObando/Hyperplane/blob/main/src/Hyperplane/Outcomes/EventHistory.gs).
+
+## Hyperplane training and calibration
+
+| Bound | Value | Error code |
+| --- | --- | --- |
+| Examples for a Choice family | 10 to 100,000 | `family_examples` |
+| Options for a Choice family | 2 to 256 | `family_options` |
+| Examples for ridge regression | 10 to 1,000,000 | `family_examples` |
+| Examples for kernel ridge regression | 10 to 512 | `family_examples` |
+| Regression cross-validation folds | 2 to 20 | `family_cv` |
+| Regression cross-validation repeats | 1 to 10 | `family_cv` |
+| Values in each regression grid | 1 to 32, at most 256 settings combined | `family_grid` |
+| Regression cross-validation work | 1,024 fits and 32,000,000 prediction cells | `family_cv` |
+| States for a scoped calibration | 200 to 10,000 | `calibration_size` |
+| Family name | 1 to 128 characters | `family_name` |
+
+Source: [`DecisionService.Training.gs`](https://github.com/DavidObando/Hyperplane/blob/main/src/Hyperplane/Decisions/DecisionService.Training.gs), [`Regression.gs`](https://github.com/DavidObando/Hyperplane/blob/main/src/Hyperplane/Families/Regression.gs), [`DecisionService.Calibrations.gs`](https://github.com/DavidObando/Hyperplane/blob/main/src/Hyperplane/Decisions/DecisionService.Calibrations.gs).
+
+## Readers, routing and packing
+
+| Bound | Value |
+| --- | --- |
+| `CachedEmbedder` memory entries | 65,536 by default |
+| `CoalescingEmbedder` batch, queue and delay | 32 texts, 256 chunks and 2 ms by default. The delay is at most 1,000 ms. |
+| `CiderEmbedder.FromGguf` tokens per text | 2,048 by default (`nCtx`). Longer text is truncated by default. |
+| Texts packed in one native call | 1 to 64, default 1 (no packing) |
+| Total tokens in one packed call (`nBatch`) | From `nCtx` to 16,384. Needs packing. |
+| `HybridRouter` routes | 2 to 256 |
+| `HybridRouter` short list | 2 to 255, default 3 |
+
+Source: [`Embedder.gs`](https://github.com/DavidObando/Hyperplane/blob/main/src/Hyperplane/Reading/Embedder.gs), [`CoalescingEmbedder.gs`](https://github.com/DavidObando/Hyperplane/blob/main/src/Hyperplane/Reading/CoalescingEmbedder.gs), [`CiderEmbedder.gs`](https://github.com/DavidObando/Hyperplane/blob/main/src/Hyperplane.Cider/CiderEmbedder.gs), [`HybridRouter.gs`](https://github.com/DavidObando/Hyperplane/blob/main/src/Hyperplane.Cider/HybridRouter.gs).
+
+## Hyperplane.Server requests
+
+| Bound | Default | Option | Past the limit |
+| --- | --- | --- | --- |
+| Request body | 8,000,000 bytes, fixed | | 413 |
+| Active requests | 16 | `--max-requests` | New requests wait |
+| Waiting requests | 32 | `--max-pending` | 503 `server_busy` |
+| Family and calibration fits | 1 | `--max-fits` | 503 `fit_busy` |
+| Index streams | 4 | `--max-streams` | 503 `stream_busy` |
+| Request timeout | Off | `--request-timeout-ms` | 504 `deadline_exceeded` |
+
+Every 503 in this table carries `Retry-After: 1`. Health checks use the same request slots, so a full server also fails its health check.
+
+Source: [`ServerLimits.gs`](https://github.com/DavidObando/Hyperplane/blob/main/src/Hyperplane.Server/ServerLimits.gs), [`HyperplaneServer.gs`](https://github.com/DavidObando/Hyperplane/blob/main/src/Hyperplane.Server/HyperplaneServer.gs).
+
+## Cider library
+
+| Bound | Value |
+| --- | --- |
+| Questions per request | 1 to 256 |
+| Choice options | 1 to 255 |
+| Score levels | 1 to 50 |
+| Smallest accepted label mass | 0.10 by default (`MinLabelMass`) |
+| Decision context (`LlamaCppBackend`) | 8,192 tokens by default |
+| Generation context (`LlamaSession`) | 4,096 tokens by default |
+| Embedding context (`LlamaEmbedder`) | 2,048 tokens by default |
+| State too long for the context | Rejected by default. Truncation is opt-in. |
+| Generated tokens per run | 256 by default (`MaxTokens`) |
+| Rollbacks per run | 64 by default (`MaxRollbacks`) |
+| Response body from an HTTP backend | 64 MiB by default |
+
+Source: [`PromptPlanner.gs`](https://github.com/DavidObando/Cider/blob/main/src/Cider/PromptPlanner.gs), [`Models.gs`](https://github.com/DavidObando/Cider/blob/main/src/Cider/Models.gs), [`LlamaCppBackend.gs`](https://github.com/DavidObando/Cider/blob/main/src/Cider.Native/LlamaCppBackend.gs), [`LlamaSession.gs`](https://github.com/DavidObando/Cider/blob/main/src/Cider.Native/Decoding/LlamaSession.gs), [`LlamaEmbedder.gs`](https://github.com/DavidObando/Cider/blob/main/src/Cider.Native/LlamaEmbedder.gs), [`TokenGenerator.gs`](https://github.com/DavidObando/Cider/blob/main/src/Cider.Native/Decoding/TokenGenerator.gs), [`HttpResponseBody.gs`](https://github.com/DavidObando/Cider/blob/main/src/Cider/Backends/HttpResponseBody.gs).
+
+## Cider.Server requests
+
+| Bound | Default | Past the limit |
+| --- | --- | --- |
+| Request body | 1 MiB. No command line option. | 413 |
+| Requests in progress | 8 (`--max-inflight`) | 529 with `Retry-After: 1` |
+| Request headers on a local socket | 32 KiB | 431 |
+| Texts in one embeddings request | 2,048 | 422 |
+| Time to read a request | 10 seconds | 408 |
+| Request timeout | Off (`--request-timeout-ms`) | 504 |
+
+Source: [`SystemOneServer.gs`](https://github.com/DavidObando/Cider/blob/main/src/Cider.Server/SystemOneServer.gs), [`LocalSocketHttpTransport.gs`](https://github.com/DavidObando/Cider/blob/main/src/Cider.Server/LocalSocketHttpTransport.gs).

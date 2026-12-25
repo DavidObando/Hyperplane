@@ -1,7 +1,8 @@
 # Dispatch: route a ticket and learn from its outcome
 
-This .NET 10 app serves the [shared documentation site](../../docs/site/index.html) and its
-interactive lab on loopback. Run from the repository root:
+This .NET 10 app serves an [interactive routing lab](index.html) on loopback. The
+[documentation site](https://davidobando.github.io/Hyperplane/docs/together/dispatch) walks through it.
+Run from the repository root:
 
 ```sh
 dotnet run --project samples/Dispatch -c Release
@@ -10,7 +11,8 @@ dotnet run --project samples/Dispatch -c Release
 Open [127.0.0.1:5078](http://127.0.0.1:5078/). Set `-- --port 5080` for another port.
 The default runs `DecisionService`, `HybridRouter`, Cider's `DecisionClient` and an outcome
 store. It uses transparent keyword features, scripted fallback logits and a template instead
-of weights. Without the .NET host, opening the HTML file runs a separate browser illustration.
+of weights. The page needs the running app; the documentation site has a
+[browser-only illustration](https://davidobando.github.io/Hyperplane/docs/together/hybrid-routing).
 
 1. Route **Duplicate charge**. The vector decision selects billing.
 2. Choose **Mixed signals**. Billing and support tie below 80%, so the two options go to Cider.

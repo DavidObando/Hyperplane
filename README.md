@@ -8,6 +8,8 @@
 
 **Learn from experience. Decide in microseconds.**
 
+**[Documentation and interactive demos](https://davidobando.github.io/Hyperplane/)** for Hyperplane and Cider.
+
 Hyperplane is an embeddable vector decision engine for .NET. Encode content once, then ask many
 questions without calling a language model for each answer. A [registered vector decision](docs/BENCHMARKS.md#decision-path-d768)
 averaged 34 microseconds in one four-class benchmark. That excludes embedding and is not a latency guarantee.
@@ -36,14 +38,20 @@ to see how a previous outcome changes the decision. No external tool is executed
 
 The default demo uses authored features and scripted Cider logits, without model downloads.
 For real embeddings, System One decisions and grammar-constrained arguments, see the
-[local model setup](samples/Dispatch/README.md). You can also open [the shared docs](docs/site/index.html)
-in a browser directly from disk for the offline walkthrough.
+[local model setup](samples/Dispatch/README.md). To try the routing without cloning anything, use the
+[browser version](https://davidobando.github.io/Hyperplane/docs/together/hybrid-routing).
 
 ## Start with vectors
 
 Here two authored coordinates represent billing and support evidence. Register the question once;
-the scoring path needs no JSON request or response. Use a project reference to `src/Hyperplane`
-for APIs not yet in the latest NuGet package.
+the scoring path needs no JSON request or response.
+
+<!-- G# samples use the theme-aware ANSI palette from the gsharp README, because
+     GitHub cannot highlight G#. Keywords: ESC[35m. Types: ESC[36m. Strings: ESC[91m.
+     Numbers: ESC[32m. Comments: ESC[34m. To edit one, change its fence to gsharp,
+     write plain code and run: python3 scripts/highlight_gsharp.py -->
+
+In C#:
 
 ```csharp
 using Hyperplane;
@@ -59,17 +67,23 @@ var decision = service.DecideVector([0.9f, 0.1f], question, 0.8);
 Console.WriteLine(decision.Answer); // billing
 ```
 
-```gsharp
-import Hyperplane
+The same program in G#:
 
-let profile = EmbedderProfile("experimental:tickets", "demo", "0123456789abcdef0123456789abcdef01234567", 2, "none")
-let service = DecisionService(profile: profile)
-let question = service.RegisterVectorQuestion(
-    []float32{1, 1},
-    []VectorOption{VectorOption("billing", []float32{1, 0}), VectorOption("support", []float32{0, 1})}
-)
-Console.WriteLine(service.DecideVector([]float32{0.9F, 0.1F}, question, 0.8).Answer)
+```ansi
+[35mimport[0m Hyperplane
+
+[35mlet[0m profile = [36mEmbedderProfile[0m([91m"experimental:tickets"[0m, [91m"demo"[0m,
+    [91m"0123456789abcdef0123456789abcdef01234567"[0m, [32m2[0m, [91m"none"[0m)
+[35mlet[0m service = [36mDecisionService[0m(profile: profile)
+[35mlet[0m question = service.RegisterVectorQuestion([][36mfloat32[0m{[32m1[0m, [32m1[0m}, [][36mVectorOption[0m{
+    [36mVectorOption[0m([91m"billing"[0m, [][36mfloat32[0m{[32m1[0m, [32m0[0m}),
+    [36mVectorOption[0m([91m"support"[0m, [][36mfloat32[0m{[32m0[0m, [32m1[0m})
+})
+[35mlet[0m decision = service.DecideVector([][36mfloat32[0m{[32m0.9F[0m, [32m0.1F[0m}, question, [32m0.8[0m)
+[36mConsole[0m.WriteLine(decision.Answer) [34m// billing[0m
 ```
+
+G# collection literals name their element type (`[]float32{1, 1}`) where C# infers it from the parameter.
 
 `none` means the model abstained. `Calibrated` is false for this heuristic example. Check the
 scorer and calibration metadata before using confidence as a production threshold.
@@ -123,17 +137,17 @@ dotnet add package Hyperplane.NET
 
 ## Native JSON example
 
-```gsharp
-import Hyperplane
+```ansi
+[35mimport[0m Hyperplane
 
-// Vector-native: no reader and the uncalibrated head; the caller supplies 4-d vectors.
-let profile = EmbedderProfile("experimental:demo", "demo-reader", "0123456789abcdef0123456789abcdef01234567", 4, "Classification")
-let service = DecisionService(HeadBundle.Heuristic(4), nil, nil, profile)
-let request = Js.Parse("{\"state\": [0.9, 0.1, 0.0, 0.1], \"questions\": {\"team\": {\"type\": \"Choice\","
-    + " \"instructions_vec\": [0.5, 0.5, 0.5, 0.5],"
-    + " \"options\": [{\"label\": \"billing\", \"vector\": [1, 0, 0, 0]}, {\"label\": \"support\", \"vector\": [0, 1, 0, 0]}]}}}")
-let answer = service.Decide(request)["answers"]!!["team"]!!
-// answer: {"answer": "billing", "probabilities": {...}, "confidence": ..., "calibrated": false}
+[34m// Vector-native: no reader and the uncalibrated head; the caller supplies 4-d vectors.[0m
+[35mlet[0m profile = [36mEmbedderProfile[0m([91m"experimental:demo"[0m, [91m"demo-reader"[0m, [91m"0123456789abcdef0123456789abcdef01234567"[0m, [32m4[0m, [91m"Classification"[0m)
+[35mlet[0m service = [36mDecisionService[0m([36mHeadBundle[0m.Heuristic([32m4[0m), [35mnil[0m, [35mnil[0m, profile)
+[35mlet[0m request = [36mJs[0m.Parse([91m"{\"state\": [0.9, 0.1, 0.0, 0.1], \"questions\": {\"team\": {\"type\": \"Choice\","[0m
+    + [91m" \"instructions_vec\": [0.5, 0.5, 0.5, 0.5],"[0m
+    + [91m" \"options\": [{\"label\": \"billing\", \"vector\": [1, 0, 0, 0]}, {\"label\": \"support\", \"vector\": [0, 1, 0, 0]}]}}}"[0m)
+[35mlet[0m answer = service.Decide(request)[[91m"answers"[0m]!![[91m"team"[0m]!!
+[34m// answer: {"answer": "billing", "probabilities": {...}, "confidence": ..., "calibrated": false}[0m
 ```
 
 This snippet is compiled and checked by `test/Hyperplane.Tests/ReadmeExampleTests.gs`.

@@ -1,0 +1,123 @@
+---
+title: Run the Hyperplane server
+sidebar_label: Server
+description: Install hyperplane-server, ask a typed question over HTTP and find the routes, readers and limits.
+---
+
+`hyperplane-server` puts Hyperplane behind a local HTTP API, for callers that are not .NET programs. From .NET, use the library directly.
+
+## Install and check it
+
+```sh
+dotnet tool install --global Hyperplane.Server
+hyperplane-server quickstart
+```
+
+`quickstart` runs an [outcome store](./remember.mdx) example on hand-written vectors and prints the answer as JSON. It downloads nothing and starts no server.
+
+## Ask a question over HTTP
+
+Start the server with the demonstration reader:
+
+```sh
+hyperplane-server --reader deterministic --heuristic --port 8000
+```
+
+Then send a request from another terminal. The filter at the end needs [jq](https://jqlang.org/) and hides a copy of the metadata kept for Venn clients.
+
+```sh
+curl -s http://127.0.0.1:8000/api/alpha/decisions \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model": "experimental:deterministic",
+    "state": "I was charged twice on invoice #912",
+    "questions": {
+      "team": {
+        "type": "choice",
+        "instructions": "Which team should handle this ticket?",
+        "criteria": {"billing": "Invoices and refunds", "support": "Product help", "other": null}
+      }
+    }
+  }' | jq '.answers.team | del(.venn)'
+```
+
+```json title="Response"
+{
+  "type": "choice",
+  "choice": "billing",
+  "confidence": 0.7057656290798195,
+  "probabilities": {
+    "billing": 0.7057656290798195,
+    "support": 0.013090623044861822,
+    "other": 0.2811437478753186
+  },
+  "hyperplane": {
+    "calibrated": false,
+    "none_probability": 0.2811437478753186,
+    "abstained": false,
+    "probabilities_conditioned_on_not_none": false,
+    "family_identity": null,
+    "family_provenance": "generic",
+    "scorer_type": "generic",
+    "scorer_identity": "04020b448fd7db82aaae92b870d773028876cfc8cbce20ff56da4af8639a9a7a"
+  }
+}
+```
+
+`model` must match the server's profile, which `GET /health` returns. A criterion set to `null` names the abstention answer, so `other` here plays the role of `none`.
+
+:::warning[The deterministic reader does not understand text]
+It hashes text into vectors. The request format is real, but the answer above is right by chance. Use a real reader before you judge quality.
+:::
+
+## Choose a reader
+
+| Option | What it does |
+| --- | --- |
+| `--reader none` (default) | Accepts vectors only. |
+| `--reader deterministic` | Hashes text. For trying the API. |
+| `--reader cider` | Embeds text in process with a local GGUF model. |
+
+The Cider reader needs an absolute model path and, unless the libraries are already discoverable, the path to `libllama`:
+
+```sh
+hyperplane-server --reader cider --gguf /models/reader.gguf \
+  --native-library /opt/llama/libllama.dylib --device cpu
+```
+
+The [server README](https://github.com/DavidObando/Hyperplane/blob/main/src/Hyperplane.Server/README.md#local-gguf-reader) says which native version to use and where to get it.
+
+Without a reader, a question with text `criteria` fails with `503 reader_missing`, even if the state is a vector. You can still fit families and register and search indexes.
+
+The server uses the `venn-1` head when `hyperplane-server download-head` has fetched it, and otherwise the heuristic head. `--heuristic` forces the second. The deterministic reader always uses the heuristic head, and so does Cider unless you pass `--assert-venn1`.
+
+## Routes
+
+| Route | Purpose |
+| --- | --- |
+| `POST /api/alpha/decisions` | Answer `choice`, `score` and `noul` questions, plus geometry questions over vectors |
+| `PUT`, `DELETE /families/{name}` | [Fit](./learn.mdx) or remove a family |
+| `PUT`, `GET`, `DELETE /calibrations/{family}` | [Calibrate](./calibrate.mdx) a question, read the report or remove it |
+| `POST /indexes`, `DELETE /indexes/{handle}` | Register or drop a set of vectors with IDs |
+| `POST /questions/{name}` | Prepare a question for reuse with indexes |
+| `POST /index-apply/{handle}` | Apply a question to every row of an index, as one JSON object per line |
+| `POST /decide-batch` | Decide from past [outcomes](./remember.mdx) |
+| `GET /health` | Profile, head and reader status |
+
+No route creates an outcome store. To use `/decide-batch`, host `HyperplaneServer` in your own .NET process and register the store on its service first.
+
+Errors look like `{"error": {"code": "...", "message": "..."}}` with a 4xx or 5xx status. If a stream from `/index-apply` ends with an `error` line or breaks off, discard the rows you received.
+
+## Set limits and keep state
+
+By default the server works on 16 requests at a time and queues 32 more. It runs one fit and four streams at once. Beyond that it returns `503` with `Retry-After: 1`. Request bodies can be up to 8 MB. There is no request timeout until you set `--request-timeout-ms`. [Limits](../reference/limits.mdx) has the full list.
+
+Families and calibrations are lost at exit unless you pass `--home <dir>`. Run one server per directory. Indexes and prepared questions are never saved.
+
+## Keep it on your machine
+
+:::warning[There is no authentication]
+Anyone who can reach the port can read, fit and delete. The server listens on `127.0.0.1` by default. Do not expose it to a network.
+:::
+
+It rejects requests whose `Host` header is not a loopback name, and browser requests from another origin. This stops web pages from calling it. It does not identify callers.

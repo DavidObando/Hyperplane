@@ -1,0 +1,238 @@
+---
+title: Compare vectors, populations and policies
+sidebar_label: Compare
+description: Find outliers, test membership, detect input drift and estimate a new policy from logged outcomes.
+---
+
+These tools answer questions about sets: which row does not belong, whether incoming data has changed, and how a different policy would have done. None of them needs a head or a fitted family.
+
+## Find what is near and what is odd
+
+`SpaceOps` works on raw arrays. `Membership` asks whether a candidate sits as close to a group as the group's own members do. `KnnOutlierScores` ranks rows by how isolated they are.
+
+<Tabs groupId="language">
+<TabItem value="csharp" label="C#">
+
+```csharp run
+using Hyperplane;
+
+float[][] refunds = [[1, 0.1f], [0.9f, 0.2f], [1, 0.2f], [0.95f, 0.1f], [0.9f, 0.15f]];
+Console.WriteLine($"close: {SpaceOps.Membership([0.95f, 0.15f], refunds).IsMember}");
+Console.WriteLine($"far: {SpaceOps.Membership([0.1f, 0.9f], refunds).IsMember}");
+
+float[][] rows = [.. refunds, [0.1f, 0.9f]];
+var scores = SpaceOps.KnnOutlierScores(rows, k: 2);
+Console.WriteLine($"odd one out: row {Array.IndexOf(scores, scores.Max())}");
+```
+
+</TabItem>
+<TabItem value="gsharp" label="G#">
+
+```gsharp run
+import Hyperplane
+import System.Linq
+
+let refunds = [][]float32{[]float32{1, 0.1F}, []float32{0.9F, 0.2F}, []float32{1, 0.2F},
+    []float32{0.95F, 0.1F}, []float32{0.9F, 0.15F}}
+Console.WriteLine("close: ${SpaceOps.Membership([]float32{0.95F, 0.15F}, refunds).IsMember}")
+Console.WriteLine("far: ${SpaceOps.Membership([]float32{0.1F, 0.9F}, refunds).IsMember}")
+
+let rows = [][]float32{...refunds, []float32{0.1F, 0.9F}}
+let scores = SpaceOps.KnnOutlierScores(rows, k: 2)
+Console.WriteLine("odd one out: row ${Array.IndexOf(scores, scores.Max())}")
+```
+
+</TabItem>
+</Tabs>
+
+```text title="Output"
+close: True
+far: False
+odd one out: row 5
+```
+
+- `IsMember` compares distances within the group you passed. The cutoff is the 95th percentile of the members' own distances, so some genuine members fall outside it. It is not a probability of belonging.
+- An outlier score is a squared distance. Some row always scores highest, even when every row is normal. Use `LeaveOneOutDistances` to rank by distance from the average of the other rows instead.
+
+To find the closest labeled example, register an index with outcomes and ask a `NearestReference` question. The answer includes `evidence_ids` and `margin`, the similarity gap between the best and second-best labels:
+
+```csharp run
+using System.Text.Json.Nodes;
+using Hyperplane;
+
+var profile = new EmbedderProfile("experimental:tickets", "demo",
+    "0123456789abcdef0123456789abcdef01234567", 2, "none");
+var service = new DecisionService(profile: profile);
+var index = service.RegisterIndex(
+    Js.FromMatrix([[1, 0.1f], [0.9f, 0.3f], [0.1f, 1]]),
+    Js.FromStrings(["t-1", "t-2", "t-3"]),
+    Js.FromStrings(["billing", "billing", "support"]));
+var request = new JsonObject
+{
+    ["state"] = Js.FromVector([0.9f, 0.1f]),
+    ["questions"] = new JsonObject
+    {
+        ["like"] = new JsonObject { ["type"] = "NearestReference", ["index_ref"] = index, ["k"] = 2 }
+    }
+};
+var like = service.Decide(request)["answers"]!["like"]!;
+Console.WriteLine($"{like["answer"]}, margin {(double)like["margin"]!:F2}, {like["evidence_ids"]!.ToJsonString()}");
+```
+
+```text title="Output"
+billing, margin 0.79, ["t-1","t-2"]
+```
+
+The nearest label can still be far away. The `confidence` in this answer is derived from the margin and is never calibrated.
+
+## See what changes when you edit the options
+
+Adding or removing an option can change answers for tickets it has nothing to do with, because the head measures every option from their common center. `CompareChoiceLogits` compares two versions of a question on the same states.
+
+```csharp run
+using Hyperplane;
+
+var profile = new EmbedderProfile("experimental:tickets", "demo",
+    "0123456789abcdef0123456789abcdef01234567", 2, "none");
+var service = new DecisionService(profile: profile);
+VectorOption[] before = [new("billing", [1, 0]), new("support", [0, 1])];
+VectorOption[] after = [.. before, new("sales", [0.5f, 0.9f])];
+
+float[][] states = [VectorMath.Normalize([0.9f, 0.1f]), VectorMath.Normalize([0.8f, 0.5f])];
+double[][] Logits(VectorOption[] options)
+{
+    var scorer = service.Question(service.RegisterVectorQuestion([1, 1], options))!.Scorer;
+    return [.. states.Select(scorer.Logits)];
+}
+var result = SpaceOps.CompareChoiceLogits(
+    ["billing", "support"], Logits(before), ["billing", "support", "sales"], Logits(after));
+foreach (var row in result.Rows)
+{
+    Console.WriteLine($"{row.BaseChoice} -> {row.VariantChoice}, shared scores unchanged: {row.SharedScoresUnchanged}");
+}
+```
+
+```text title="Output"
+billing -> billing, shared scores unchanged: False
+billing -> sales, shared scores unchanged: False
+```
+
+Adding `sales` moved the scores of both existing options, and the second ticket changed team. This shows how the scorer reacts to the edit. It does not say which version is right; for that you need labels. A head's scorer expects unit-length states, which is why the sample normalizes them.
+
+## Notice when incoming data changes
+
+`PopulationDriftMonitor` keeps a fixed reference set and a rolling window of recent vectors. It tests whether both could come from the same distribution. Each side holds 2 to 512 vectors.
+
+<Tabs groupId="language">
+<TabItem value="csharp" label="C#">
+
+```csharp run
+using Hyperplane;
+
+var rng = new Rng(1);
+float[] Draw(double center) => [(float)(center + 0.2 * rng.NextNormal()), (float)(0.2 * rng.NextNormal())];
+
+var monitor = new PopulationDriftMonitor([.. Enumerable.Range(0, 64).Select(_ => Draw(1.0))], windowSize: 64);
+foreach (var center in new[] { 1.0, 1.5 })
+{
+    while (!monitor.Ready) monitor.Observe(Draw(center));
+    var shift = monitor.Evaluate(alpha: 0.01);
+    Console.WriteLine($"center {center:F1}: shifted {shift.Shifted}");
+    monitor.Reset();
+}
+```
+
+</TabItem>
+<TabItem value="gsharp" label="G#">
+
+```gsharp run
+import Hyperplane
+import System.Linq
+
+let rng = Rng(1)
+let draw = (center float64) -> []float32{float32(center + 0.2 * rng.NextNormal()), float32(0.2 * rng.NextNormal())}
+
+let monitor = PopulationDriftMonitor(Enumerable.Range(0, 64).Select(_ -> draw(1.0)).ToArray(), windowSize: 64)
+for center in []float64{1.0, 1.5} {
+    while !monitor.Ready {
+        monitor.Observe(draw(center))
+    }
+    let shift = monitor.Evaluate(alpha: 0.01)
+    Console.WriteLine("center ${center:F1}: shifted ${shift.Shifted}")
+    monitor.Reset()
+}
+```
+
+</TabItem>
+</Tabs>
+
+```text title="Output"
+center 1.0: shifted False
+center 1.5: shifted True
+```
+
+- `PValue` is how often a difference this large would appear if nothing had changed. It is not the probability that drift occurred.
+- With `alpha: 0.01`, about 1 test in 100 reports a shift when there is none. Testing after every ticket multiplies the false alarms, so choose a schedule before you start.
+- A shift says the inputs moved. It does not say your answers got worse. Check accuracy on fresh labels before you refit.
+
+## Estimate a policy you have not run
+
+*Off-policy evaluation* uses logged decisions to estimate how another policy would have done. Each row needs the action taken, the probability it had when it was taken, the outcome, and the probability the new policy would give that same action.
+
+<Tabs groupId="language">
+<TabItem value="csharp" label="C#">
+
+```csharp run
+using Hyperplane;
+
+LoggedOutcome[] log = [
+    new("refund", ActionProbability: 0.9, Outcome: 0, TargetProbability: 0.2),
+    new("refund", ActionProbability: 0.9, Outcome: 1, TargetProbability: 0.2),
+    new("refund", ActionProbability: 0.9, Outcome: 0, TargetProbability: 0.2),
+    new("escalate", ActionProbability: 0.1, Outcome: 1, TargetProbability: 0.8)
+];
+var estimate = OffPolicy.Estimate(log);
+Console.WriteLine($"logged mean: {log.Average(row => row.Outcome):F2}");
+Console.WriteLine($"IPS: {estimate.Ips:F2}, SNIPS: {estimate.Snips:F2}");
+Console.WriteLine($"effective sample size: {estimate.EffectiveSampleSize:F1} of {estimate.Count}");
+```
+
+</TabItem>
+<TabItem value="gsharp" label="G#">
+
+```gsharp run
+import Hyperplane
+import System.Linq
+
+let log = []LoggedOutcome{
+    LoggedOutcome("refund", ActionProbability: 0.9, Outcome: 0, TargetProbability: 0.2),
+    LoggedOutcome("refund", ActionProbability: 0.9, Outcome: 1, TargetProbability: 0.2),
+    LoggedOutcome("refund", ActionProbability: 0.9, Outcome: 0, TargetProbability: 0.2),
+    LoggedOutcome("escalate", ActionProbability: 0.1, Outcome: 1, TargetProbability: 0.8)
+}
+let estimate = OffPolicy.Estimate(log)
+Console.WriteLine("logged mean: ${log.Average(row -> row.Outcome):F2}")
+Console.WriteLine("IPS: ${estimate.Ips:F2}, SNIPS: ${estimate.Snips:F2}")
+Console.WriteLine("effective sample size: ${estimate.EffectiveSampleSize:F1} of ${estimate.Count}")
+```
+
+</TabItem>
+</Tabs>
+
+```text title="Output"
+logged mean: 0.50
+IPS: 2.06, SNIPS: 0.95
+effective sample size: 1.2 of 4
+```
+
+Each row is weighted by target probability divided by logged probability.
+
+- `Ips` (inverse propensity scoring) divides the weighted outcomes by the number of rows. One rare action can push it outside the range of real outcomes, as it does here.
+- `Snips` (self-normalized IPS) divides by the sum of the weights. It stays within the range of observed outcomes, at the cost of some bias.
+- `EffectiveSampleSize` is how many equally weighted rows the estimate is worth. Here the four rows count for about one, so neither estimate is usable.
+
+:::warning[Log the probability when you act]
+Use `action` and `action_probability` from [`DecideBatch`](./remember.mdx#try-other-options-on-purpose), not `answer`. Every action the new policy might take needs a nonzero chance under the old one. `OffPolicy` cannot detect an action that was never tried.
+:::
+
+[LEARNING.md](https://github.com/DavidObando/Hyperplane/blob/main/docs/LEARNING.md) has the formulas and input rules.

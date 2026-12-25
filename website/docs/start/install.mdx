@@ -1,0 +1,111 @@
+---
+title: Install Hyperplane and Cider
+sidebar_label: Install
+description: Prerequisites, NuGet packages, native runtimes per platform, NativeAOT, the two server tools and source builds.
+---
+
+You need the .NET 10 SDK and one or two NuGet packages. Hyperplane alone needs nothing else. Anything that loads a model also needs a native runtime package for your platform and a GGUF model.
+
+## Add the packages
+
+For decisions over vectors you already have:
+
+```sh
+dotnet add package Hyperplane.NET
+```
+
+For local models with Cider, add the library and the runtime for your platform at the same version:
+
+```sh
+dotnet add package Cider.Native --version 0.1.62
+dotnet add package Cider.Native.Runtime.osx-arm64 --version 0.1.62
+```
+
+For both together, `Hyperplane.Cider` brings in `Hyperplane.NET`, `Cider.NET` and `Cider.Native`. Version 0.1.65 is built against Cider 0.1.62:
+
+```sh
+dotnet add package Hyperplane.Cider --version 0.1.65
+dotnet add package Cider.Native.Runtime.osx-arm64 --version 0.1.62
+```
+
+[Packages](../reference/packages.mdx) lists what each one contains.
+
+## Pick the runtime for each platform you deploy to
+
+| Package suffix | Platform | Devices in the package |
+| --- | --- | --- |
+| `osx-arm64` | macOS on Apple silicon | CPU, Metal |
+| `linux-x64` | Linux with glibc | CPU, Vulkan |
+| `linux-arm64` | Linux with glibc | CPU |
+| `linux-musl-x64`, `linux-musl-arm64` | Alpine Linux | CPU |
+| `win-x64` | Windows | CPU, Vulkan |
+| `win-arm64` | Windows | CPU |
+
+Prefix each suffix with `Cider.Native.Runtime.`. There is no Intel Mac runtime in 0.1.62. CUDA works when you supply the matching backend module; see [Models and devices](../cider/models-and-devices.mdx).
+
+:::warning[Reference the runtime package yourself]
+`Cider.Native` asks for the matching runtime during restore, but NuGet can miss that request on the first restore. The build then warns with `CIDER001` and loading a model fails. A machine that already has the runtime in its NuGet cache can hide the problem until you build somewhere else.
+:::
+
+## Get a model
+
+Cider accepts the path of a GGUF file or the tag of a model that Ollama has already downloaded:
+
+```sh
+ollama pull qwen3:0.6b
+```
+
+Cider reads the downloaded file. The Ollama server does not need to be running.
+
+## C# and G# projects
+
+Both libraries are written in [G#](https://github.com/DavidObando/gsharp) and compile to ordinary .NET assemblies, so a C# project uses them like any other package. A G# project names its SDK in the project file:
+
+```xml title="Demo.gsproj"
+<Project Sdk="Gsharp.NET.Sdk/0.5.812">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Hyperplane.Cider" Version="0.1.65" />
+    <PackageReference Include="Cider.Native.Runtime.osx-arm64" Version="0.1.62" />
+  </ItemGroup>
+</Project>
+```
+
+One difference matters: a C# project that generates text with Cider 0.1.62's `LlamaSession` needs an extra assembly reference. [Generate](../cider/generate.mdx) shows it. Decisions and embeddings do not need it.
+
+## Publish with NativeAOT
+
+`Hyperplane.NET`, `Hyperplane.Cider`, `Cider.NET` and `Cider.Native` are all marked AOT compatible. CI in each repository runs a smoke program under both the JIT and NativeAOT on Linux, Windows and macOS and requires identical output ([Hyperplane](https://github.com/DavidObando/Hyperplane/blob/main/docs/adr/0007-native-aot-compatibility.md), [Cider](https://github.com/DavidObando/Cider/blob/main/docs/adr/0014-native-aot-compatibility.md)). The llama.cpp libraries stay separate files, so ship them beside your executable.
+
+## Install the server tools
+
+Use a server when the caller is another process or another language.
+
+```sh
+dotnet tool install --global Hyperplane.Server
+hyperplane-server quickstart
+
+dotnet tool install --global Cider.Server
+cider-server --self-test
+```
+
+Both checks run without a model. `Cider.Server` includes the native runtimes. `Hyperplane.Server` does not: to read text with a GGUF model, give it the path to a matching llama.cpp library. See [Hyperplane server](../hyperplane/server.mdx) and [Cider server](../cider/server.mdx).
+
+## Build from source
+
+```sh
+git clone https://github.com/DavidObando/Hyperplane.git
+cd Hyperplane
+dotnet build Hyperplane.slnx
+dotnet test test/Hyperplane.Tests
+```
+
+`global.json` pins the .NET SDK and the G# compiler. Cider builds the same way from [its own repository](https://github.com/DavidObando/Cider) with `dotnet build Cider.slnx`.
+
+## Next
+
+- [Make your first decision](first-decision.mdx)
+- [Run your first model](first-model.mdx)

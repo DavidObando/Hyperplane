@@ -1,0 +1,164 @@
+---
+title: Decide over text with a local model
+sidebar_label: Text to decisions
+description: Use CiderEmbedder to turn text into vectors for Hyperplane, and understand ownership, profiles, caching and context limits.
+---
+
+Give Hyperplane a reader and it accepts text. `CiderEmbedder`, from the `Hyperplane.Cider` package, is that reader: it runs a GGUF model in your process and hands the vectors to `DecisionService`. The model reads each text once, and every question after that is arithmetic over the stored vector.
+
+You need `Hyperplane.Cider`, the [runtime package for your platform](../start/install.mdx) and a model.
+
+## Route a ticket from its text
+
+<Tabs groupId="language">
+<TabItem value="csharp" label="C#">
+
+```csharp model
+using Hyperplane;
+using Hyperplane.Cider;
+
+using var reader = CiderEmbedder.FromGguf("qwen3:0.6b");
+var service = new DecisionService(embedder: reader);
+
+var texts = service.Embed([
+    "Which team should handle this ticket?",
+    "Duplicate charge, invoice, payment, refund",
+    "API error, webhook failure, outage, service down"
+]);
+var question = service.RegisterVectorQuestion(texts[0], [
+    new VectorOption("billing", texts[1]),
+    new VectorOption("support", texts[2])
+]);
+
+foreach (var ticket in new[] { "I was charged twice on invoice #912.", "What are your opening hours?" })
+{
+    var state = service.Embed([ticket])[0];
+    var decision = service.DecideVector(state, question, threshold: 0.6);
+    Console.WriteLine($"{decision.Answer} {decision.Confidence:F2}, calibrated: {decision.Calibrated}");
+}
+```
+
+</TabItem>
+<TabItem value="gsharp" label="G#">
+
+```gsharp model
+import Hyperplane
+import Hyperplane.Cider
+
+using let reader = CiderEmbedder.FromGguf("qwen3:0.6b")
+let service = DecisionService(embedder: reader)
+
+let texts = service.Embed([]string{
+    "Which team should handle this ticket?",
+    "Duplicate charge, invoice, payment, refund",
+    "API error, webhook failure, outage, service down"
+})
+let question = service.RegisterVectorQuestion(texts[0], []VectorOption{
+    VectorOption("billing", texts[1]),
+    VectorOption("support", texts[2])
+})
+
+for ticket in []string{"I was charged twice on invoice #912.", "What are your opening hours?"} {
+    let state = service.Embed([]string{ticket})[0]
+    let decision = service.DecideVector(state, question, threshold: 0.6)
+    Console.WriteLine("${decision.Answer} ${decision.Confidence:F2}, calibrated: ${decision.Calibrated}")
+}
+```
+
+</TabItem>
+</Tabs>
+
+```text title="One run with qwen3:0.6b on an Apple M5 Max"
+billing 0.83, calibrated: False
+billing 0.92, calibrated: False
+```
+
+The second line is wrong, and it is the more confident of the two. The question about opening hours belongs to neither team, yet `none` did not win and a threshold of 0.6 did not stop it. This is an uncalibrated general scorer over a small chat model's vectors. For real work, try a model trained for embeddings, [fit a family](../hyperplane/learn.mdx) from your labels, and [calibrate](../hyperplane/calibrate.mdx) before you trust a threshold.
+
+## Choose who owns the model
+
+`FromGguf` loads the model and owns it. Disposing the reader frees the native memory, so keep the reader alive as long as the service uses it.
+
+To share one loaded model between embedding and [hybrid routing](hybrid-routing.mdx), wrap a backend you already have. The reader borrows it unless you pass `ownsBackend: true`:
+
+```csharp model
+using Cider.Native;
+using Hyperplane;
+using Hyperplane.Cider;
+
+using var backend = new LlamaCppBackend("qwen3:0.6b");
+using var reader = new CiderEmbedder(backend);
+var cache = new CachedEmbedder(reader, capacity: 4096, directory: "embedding-cache");
+Console.WriteLine(cache.PersistsToDisk);
+```
+
+`LlamaCppBackend` embeds in a separate context, so embedding does not disturb its cached decision prompts.
+
+## Keep vectors from different readers apart
+
+Vectors from two models are not comparable, even when they have the same length. Hyperplane tracks this with a profile: a record of the reader, its revision, the dimensions and the prompt. `CiderEmbedder` derives one from the model file:
+
+| Field | Value |
+| --- | --- |
+| `Id` | `experimental:cider/<model digest>/<pooling>` |
+| `Reader` | `cider/<model digest>` |
+| `Revision` | First 40 hex digits of the digest |
+| `Prompt` | Your `promptName` or `promptPrefix`, otherwise `none` |
+
+The digest is the SHA-256 of the weights, so renaming the file changes nothing and a different quantization is a different profile. `experimental:` marks the space as one Hyperplane has no published scorer for. Hyperplane refuses to load the published `venn-1` head against it.
+
+## Cache vectors you will read again
+
+Wrap the reader in `CachedEmbedder` and pass the wrapper to the service. Repeated texts then skip the model. The memory cache holds 65,536 entries by default.
+
+Pass a directory to keep vectors between runs, then check `PersistsToDisk`. Hyperplane ignores the directory when it cannot identify the full reader configuration (model, device, native build, context and batch size), because a stale vector from another configuration would be silently wrong. With `qwen3:0.6b` on macOS, a reader from `FromGguf` persists to disk. The shared `LlamaCppBackend` above prints `False` and stays in memory.
+
+## Watch for truncated text
+
+`FromGguf` reads at most 2,048 tokens per text by default (`nCtx`) and drops the rest from the end. Ask for the row information to find out:
+
+```csharp model
+using Hyperplane.Cider;
+
+using var reader = CiderEmbedder.FromGguf("qwen3:0.6b");
+var longText = string.Join(" ", Enumerable.Repeat("invoice", 5000));
+var row = reader.EmbedWithInfo([longText])[0];
+Console.WriteLine($"{row.Info?.TokenCount} tokens, truncated: {row.Info?.Truncated}");
+```
+
+```text title="One run with qwen3:0.6b on an Apple M5 Max"
+5000 tokens, truncated: True
+```
+
+Pass `truncateToContext: false` to get a `ContractError` with the code `reader_context` instead. A reader you construct from a backend already rejects long text, because that is the default of Cider's `EmbeddingOptions`. `DecisionService` separately rejects any text above 32,768 UTF-16 code units.
+
+## Batch concurrent reads after measuring
+
+`DecisionService` lets one caller read at a time. For a service with many concurrent callers, two opt-in settings can raise throughput:
+
+- `CoalescingEmbedder` collects waiting texts into one batch.
+- Native packing (`maxSequencesPerBatch` above 1) evaluates several texts in one model call.
+
+```csharp
+using Hyperplane;
+using Hyperplane.Cider;
+
+using var reader = CiderEmbedder.FromGguf("/models/embeddinggemma-2-BF16.gguf",
+    maxSequencesPerBatch: 8, nBatch: 8192, nCtx: 2048);
+using var batched = new CoalescingEmbedder(reader, maximumBatchSize: 8, delayMilliseconds: 1);
+var service = new DecisionService(embedder: batched);
+```
+
+The gain depends on hardware and text length. In [one set of runs](../reference/evidence.mdx#packing-text-reads) it was large on a GPU and small on a CPU, and coalescing without packing showed no repeatable gain. Packed vectors are close to unpacked ones without being identical, so a packed reader gets its own profile. Send every read through the wrapper, and see the [adapter README](https://github.com/DavidObando/Hyperplane/blob/main/src/Hyperplane.Cider/README.md#native-packing-experimental-explicitly-opt-in) for the full contract.
+
+## Claim venn-1 only after checking
+
+`FromGguf(path, assertVenn1: true)` labels the vectors as `venn-1`, which lets the published head score them. It requires a 768-dimensional model and uses the `task: classification | query: ` prefix.
+
+:::warning
+This is your assertion. Hyperplane checks the dimensions and the prompt, and cannot check that a GGUF conversion behaves like the PyTorch reader the head was trained on. Compare decisions on your own texts first. The project's [parity experiment](https://github.com/DavidObando/Hyperplane/blob/main/bench/ReaderParity/README.md) covers 20 decisions with one BF16 file on one CPU.
+:::
+
+## Next
+
+[Hybrid routing](hybrid-routing.mdx) asks a language model only when the vector decision abstains.

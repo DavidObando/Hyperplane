@@ -1,0 +1,55 @@
+---
+title: NuGet packages
+sidebar_label: Packages
+description: Every Hyperplane and Cider NuGet package, what it contains, what it depends on and which versions belong together.
+---
+
+Install the highest-level package you need and let it bring in the rest. The native runtime is the exception: reference it yourself, at the same version as `Cider.Native`.
+
+All packages target .NET 10 and use the MIT license.
+
+## Hyperplane
+
+| Package | Contains | Depends on |
+| --- | --- | --- |
+| [Hyperplane.NET](https://www.nuget.org/packages/Hyperplane.NET/) ([README](https://github.com/DavidObando/Hyperplane/blob/main/src/Hyperplane/README.md)) | Vector decisions, outcome stores, trainable families, calibration, set comparison, the reader interface and the embedding cache. Managed code only. | Nothing |
+| [Hyperplane.Cider](https://www.nuget.org/packages/Hyperplane.Cider/) ([README](https://github.com/DavidObando/Hyperplane/blob/main/src/Hyperplane.Cider/README.md)) | `CiderEmbedder` and `HybridRouter` | `Hyperplane.NET`, `Cider.NET`, `Cider.Native` |
+| [Hyperplane.Server](https://www.nuget.org/packages/Hyperplane.Server/) ([README](https://github.com/DavidObando/Hyperplane/blob/main/src/Hyperplane.Server/README.md)) | The `hyperplane-server` .NET tool. Includes the managed Cider adapter, without native libraries or models. | Nothing to add |
+
+## Cider
+
+| Package | Contains | Depends on |
+| --- | --- | --- |
+| [Cider.NET](https://www.nuget.org/packages/Cider.NET/) ([README](https://github.com/DavidObando/Cider/blob/main/src/Cider/README.md)) | `DecisionClient`, calibration, embedding contracts, HTTP clients for Ollama and SystemOne endpoints, and a scripted backend for tests. Managed code only. | Nothing |
+| [Cider.Native](https://www.nuget.org/packages/Cider.Native/) ([README](https://github.com/DavidObando/Cider/blob/main/src/Cider.Native/README.md)) | In-process GGUF models through llama.cpp: decisions, generation and embeddings | `Cider.NET`, plus a runtime package |
+| [Cider.Server](https://www.nuget.org/packages/Cider.Server/) ([README](https://github.com/DavidObando/Cider/blob/main/src/Cider.Server/README.md)) | The `cider-server` .NET tool, with native runtimes included | Nothing to add |
+
+## Native runtimes
+
+Each package holds the llama.cpp and ggml libraries for one platform ([README](https://github.com/DavidObando/Cider/blob/main/src/Cider.Native.Runtime/README.md)). Reference one for each platform you deploy to.
+
+- [Cider.Native.Runtime.osx-arm64](https://www.nuget.org/packages/Cider.Native.Runtime.osx-arm64/): CPU and Metal
+- [Cider.Native.Runtime.linux-x64](https://www.nuget.org/packages/Cider.Native.Runtime.linux-x64/): CPU and Vulkan
+- [Cider.Native.Runtime.linux-arm64](https://www.nuget.org/packages/Cider.Native.Runtime.linux-arm64/): CPU
+- [Cider.Native.Runtime.linux-musl-x64](https://www.nuget.org/packages/Cider.Native.Runtime.linux-musl-x64/): CPU, for Alpine
+- [Cider.Native.Runtime.linux-musl-arm64](https://www.nuget.org/packages/Cider.Native.Runtime.linux-musl-arm64/): CPU, for Alpine
+- [Cider.Native.Runtime.win-x64](https://www.nuget.org/packages/Cider.Native.Runtime.win-x64/): CPU and Vulkan
+- [Cider.Native.Runtime.win-arm64](https://www.nuget.org/packages/Cider.Native.Runtime.win-arm64/): CPU
+
+`Cider.Native.Runtime.osx-x64` stopped at 0.1.59. llama.cpp no longer publishes an Intel Mac build.
+
+## Versions that belong together
+
+| Hyperplane packages | Cider packages | llama.cpp |
+| --- | --- | --- |
+| 0.1.65 | 0.1.62 | b13696 |
+
+The two projects number their releases separately. Three rules keep an application consistent:
+
+- Give `Hyperplane.NET` and `Hyperplane.Cider` the same version.
+- Give `Cider.NET`, `Cider.Native` and `Cider.Native.Runtime.*` the same version. The managed code expects the native interface of one llama.cpp build.
+- When you upgrade `Hyperplane.Cider`, read its Cider dependency on NuGet and move the runtime package to that version.
+
+A new llama.cpp build can change embeddings slightly. The [reader identity](https://github.com/DavidObando/Hyperplane/blob/main/docs/adr/0015-loaded-native-runtime-identity.md) records the loaded build, so an upgrade starts new entries in a disk cache.
+
+The Cider version Hyperplane's source uses is in [`build/CiderVersion.props`](https://github.com/DavidObando/Hyperplane/blob/main/build/CiderVersion.props). Commands for adding packages are in [Install](../start/install.mdx).

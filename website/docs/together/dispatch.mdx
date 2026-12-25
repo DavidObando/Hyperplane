@@ -1,0 +1,78 @@
+---
+title: Run the Dispatch sample
+sidebar_label: Dispatch sample
+description: A local web app that routes a ticket, asks a model when unsure, remembers outcomes and proposes a tool call.
+---
+
+Dispatch is a small .NET app that uses both libraries on one support ticket. Run it from a source checkout to watch a recorded outcome change the next decision. The default mode downloads no model.
+
+```sh
+git clone https://github.com/DavidObando/Hyperplane.git
+cd Hyperplane
+dotnet run --project samples/Dispatch -c Release
+```
+
+Open [127.0.0.1:5078](http://127.0.0.1:5078/). Add `-- --port 5080` to use another port. For a version that needs no .NET, use the browser illustration on the [hybrid routing](hybrid-routing.mdx) page.
+
+## Watch one ticket change its route
+
+1. Route **Duplicate charge**. The vector decision picks billing.
+2. Choose **Mixed signals**. Billing and support tie below 80%, so both go to Cider.
+3. Lower the threshold to 30% and run again. The first of the tied routes now wins and Cider is not asked.
+4. Set the threshold back to 80%, route again and press **Yes** to record that the route worked. Run once more: the answer now comes from that recorded case, and the trace shows its ID.
+5. Choose **Locked out**. No recorded case is close enough, so the vector decision answers.
+
+## What each step does
+
+| Step | What happens | API |
+| --- | --- | --- |
+| Read | The ticket becomes a vector, cached for repeats | `CachedEmbedder`, `DecisionService.Embed` |
+| Remember | Looks up the four nearest past cases for each route. Reuses a route when its nearby cases average at least 0.75 and it is the unique best. | `InMemoryOutcomeStore.Search` |
+| Route | If memory did not settle it, scores the routes and asks Cider on an abstention | `HybridRouter.RouteAsync` |
+| Propose | Writes the arguments of a tool call, with a grammar that permits two priorities | `LlamaSession`, `TokenGenerator` |
+| Observe | Stores whether the route worked, once per run | `InMemoryOutcomeStore.Add` |
+
+A past case counts as nearby when its squared distance is below 0.005. That number and the 0.75 were chosen for this demo and have no measured accuracy.
+
+In the default mode the vectors come from keyword matches, Cider's scores are scripted, and the arguments come from a template. The routing, memory and fallback code is the same in native mode.
+
+## Check it from the command line
+
+`--check true` runs three tickets without the web server and fails if the expected path was not taken. This command keeps the fields that matter:
+
+```sh
+dotnet run --project samples/Dispatch -c Release -- --check true \
+  | jq -c '.[] | {route, source, candidates, confidence, fallback, evidence}'
+```
+
+```json title="Trimmed output of the default mode"
+{"route":"billing","source":"vector","candidates":["billing","support"],"confidence":0.999973716319335,"fallback":null,"evidence":null}
+{"route":"support","source":"cider","candidates":["billing","support"],"confidence":0.4882700791471928,"fallback":0.9051482536448663,"evidence":null}
+{"route":"support","source":"memory","candidates":["billing","support"],"confidence":0.4882700791471928,"fallback":null,"evidence":"case-001"}
+```
+
+The second and third lines are the same ticket. After the second run, the check records a success for support. The third run finds `case-001` and never asks the model. The check also confirms that one run accepts one outcome only.
+
+`confidence` and `fallback` are on [different scales](hybrid-routing.mdx#keep-the-two-confidences-separate).
+
+## Use local models
+
+```sh
+ollama pull qwen3:0.6b
+dotnet run --project samples/Dispatch -c Release -p:DispatchNative=true -- --gguf qwen3:0.6b
+```
+
+`-p:DispatchNative=true` adds the Cider runtime package for the machine you build on. A GGUF path works in place of the tag. Pass `--embedding-gguf /path/to/reader.gguf` as well to read tickets with a separate embedding model.
+
+The app loads the generative model twice, once for decisions and once for generation, so start with a small one.
+
+Real models disagree with the script. In one native check with `qwen3:0.6b` on an Apple M5 Max, the mixed ticket went to billing, and the duplicate charge got the priority `urgent` even though the prompt reserves that for outages. The grammar guarantees one of two valid words. Whether it is the right word is still for your code or a person to check.
+
+## What it leaves to you
+
+- **It performs no action.** It shows a proposed call with a fixed ticket ID. Your application validates the arguments and decides whether to run anything.
+- **It does not retrain a model.** Memory is a lookup over recorded outcomes. To fit a model from labels, see [Learn](../hyperplane/learn.mdx).
+- **It forgets.** Outcomes live in memory. The app clears them on restart, and again when it already holds 128 and records another.
+- **It serves one person.** It listens on loopback, runs one ticket at a time and accepts feedback on the latest run only.
+
+The code is [one C# file](https://github.com/DavidObando/Hyperplane/blob/main/samples/Dispatch/Program.cs) of about 170 lines.

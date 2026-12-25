@@ -1,0 +1,139 @@
+---
+title: Ask your first question to a local model
+sidebar_label: First local model
+description: Download qwen3:0.6b, add Cider.Native and a runtime package, and read the probability of each permitted answer in-process.
+---
+
+Build a .NET console program that loads a language model into its own process and routes a support ticket. You need the .NET 10 SDK, about 522 MB of disk space for the model, and two NuGet packages.
+
+## Get the weights
+
+*Weights* are the numbers a model learned in training. Cider reads them from a GGUF file, the format `llama.cpp` uses. One way to get such a file is [Ollama](https://ollama.com):
+
+```sh
+ollama pull qwen3:0.6b
+```
+
+Cider opens the file that Ollama downloaded. Ollama does not need to run after the pull.
+
+If you already have a GGUF file, skip the pull and use its path wherever this page says `qwen3:0.6b`.
+
+## Add the packages
+
+`Cider.Native` holds the .NET API. A runtime package holds the native `llama.cpp` libraries for one platform. Both must have the same version; this site documents 0.1.62.
+
+<Tabs groupId="platform">
+<TabItem value="osx-arm64" label="macOS (Apple silicon)">
+
+```sh
+dotnet new console -n FirstModel
+cd FirstModel
+dotnet add package Cider.Native --version 0.1.62
+dotnet add package Cider.Native.Runtime.osx-arm64 --version 0.1.62
+```
+
+</TabItem>
+<TabItem value="linux-x64" label="Linux x64 (glibc)">
+
+```sh
+dotnet new console -n FirstModel
+cd FirstModel
+dotnet add package Cider.Native --version 0.1.62
+dotnet add package Cider.Native.Runtime.linux-x64 --version 0.1.62
+```
+
+</TabItem>
+<TabItem value="win-x64" label="Windows x64">
+
+```sh
+dotnet new console -n FirstModel
+cd FirstModel
+dotnet add package Cider.Native --version 0.1.62
+dotnet add package Cider.Native.Runtime.win-x64 --version 0.1.62
+```
+
+</TabItem>
+</Tabs>
+
+Alpine and Arm64 have their own packages; see the [runtime table](../cider/models-and-devices.mdx#add-the-runtime-package-for-each-platform). For a G# project file, see [Install](./install.mdx).
+
+## Ask a question with a fixed set of answers
+
+Replace the contents of `Program.cs` with this and run `dotnet run`:
+
+<Tabs groupId="language">
+<TabItem value="csharp" label="C#">
+
+```csharp model
+using Cider;
+using Cider.Native;
+
+using var backend = new LlamaCppBackend("qwen3:0.6b");
+var client = new DecisionClient(backend, "qwen3:0.6b");
+
+var answer = client.DecideChoice(
+    "I was charged twice on invoice #912. Please refund the duplicate.",
+    "Which team should handle this ticket?",
+    new ChoiceOption("billing", "Invoices, duplicate charges, and refunds"),
+    new ChoiceOption("technical", "API errors and outages"));
+
+Console.WriteLine($"answer: {answer.SelectedChoice}");
+foreach (var option in answer.ChoiceOrder)
+    Console.WriteLine($"{option}: {answer.ChoiceProbabilities[option]:F4}");
+```
+
+</TabItem>
+<TabItem value="gsharp" label="G#">
+
+```gsharp model
+import Cider
+import Cider.Native
+
+using let backend = LlamaCppBackend("qwen3:0.6b")
+let client = DecisionClient(backend, "qwen3:0.6b")
+
+let answer = client.DecideChoice(
+    "I was charged twice on invoice #912. Please refund the duplicate.",
+    "Which team should handle this ticket?",
+    ChoiceOption("billing", "Invoices, duplicate charges, and refunds"),
+    ChoiceOption("technical", "API errors and outages")
+)
+
+Console.WriteLine("answer: ${answer.SelectedChoice}")
+for option in answer.ChoiceOrder {
+    Console.WriteLine("$option: ${answer.ChoiceProbabilities[option]:F4}")
+}
+```
+
+</TabItem>
+</Tabs>
+
+```text title="One run with qwen3:0.6b on an Apple M5 Max"
+answer: billing
+billing: 0.9998
+technical: 0.0002
+```
+
+`llama.cpp` also writes its loading log to stderr. You can [send it to your own logger](../cider/models-and-devices.mdx#see-what-was-loaded).
+
+## Read the answer
+
+- `SelectedChoice` is the key of the most probable option. It is always one of the keys you passed.
+- `ChoiceProbabilities` holds one number per option. They sum to 1 over the options you offered, so a ticket that fits neither team still gets a winner.
+- `Confidence` rescales the top probability so that an even split is 0 and certainty is 1.
+
+These numbers describe the model's preference on this prompt. They are not a measured rate of being right, and a small model can be confidently wrong. [Decide](../cider/decide.mdx#read-confidence-before-you-act-on-it) covers thresholds and calibration.
+
+`LlamaCppBackend` loads the weights when you construct it. Keep one for the life of the process and dispose it at shutdown.
+
+## If it does not start
+
+| Message | Cause |
+| --- | --- |
+| Build warning `CIDER001` | The runtime package for this platform is missing or has a different version. |
+| `Could not resolve GGUF file or Ollama model blob` | The tag was never pulled, or the path is wrong. |
+
+## Next
+
+- [How Cider uses a model](../cider/concepts.mdx) explains where the probabilities come from.
+- [Turn text into Hyperplane decisions](../together/text-to-decisions.mdx) uses a model to feed the vector engine.

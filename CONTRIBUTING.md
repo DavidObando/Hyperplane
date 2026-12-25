@@ -4,6 +4,9 @@ Use the pinned SDK/compiler in `global.json`. See [Building](README.md#building)
 server self-test commands. Run the smallest existing checks covering a change; include relevant parity,
 NativeAOT, persistence or concurrency tests when those contracts change.
 
+G# samples in `README.md` use `ansi` fences because GitHub cannot highlight G#. After changing one, run
+`python3 scripts/highlight_gsharp.py`. The documentation site has its own [guide](website/README.md).
+
 ## Architecture decision records
 
 Include an ADR in the same change when it introduces or changes a lasting decision about public behavior,
