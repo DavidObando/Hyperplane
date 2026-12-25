@@ -42,6 +42,16 @@ The implementation spans [state dispatch](../../src/Hyperplane/Decisions/Decisio
 [family storage](../../src/Hyperplane/Families/FamilyStore.gs) and
 [head downloads](../../src/Hyperplane/Heads/HeadBundle.gs).
 
+### 2026-12-24 refinement: direct statistical helpers
+
+The [ECE helpers](../../src/Hyperplane/Families/FamilyCommon.gs) reject empty or misaligned rows,
+out-of-range probabilities and labels, invalid bin or bootstrap counts, and misaligned resampling
+groups. [Advantage weights](../../src/Hyperplane/Families/OutcomeHead.gs) require aligned finite data,
+a training slice, a known goal, a positive finite clip and finite float32 output. Invalid direct calls
+raise `ArgumentException` rather than reporting a misleading metric or silently treating a typo as
+minimization. This extends the checks in
+[Venn's numerical validation change](https://github.com/markrussinovich/venn-vdm/pull/43).
+
 ## Consequences
 
 Valid inputs and supported legacy formats remain usable; malformed inputs that previously reached inference

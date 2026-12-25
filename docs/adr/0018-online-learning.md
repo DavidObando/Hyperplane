@@ -27,6 +27,13 @@ This costs a second traversal but no per-row storage. Reject unrepresentable est
 sums where a scaled product disappears instead of silently reporting zero. See the
 [regression tests](../../test/Hyperplane.Tests/OnlineLearningTests.gs).
 
+Follow-up, 2026-12-24: one compensation term can itself lose a residual when several scales cancel.
+Like [Venn's `fsum` reduction](https://github.com/markrussinovich/venn-vdm/blob/5bf9dbb1de7dca0a662dfda8e41d2458502a3f45/venn/offpolicy.py#L66),
+retain [non-overlapping partials](../../src/Hyperplane/Numerics/Prob.gs) for the scaled numerator.
+Use the same reduction for means containing both signs, including live outcome evidence and training
+baselines. This trades extra arithmetic for preserving small terms without retaining the full history.
+Products still round to float64; this is not arbitrary-precision arithmetic.
+
 ## Consequences
 
 Training memory is independent of stream length. Existing readers of linear families can score checkpoints. Serving changes only on commit, and callers own synchronization, input offsets and deployment criteria. SGD is order-sensitive. A checksum is not authentication. Sampled actions cannot establish full policy support, and repeated drift tests require a caller-defined false-alarm policy.

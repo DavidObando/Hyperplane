@@ -37,6 +37,18 @@ weights, calibration parameters and content-derived family identity. Treat a ref
 loading a compatible saved family does not refit it
 ([source](https://github.com/DavidObando/Hyperplane/commit/b7cdab5)).
 
+### 2026-12-24 refinement: preserve logit differences
+
+For two equal logits of `1e16`, adding `log(2)` to the maximum before subtracting the target loses
+the entire loss. Keep the maximum and the log of the centered exponential sum separate in
+[probability primitives](../../src/Hyperplane/Numerics/Prob.gs), linear and residual losses and
+gradients, and Noul's abstention odds. [Temperature fitting](../../src/Hyperplane/Heads/HeadBundle.gs)
+uses centered, scaled logits for both loss and derivative. Subtract before dividing by temperature,
+unless the subtraction overflows and dividing first can recover a finite gap. Negative-infinity masks
+remain excluded. This preserves the objective, not the last bits of a refit.
+See [regressions](../../test/Hyperplane.Tests/NumericsTests.gs) and the
+[Venn linear objective](https://github.com/markrussinovich/venn-vdm/blob/5bf9dbb1de7dca0a662dfda8e41d2458502a3f45/venn/heads/linear_choice.py#L33).
+
 ## Consequences
 
 - No ML runtime dependency; the core stays AOT compatible.

@@ -324,11 +324,11 @@ public class LinearChoiceFamily : IChoiceFamily {
                     }
                     z[k] = acc
                 }
-                let lse = Prob.LogSumExp(z)
+                let (mx, logSum) = Prob.LogNormalizer(z, classes)
                 let scale = c * w[i]
-                loss += scale * (lse - z[y[i]])
+                loss += scale * ((mx - z[y[i]]) + logSum)
                 for k in 0 ... classes {
-                    var dz = Math.Exp(z[k] - lse)
+                    var dz = Math.Exp((z[k] - mx) - logSum)
                     if k == y[i] {
                         dz -= 1.0
                     }

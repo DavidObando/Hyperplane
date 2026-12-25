@@ -633,6 +633,40 @@ public class OutcomeTests {
     }
 
     @Fact
+    public func SignedRewardCancellationDoesNotReverseTheGreedyAnswer() {
+        let tag = Tag(2)
+        let store = InMemoryOutcomeStore(tag)
+        let rewards = [16]float64
+        rewards[0] = 1e20
+        rewards[1] = 1.0
+        rewards[8] = -1e20
+        for i, reward in rewards {
+            store.Add("a$i", "a", []float32{1, float32(i)}, reward)
+        }
+        store.Add("b", "b", []float32{1, 0}, 0.04)
+        let service = OutcomeService()
+        let handle = service.RegisterStore(store)
+        let result = service.DecideBatch(State(tag, []float32{1, 0}), Question(handle, 16))
+        let answer = result["results"]!![0]!!["answers"]!!["pick"]!!
+        Assert.Equal("a", Js.Str(answer["answer"]))
+        Assert.Equal(0.0625, Js.Num(answer["options"]!!["a"]!!["mean"])!!)
+    }
+
+    @Fact
+    public func AdvantageWeightsRejectInvalidInputsAndEmptyTrainingSlices() {
+        let y = []float64{1, 2}
+        let split = []int32{0, 0}
+        Assert.Throws[ArgumentException](() -> OutcomeHeads.AdvantageWeights(y, y, []int32{1, 2}))
+        Assert.Throws[ArgumentException](() -> OutcomeHeads.AdvantageWeights(y, []float64{0}, split))
+        Assert.Throws[ArgumentException](() -> OutcomeHeads.AdvantageWeights(y, y, split, "maximise"))
+        Assert.Throws[ArgumentException](() -> OutcomeHeads.AdvantageWeights(y, y, split, clip: 0.0))
+        Assert.Throws[ArgumentException](() -> OutcomeHeads.AdvantageWeights(y, []float64{0, Double.NaN}, split))
+        Assert.Throws[ArgumentException](
+            () -> OutcomeHeads.AdvantageWeights([]float64{Double.PositiveInfinity, 1}, y, split)
+        )
+    }
+
+    @Fact
     public func DecideBatchReportsEvidenceStatsAndGreedyAnswer() {
         let (store, tag) = Seeded()
         let service = OutcomeService(1)

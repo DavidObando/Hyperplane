@@ -234,6 +234,41 @@ public class NumericsTests {
     }
 
     @Fact
+    public func LogProbabilitiesAndTemperatureAreInvariantToLargeCommonOffsets() {
+        let tied = []float64{1e16, 1e16, Double.NegativeInfinity}
+        Assert.Equal(Math.Log(2.0), Prob.CrossEntropy(tied, 0), 14)
+        Assert.Equal(-Math.Log(2.0), Prob.LogSoftmax(tied)[1], 14)
+        Assert.Equal(Double.NegativeInfinity, Prob.LogSoftmax(tied)[2])
+        let targets = []int32{0, 0, 0, 1}
+        let plain = []float64{2, 0}
+        let row = []float64{1e16 + 2, 1e16, Double.NegativeInfinity}
+        let shifted = TemperatureCalibration.Fit([][]float64{row, row, row, row}, targets)
+        Assert.Equal(TemperatureCalibration.Fit([][]float64{plain, plain, plain, plain}, targets), shifted, 12)
+        Assert.True(Math.Abs(shifted - 2.0 / Math.Log(3.0)) < 1e-5)
+    }
+
+    @Fact
+    public func SoftmaxScalesFiniteGapsWithoutOverflow() {
+        Assert.Equal([]float64{0.5, 0.5}, Prob.Softmax([]float64{1e308, 1e308}, 0.25))
+        let p = Prob.Softmax([]float64{1e308, -1e308}, 1e308)
+        Assert.Equal(Prob.Sigmoid(-2.0), p[1], 14)
+    }
+
+    @Fact
+    public func CalibrationRejectsEmptyOrMisalignedEvidence() {
+        let p = [][]float64{[]float64{0.9, 0.1}, []float64{0.1, 0.9}}
+        let labels = []int32{0, 1}
+        Assert.Throws[ArgumentException](() -> FamilyMath.DebiasedEce([][]float64{}, []int32{}))
+        Assert.Throws[ArgumentException](() -> FamilyMath.DebiasedEce(p, labels, 0))
+        Assert.Throws[ArgumentException](() -> FamilyMath.DebiasedEce(p, []int32{0, 2}))
+        Assert.Throws[ArgumentException](() -> FamilyMath.EceInterval(p, labels, groups: []string{"a"}))
+        Assert.Throws[ArgumentException](() -> FamilyMath.EceInterval(p, labels, repeats: 0))
+        Assert.Throws[ArgumentException](() -> FamilyMath.EceInterval(p, []int32{0}))
+        p[1][0] = Double.NaN
+        Assert.Throws[ArgumentException](() -> FamilyMath.DebiasedEce(p, labels))
+    }
+
+    @Fact
     public func TemperatureMasksRemainFiniteAndMatchEquivalentTwoClassRows() {
         let masked = [][]float64{
             []float64{2, -1, Double.NegativeInfinity},

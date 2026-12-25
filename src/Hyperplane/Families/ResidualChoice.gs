@@ -897,19 +897,9 @@ internal class ResidualContext {
             } else {
                 e.Target[i]
             }
-            var mx = Double.NegativeInfinity
-            for j in 0 ... k + 1 {
-                if logits[j] > mx {
-                    mx = logits[j]
-                }
-            }
-            var se = 0.0
-            for j in 0 ... k + 1 {
-                se += Math.Exp(logits[j] - mx)
-            }
-            let lse = mx + Math.Log(se)
+            let (mx, logSum) = Prob.LogNormalizer(logits, k + 1)
             let w = weights[i]
-            loss += w * (lse - logits[target])
+            loss += w * ((mx - logits[target]) + logSum)
             if let out = logitsOut {
                 let padded = [maximum + 1]float64
                 for j in 0 ... maximum {
@@ -925,7 +915,7 @@ internal class ResidualContext {
             if wantGrad {
                 let scale = w / total
                 for j in 0 ... k + 1 {
-                    ws.Dl[j] = Math.Exp(logits[j] - lse) * scale
+                    ws.Dl[j] = Math.Exp((logits[j] - mx) - logSum) * scale
                 }
                 ws.Dl[target] -= scale
                 scorer!!.Backward(ws, k, grads!!)

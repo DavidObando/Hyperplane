@@ -1,27 +1,79 @@
 package Hyperplane
 
 import System
+import System.Collections.Generic
+
+// Keep non-overlapping roundoff terms: a single compensation can itself lose a smaller residual.
+internal class PartialSum {
+    private let parts List[float64] = List[float64]()
+
+    internal func Add(value float64) {
+        var x = value
+        var kept = 0
+        for i in 0 ... parts.Count {
+            var y = parts[i]
+            if Math.Abs(x) < Math.Abs(y) {
+                x, y = y, x
+            }
+            // FastTwoSum: high + low equals the exact sum when |x| >= |y|.
+            let high = x + y
+            let low = y - (high - x)
+            if low != 0.0 {
+                parts[kept] = low
+                kept += 1
+            }
+            x = high
+        }
+        if kept < parts.Count {
+            parts.RemoveRange(kept, parts.Count - kept)
+        }
+        parts.Add(x)
+    }
+
+    internal func Total() float64 {
+        var sum = 0.0
+        for part in parts {
+            sum += part
+        }
+        return sum
+    }
+}
 
 // Numerically stable probability primitives.
 public shared class Prob {
     public func LogSumExp(x[]float64) float64 {
+        let (m, logSum) = LogNormalizer(x, x.Length)
+        return m + logSum
+    }
+
+    // Keep the offset separate whenever the caller will subtract it again.
+    internal func LogNormalizer(x[]float64, count int32)(float64, float64) {
         var m = Double.NegativeInfinity
-        for v in x {
+        for i in 0 ... count {
+            let v = x[i]
             if Double.IsNaN(v) {
-                return Double.NaN
+                return Double.NaN, Double.NaN
             }
             if v > m {
                 m = v
             }
         }
         if Double.IsNegativeInfinity(m) || Double.IsPositiveInfinity(m) {
-            return m
+            return m, 0.0
         }
         var s = 0.0
-        for v in x {
-            s += Math.Exp(v - m)
+        for i in 0 ... count {
+            s += Math.Exp(x[i] - m)
         }
-        return m + Math.Log(s)
+        return m, Math.Log(s)
+    }
+
+    internal func ScaledGap(value float64, maximum float64, temperature float64) float64 {
+        let gap = value - maximum
+        if Double.IsInfinity(gap) && temperature > 1.0 {
+            return value / temperature - maximum / temperature
+        }
+        return gap / temperature
     }
 
     // softmax(x / temperature).
@@ -40,31 +92,18 @@ public shared class Prob {
             return
         }
         var m = Double.NegativeInfinity
-        var hasNaN = false
         for i in 0 ... n {
-            let scaled = x[i] / temperature
-            dest[i] = scaled
-            if Double.IsNaN(scaled) {
-                hasNaN = true
-            } else if scaled > m {
-                m = scaled
-            }
+            m = Math.Max(m, x[i])
         }
-        if hasNaN {
+        if !Double.IsFinite(m) {
             for i in 0 ... n {
-                dest[i] = Double.NaN
-            }
-            return
-        }
-        if Double.IsNegativeInfinity(m) || Double.IsPositiveInfinity(m) {
-            for i in 0 ... n {
-                dest[i] = Math.Exp(dest[i] - m)
+                dest[i] = Math.Exp(x[i] - m)
             }
             return
         }
         var sum = 0.0
         for i in 0 ... n {
-            let e = Math.Exp(dest[i] - m)
+            let e = Math.Exp(ScaledGap(x[i], m, temperature))
             dest[i] = e
             sum += e
         }
@@ -74,10 +113,10 @@ public shared class Prob {
     }
 
     public func LogSoftmax(x[]float64)[]float64 {
-        let lse = LogSumExp(x)
+        let (m, logSum) = LogNormalizer(x, x.Length)
         let r = [x.Length]float64
         for i in 0 ... x.Length {
-            r[i] = x[i] - lse
+            r[i] = (x[i] - m) - logSum
         }
         return r
     }
@@ -182,7 +221,8 @@ public shared class Prob {
 
     // Cross-entropy of softmax(logits) against an integer target.
     public func CrossEntropy(logits[]float64, target int32) float64 {
-        return LogSumExp(logits) - logits[target]
+        let (m, logSum) = LogNormalizer(logits, logits.Length)
+        return (m - logits[target]) + logSum
     }
 
     public func ArgMax(x[]float64) int32 {
@@ -200,10 +240,35 @@ public shared class Prob {
 
     public func Mean(x[]float64) float64 {
         var s = 0.0
+        var positive = false
+        var negative = false
         for v in x {
             s += v
+            positive = positive || v > 0.0
+            negative = negative || v < 0.0
         }
-        // Preserve the reference summation order unless intermediate values overflow.
+        if positive && negative {
+            let scale = MaxMagnitude(x)
+            if Double.IsFinite(scale) {
+                // Reserve enough headroom for a same-sign prefix without shrinking ordinary data.
+                let shift = if scale > Double.MaxValue / float64(x.Length) {
+                    Math.ILogB(float64(x.Length - 1)) + 1
+                } else {
+                    0
+                }
+                let sum = PartialSum()
+                for v in x {
+                    sum.Add(
+                        if shift == 0 {
+                            v
+                        } else {
+                            Math.ScaleB(v, -shift)
+                        }
+                    )
+                }
+                return sum.Total() / Math.ScaleB(float64(x.Length), -shift)
+            }
+        }
         if !Double.IsFinite(s) {
             let scale = MaxMagnitude(x)
             if Double.IsFinite(scale) && scale > 0 {

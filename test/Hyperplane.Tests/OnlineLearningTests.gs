@@ -164,6 +164,21 @@ public class OnlineLearningTests {
     }
 
     @Fact
+    public func OffPolicyRetainsNestedCancellationInEitherOrder() {
+        let rewards = []float64{1e100, 1e60, 1, -1e60, -1e100, 0, 0, 0}
+        let rows = [rewards.Length]LoggedOutcome
+        for i, reward in rewards {
+            rows[i] = LoggedOutcome("a", 1, reward, 1)
+        }
+        for _ in 0 ... 2 {
+            let estimate = OffPolicy.Estimate(rows)
+            Assert.Equal(0.125, estimate.Ips)
+            Assert.Equal(0.125, estimate.Snips)
+            Array.Reverse(rows)
+        }
+    }
+
+    @Fact
     public func OffPolicyDistinguishesZeroFromUnderflow() {
         let zero = OffPolicy.Estimate([]LoggedOutcome{LoggedOutcome("a", 1.0, 0.0, 1.0)})
         Assert.Equal(0.0, zero.Ips)
