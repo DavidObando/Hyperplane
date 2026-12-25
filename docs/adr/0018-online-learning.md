@@ -16,6 +16,17 @@ Use single-writer, constant-rate softmax SGD over unit vectors with a fixed labe
 
 Estimate IPS, self-normalized IPS and effective sample size separately from sampled action propensities and observed outcomes. Reject detectable support violations. Monitor input drift via an explicitly tested rolling window against a fixed reference using the existing permutation MMD test. Keep all three operations in managed G#.
 
+### 2026-12-24 refinement: off-policy arithmetic
+
+The [weight-ratio](https://github.com/DavidObando/Hyperplane/pull/115#discussion_r5051190522) and
+[reward-sum](https://github.com/DavidObando/Hyperplane/pull/115#discussion_r5051190550) cases show why
+normalizing weights alone is insufficient. Keep that normalization for effective sample size. For IPS
+and SNIPS, first find the largest combined binary exponent of a nonzero weight and reward. Accumulate
+the scaled products with compensation in a second pass, then divide before restoring the exponent.
+This costs a second traversal but no per-row storage. Reject unrepresentable estimates and mixed-sign
+sums where a scaled product disappears instead of silently reporting zero. See the
+[regression tests](../../test/Hyperplane.Tests/OnlineLearningTests.gs).
+
 ## Consequences
 
 Training memory is independent of stream length. Existing readers of linear families can score checkpoints. Serving changes only on commit, and callers own synchronization, input offsets and deployment criteria. SGD is order-sensitive. A checksum is not authentication. Sampled actions cannot establish full policy support, and repeated drift tests require a caller-defined false-alarm policy.

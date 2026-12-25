@@ -130,6 +130,57 @@ public class OnlineLearningTests {
     }
 
     @Fact
+    public func OffPolicyKeepsSmallWeightsWithLargeRewardsInEitherOrder() {
+        let small = LoggedOutcome("a", 0.5, 1e200, 5e-201)
+        let large = LoggedOutcome("b", 1e-200, 0.0, 1.0)
+        for rows in[][]LoggedOutcome{[]LoggedOutcome{small, large}, []LoggedOutcome{large, small}} {
+            let estimate = OffPolicy.Estimate(rows)
+            Assert.Equal(0.5, estimate.Ips, 14)
+            Assert.Equal(1.0, estimate.Snips / 1e-200, 14)
+            Assert.Equal(1.0, estimate.EffectiveSampleSize)
+        }
+    }
+
+    @Fact
+    public func OffPolicyAveragesBeforeRestoringTheRewardScale() {
+        let large = LoggedOutcome("a", 1.0, 1e308, 1.0)
+        let estimate = OffPolicy.Estimate([]LoggedOutcome{large, large})
+        Assert.Equal(1e308, estimate.Ips)
+        Assert.Equal(1e308, estimate.Snips)
+        Assert.Equal(2.0, estimate.EffectiveSampleSize)
+    }
+
+    @Fact
+    public func OffPolicyPreservesResidualsAfterLargeSignedCancellation() {
+        let positive = LoggedOutcome("a", 0.5, 1e308, 1.0)
+        let negative = LoggedOutcome("b", 0.5, -1e308, 1.0)
+        let residual = LoggedOutcome("c", 1.0, 3.0, 1.0)
+        let estimate = OffPolicy.Estimate([]LoggedOutcome{positive, residual, negative})
+        Assert.Equal(1.0, estimate.Ips, 14)
+        Assert.Equal(0.6, estimate.Snips, 14)
+        let cancelled = OffPolicy.Estimate([]LoggedOutcome{negative, positive})
+        Assert.Equal(0.0, cancelled.Ips)
+        Assert.Equal(0.0, cancelled.Snips)
+    }
+
+    @Fact
+    public func OffPolicyDistinguishesZeroFromUnderflow() {
+        let zero = OffPolicy.Estimate([]LoggedOutcome{LoggedOutcome("a", 1.0, 0.0, 1.0)})
+        Assert.Equal(0.0, zero.Ips)
+        Assert.Equal(0.0, zero.Snips)
+        let tiny = LoggedOutcome("a", 1.0, Double.Epsilon, 1.0)
+        Assert.Equal(Double.Epsilon, OffPolicy.Estimate([]LoggedOutcome{tiny}).Ips)
+        Assert.Throws[ArgumentException](
+            () -> OffPolicy.Estimate([]LoggedOutcome{LoggedOutcome("a", 0.5, Double.Epsilon, 0.25)})
+        )
+        Assert.Throws[ArgumentException](
+            () -> OffPolicy.Estimate(
+                []LoggedOutcome{LoggedOutcome("a", 1.0, 1e308, 1.0), tiny, LoggedOutcome("b", 1.0, -1e308, 1.0)}
+            )
+        )
+    }
+
+    @Fact
     public func RejectsInvalidOrUnsupportedPolicyEstimates() {
         Assert.Throws[ArgumentException](() -> OffPolicy.Estimate([]LoggedOutcome{}))
         Assert.Throws[ArgumentException](() -> LoggedOutcome.FromAnswer(JsonObject(), 1.0, _ -> 0.5))

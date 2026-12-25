@@ -69,6 +69,8 @@ let estimate = OffPolicy.Estimate([]LoggedOutcome{
 
 Zero target probability still counts in the IPS denominator. There is no clipping or sign change for costs. `Estimate` rejects nonfinite inputs/results, invalid probabilities, zero logging propensity, a target disagreeing with a deterministic logger, and empty or all-zero-weight samples.
 
+IPS and SNIPS scale weighted rewards separately from the weights used for effective sample size. For example, two unit-weight rewards of `1e308` average to `1e308` even though their sum would overflow. `Estimate` throws `ArgumentException` if a nonzero result would round to zero or if scaling would discard a nonzero term in a sum with both signs. Exact cancellation still returns zero.
+
 **Check overlap before estimating.** Every action the target may take must have positive logging probability in that context. Observed actions alone cannot prove this. Use representative logs with complete outcomes and a target fixed independently of those outcomes. Large maximum weights or low effective sample size indicate unstable estimates, not confidence bounds.
 
 ## Monitor a bounded window
