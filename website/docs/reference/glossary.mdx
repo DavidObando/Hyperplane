@@ -1,0 +1,77 @@
+---
+title: Glossary
+sidebar_label: Glossary
+description: Short definitions of the terms used by Hyperplane and Cider, each linked to the page that teaches it.
+---
+
+Each entry links to the page that explains the term in use. Where the two libraries use one word differently, the entry says so.
+
+**Abstain.** To answer `none` in place of one of your options, because `none` scored highest or no option reached the threshold. [Decide](../hyperplane/decide.mdx)
+
+**Calibrated.** Said of confidences that match how often answers are right, checked on held-out data. Hyperplane sets `Calibrated` to true only when a fitted calibration passes its report criteria. [Calibrate](../hyperplane/calibrate.mdx)
+
+**Checkpoint.** A saved point in a generation that you can return to. [Generate](../cider/generate.mdx)
+
+**Choice.** A question with named options and one answer. Both libraries have it. [Hyperplane](../hyperplane/decide.mdx), [Cider](../cider/decide.mdx)
+
+**Confidence.** A number from 0 to 1 that ranks how sure a scorer is. Hyperplane reports the largest probability, counting `none`. Cider rescales the largest probability so that chance is 0. The two cannot be compared. [Hybrid routing](../together/hybrid-routing.mdx#keep-the-two-confidences-separate)
+
+**Embedding.** A vector computed from text (or other content) so that similar content gives similar vectors. [Embed](../cider/embed.mdx)
+
+**Escalate.** To send an abstention from Hyperplane to a Cider model. [Hybrid routing](../together/hybrid-routing.mdx#when-it-escalates)
+
+**Family.** A small model fitted to your own labels or outcomes and registered under a name. [Learn](../hyperplane/learn.mdx)
+
+**GGUF.** The model file format that llama.cpp and Cider load. [Models and devices](../cider/models-and-devices.mdx)
+
+**Grammar.** Rules that limit which text a model may generate. A grammar controls the form of the output and cannot make its content correct. [Generate](../cider/generate.mdx)
+
+**Head.** The small scorer that turns a vector and a question into probabilities. `venn-1` is a trained head. The heuristic head uses fixed constants and needs no download. [Concepts](../hyperplane/concepts.mdx)
+
+**Held-out data.** Labeled examples kept away from fitting, so they give an honest check. [Calibrate](../hyperplane/calibrate.mdx)
+
+**Index.** A registered set of vectors with IDs that you can ask one question of, row by row. [Compare](../hyperplane/compare.mdx)
+
+**Label mass.** The share of a model's next-token probability that falls on the permitted answers. A low value means the model wanted to say something else. [Decide with a model](../cider/decide.mdx)
+
+**Logit.** A model's raw score for one possible answer or token, before scores are turned into probabilities. [Cider concepts](../cider/concepts.mdx)
+
+**`none`.** The answer that means no option fits. Treat it as a signal, since off-topic input can still land on an option. [Evidence](evidence.mdx#known-limitations)
+
+**Noul.** A yes/no style question, with a different result in each library. In Hyperplane it is an in-scope test: the answer is `in_scope` or `none`, based on the probability of `none`. In Cider it is the probability that a statement is true, returned as a number from 0 to 1. [Hyperplane](../hyperplane/decide.mdx), [Cider](../cider/decide.mdx)
+
+**Outcome.** What happened after an action, recorded as a number beside the case. [Remember](../hyperplane/remember.mdx)
+
+**Outcome store.** A collection of past cases, actions and outcomes that Hyperplane searches for similar situations. [Remember](../hyperplane/remember.mdx)
+
+**Packing.** Evaluating several texts in one native model call. Off by default. [Text to decisions](../together/text-to-decisions.mdx#batch-concurrent-reads-after-measuring)
+
+**Pooling.** How the vectors of a text's tokens become one vector for the whole text. [Embed](../cider/embed.mdx)
+
+**Prefix reuse.** Keeping the part of a prompt the model has already read, so the next question on the same text is faster. [Decide with a model](../cider/decide.mdx)
+
+**Profile.** The recorded identity of a reader: its name, revision, dimensions and prompt. Vectors from different profiles must not be mixed. [Text to decisions](../together/text-to-decisions.mdx#keep-vectors-from-different-readers-apart)
+
+**Propensity.** The probability with which a policy picked the action it took. You need it to evaluate a different policy from the same log. [Remember](../hyperplane/remember.mdx)
+
+**Quantization.** Storing model weights with fewer bits to save memory. It changes results slightly. [Models and devices](../cider/models-and-devices.mdx)
+
+**Reader.** The embedding model that turns text into vectors for Hyperplane. [Text to decisions](../together/text-to-decisions.mdx)
+
+**Rollback.** Returning a generation to a checkpoint and trying a different continuation. [Generate](../cider/generate.mdx)
+
+**Score.** A question answered on an ordered scale, reported as an expected value over the levels. [Hyperplane](../hyperplane/decide.mdx), [Cider](../cider/decide.mdx)
+
+**State.** The content being decided about: a vector in Hyperplane, a text or messages in Cider. [Concepts](../hyperplane/concepts.mdx)
+
+**Support.** The number of nearby past cases behind an option's average outcome. [Remember](../hyperplane/remember.mdx)
+
+**System One.** The name Cider uses for decisions read from a model's probabilities in one pass, without generating text. [Cider concepts](../cider/concepts.mdx)
+
+**Threshold.** The lowest probability you accept before Hyperplane answers `none`. [Hybrid routing](../together/hybrid-routing.mdx#pick-the-threshold-with-held-out-tickets)
+
+**Vector.** A fixed-length list of numbers. [Concepts](../hyperplane/concepts.mdx)
+
+**Vector decision model.** A small model that answers questions about vectors. The term comes from [Venn](https://github.com/markrussinovich/venn-vdm). [Concepts](../hyperplane/concepts.mdx)
+
+**venn-1.** Venn's published head, together with the profile of the reader it was trained on: EmbeddingGemma 2 at a pinned revision. [Text to decisions](../together/text-to-decisions.mdx#claim-venn-1-only-after-checking)

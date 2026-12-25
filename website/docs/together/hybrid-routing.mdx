@@ -1,0 +1,258 @@
+---
+title: Ask a model only when the vectors are unsure
+sidebar_label: Hybrid routing
+description: HybridRouter decides over vectors first and sends only abstentions, with a short list of options, to a Cider model.
+---
+
+`HybridRouter` scores every route with Hyperplane and accepts the answer when it clears your threshold. When Hyperplane abstains, the router sends the text and a short list of the best routes to a Cider model. You pay for a model decision only on the unclear cases.
+
+Try the **Mixed signals** ticket, then lower the threshold until the model is no longer asked:
+
+<RoutingLab />
+
+## Route two tickets without a model
+
+This program runs as is. A keyword reader stands in for an embedding model, and `DeterministicLogitBackend` returns scripted scores in place of a language model.
+
+<Tabs groupId="language">
+<TabItem value="csharp" label="C#">
+
+```csharp run
+using Cider;
+using Hyperplane;
+using Hyperplane.Cider;
+
+var scripted = new DeterministicLogitBackend();
+scripted.SetQuestionLogits("choice", new() { ["billing"] = 1, ["support"] = 4, ["account"] = 0 });
+var fallback = new DecisionClient(scripted, "scripted");
+var vectors = new DecisionService(embedder: new KeywordReader());
+var router = new HybridRouter(vectors, fallback, "Which team should handle this ticket first?", [
+    new RouteOption("billing", "Duplicate charge, invoice, refund"),
+    new RouteOption("support", "API error, outage"),
+    new RouteOption("account", "Password reset, cannot log in")
+], shortlistSize: 2);
+
+foreach (var text in new[] { "I was charged twice.", "An API error follows each duplicate charge." })
+{
+    var state = vectors.Embed([text])[0];
+    var route = await router.RouteAsync(text, state, threshold: 0.8);
+    Console.WriteLine($"{route.Label}: escalated {route.Escalated}, vector answer {route.VectorAnswer.Answer}");
+    Console.WriteLine($"  shortlist {string.Join(", ", route.Shortlist)}");
+}
+
+sealed class KeywordReader : IEmbedder
+{
+    private static readonly string[] Words = ["charge", "error", "password"];
+    public EmbedderProfile Profile { get; } = new("experimental:keywords", "demo", new string('1', 40), 3, "none");
+
+    public float[][] Embed(string[] texts, CancellationToken cancellationToken = default)
+    {
+        return texts.Select(text => Words.Select(word =>
+            text.Contains(word, StringComparison.OrdinalIgnoreCase) ? 1f : 0.1f).ToArray()).ToArray();
+    }
+}
+```
+
+</TabItem>
+<TabItem value="gsharp" label="G#">
+
+```gsharp run
+import Cider
+import Hyperplane
+import Hyperplane.Cider
+import System.Linq
+import System.Threading
+
+let scripted = DeterministicLogitBackend()
+scripted.SetQuestionLogits("choice", map[string, float64]{"billing": 1.0, "support": 4.0, "account": 0.0})
+let fallback = DecisionClient(scripted, "scripted")
+let vectors = DecisionService(embedder: KeywordReader())
+let router = HybridRouter(vectors, fallback, "Which team should handle this ticket first?", []RouteOption{
+    RouteOption("billing", "Duplicate charge, invoice, refund"),
+    RouteOption("support", "API error, outage"),
+    RouteOption("account", "Password reset, cannot log in")
+}, shortlistSize: 2)
+
+for text in []string{"I was charged twice.", "An API error follows each duplicate charge."} {
+    let state = vectors.Embed([]string{text})[0]
+    let route = await router.RouteAsync(text, state, threshold: 0.8)
+    Console.WriteLine("${route.Label}: escalated ${route.Escalated}, vector answer ${route.VectorAnswer.Answer}")
+    Console.WriteLine("  shortlist ${String.Join(", ", route.Shortlist)}")
+}
+
+class KeywordReader : IEmbedder {
+    private let words []string = []string{"charge", "error", "password"}
+    public prop Profile EmbedderProfile -> EmbedderProfile("experimental:keywords", "demo", String('1', 40), 3, "none")
+
+    public func Embed(texts []string, cancellationToken CancellationToken = default(CancellationToken)) [][]float32 {
+        return texts.Select(text -> words.Select(word ->
+            if text.Contains(word, StringComparison.OrdinalIgnoreCase) { 1.0F } else { 0.1F }).ToArray()).ToArray()
+    }
+}
+```
+
+</TabItem>
+</Tabs>
+
+```text title="Output"
+billing: escalated False, vector answer billing
+  shortlist billing, support
+support: escalated True, vector answer none
+  shortlist billing, support
+```
+
+The first ticket matches billing alone. The second matches billing and support equally, so neither reaches 0.8 and the scripted model picks between the two.
+
+The router embeds the instructions and the route descriptions once, in its constructor. You embed the ticket yourself and pass both the text and its vector, which leaves you holding the vector you need to [record the outcome](../hyperplane/remember.mdx) later.
+
+## Use a real model
+
+One `LlamaCppBackend` can serve as both the reader and the fallback. The router borrows the services you give it, so dispose the backend yourself after the last call.
+
+<Tabs groupId="language">
+<TabItem value="csharp" label="C#">
+
+```csharp model
+using Cider;
+using Cider.Native;
+using Hyperplane;
+using Hyperplane.Cider;
+
+using var backend = new LlamaCppBackend("qwen3:0.6b");
+using var reader = new CiderEmbedder(backend);
+var vectors = new DecisionService(embedder: reader);
+var fallback = new DecisionClient(backend, "qwen3:0.6b");
+var router = new HybridRouter(vectors, fallback, "Which team should handle this ticket first?", [
+    new RouteOption("billing", "Duplicate charge, invoice, payment, refund"),
+    new RouteOption("support", "API error, webhook failure, outage, service down"),
+    new RouteOption("account", "Account access, password reset, cannot log in")
+], shortlistSize: 2);
+
+foreach (var text in new[] { "I was charged twice on invoice #912.", "The payment webhook fails after a duplicate charge." })
+{
+    var state = vectors.Embed([text])[0];
+    var route = await router.RouteAsync(text, state, threshold: 0.8);
+    Console.WriteLine($"{route.Label}: escalated {route.Escalated}, vector confidence {route.VectorAnswer.Confidence:F2}, fallback {route.FallbackConfidence:F2}");
+}
+```
+
+</TabItem>
+<TabItem value="gsharp" label="G#">
+
+```gsharp model
+import Cider
+import Cider.Native
+import Hyperplane
+import Hyperplane.Cider
+
+using let backend = LlamaCppBackend("qwen3:0.6b")
+using let reader = CiderEmbedder(backend)
+let vectors = DecisionService(embedder: reader)
+let fallback = DecisionClient(backend, "qwen3:0.6b")
+let router = HybridRouter(vectors, fallback, "Which team should handle this ticket first?", []RouteOption{
+    RouteOption("billing", "Duplicate charge, invoice, payment, refund"),
+    RouteOption("support", "API error, webhook failure, outage, service down"),
+    RouteOption("account", "Account access, password reset, cannot log in")
+}, shortlistSize: 2)
+
+for text in []string{"I was charged twice on invoice #912.", "The payment webhook fails after a duplicate charge."} {
+    let state = vectors.Embed([]string{text})[0]
+    let route = await router.RouteAsync(text, state, threshold: 0.8)
+    Console.WriteLine("${route.Label}: escalated ${route.Escalated}, vector confidence ${route.VectorAnswer.Confidence:F2}, fallback ${route.FallbackConfidence:F2}")
+}
+```
+
+</TabItem>
+</Tabs>
+
+```text title="One run with qwen3:0.6b on an Apple M5 Max"
+billing: escalated False, vector confidence 0.83, fallback
+support: escalated True, vector confidence 0.43, fallback 1.00
+```
+
+## When it escalates
+
+The router escalates exactly when the vector decision abstains:
+
+- `none` has the highest probability, or
+- the best route's probability is below `threshold`.
+
+The short list holds the top `shortlistSize` routes by vector probability (3 by default, at least 2). A route that misses the list cannot be chosen by the model, so a larger list protects against a poor vector ranking and costs a longer prompt.
+
+`HybridRoute` keeps the evidence from both stages:
+
+| Member | Meaning |
+| --- | --- |
+| `Label` | The chosen route |
+| `VectorAnswer` | The full `VectorDecision`, including every probability. Its `Answer` is `none` after an escalation. |
+| `Shortlist` | Best routes by vector probability, highest first. Filled in even without an escalation. |
+| `FallbackConfidence` | The model's confidence, or null when the model was not asked |
+| `Escalated` | True when `FallbackConfidence` has a value |
+
+## Keep the two confidences separate
+
+:::warning
+Do not average, multiply or compare `VectorAnswer.Confidence` and `FallbackConfidence`. They measure different things on different scales.
+:::
+
+Hyperplane's confidence is the largest probability over all routes plus `none`. Cider's is rescaled so that chance is 0: with `n` options and top probability `p` it is `(n * p - 1) / (n - 1)`. A model that splits a two-route short list 75/25 reports 0.5. The two also answer different questions, since the model sees only the short list and has no `none` option. Neither is calibrated by default.
+
+Log both, and choose a rule for each from your own data.
+
+## Pick the threshold with held-out tickets
+
+Label some tickets that you did not use to write the descriptions or fit anything. Then run the whole router at several thresholds and count. This continues the real-model program above:
+
+```csharp model continues
+(string Text, string Team)[] heldOut =
+[
+    ("My card was billed two times this month.", "billing"),
+    ("Please send a corrected invoice.", "billing"),
+    ("I want my money back.", "billing"),
+    ("Requests to the API time out.", "support"),
+    ("Your status page says everything is down.", "support"),
+    ("The export button does nothing.", "support"),
+    ("I forgot my password.", "account"),
+    ("Two-factor codes never arrive.", "account"),
+    ("Please change the email I sign in with.", "account")
+];
+foreach (var threshold in new[] { 0.0, 0.5, 0.7, 0.9 })
+{
+    int right = 0, escalated = 0;
+    foreach (var (text, team) in heldOut)
+    {
+        var state = vectors.Embed([text])[0];
+        var route = await router.RouteAsync(text, state, threshold);
+        if (route.Label == team) right++;
+        if (route.Escalated) escalated++;
+    }
+    Console.WriteLine($"threshold {threshold:F1}: {right} of {heldOut.Length} right, {escalated} sent to the model");
+}
+```
+
+```text title="One run with qwen3:0.6b on an Apple M5 Max"
+threshold 0.0: 7 of 9 right, 1 sent to the model
+threshold 0.5: 7 of 9 right, 3 sent to the model
+threshold 0.7: 8 of 9 right, 6 sent to the model
+threshold 0.9: 7 of 9 right, 9 sent to the model
+```
+
+Sending every ticket to the model was no more accurate here than sending one. These nine hand-written tickets show the mechanics and are far too few to choose a threshold. Use enough labeled tickets that one more mistake would not change your choice, and keep a final set aside to check the threshold you pick. Repeat the sweep when you change the model, its quantization, the descriptions or the short list size.
+
+## Plan for failures
+
+A model that fails or gives an unusable answer never turns into a guess. `RouteAsync` throws, and your code decides what to do:
+
+| Exception | Cause |
+| --- | --- |
+| `ContractError` with code `fallback_answer` | The model's answer is missing or outside the short list |
+| `LowLabelMassException` | The model put less than 10% of its probability on the permitted labels (`MinLabelMass`) |
+| `StateTooLargeException` | The prompt does not fit the model's context |
+| `DecisionDeadlineExceededException` | You set a timeout on the client's `DefaultOptions` and it passed |
+| `OperationCanceledException` | You canceled the token |
+
+Send these tickets to a person or a default queue. The router never runs a tool or acts on a route.
+
+## Next
+
+[Dispatch](dispatch.mdx) adds memory and generated arguments to this router in a small web app.

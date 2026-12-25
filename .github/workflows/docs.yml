@@ -1,29 +1,80 @@
-name: Publish shared documentation
+name: Docs site
 
-on: workflow_dispatch
+# Builds website/ (Docusaurus) and publishes it to GitHub Pages from main.
+# Requires Settings > Pages > Build and deployment > Source = "GitHub Actions".
+# With "Deploy from a branch", GitHub renders README.md over this site on every push.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: pages
-  cancel-in-progress: false
+  group: docs-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  deploy:
-    if: github.ref == 'refs/heads/main'
+  build:
     runs-on: ubuntu-latest
+    env:
+      NBGV_SetCloudBuildVersionVars: false
+      CiderUseBundledLlamaRuntime: 'false'
+    steps:
+      - name: Configure Git for SHA-256 repository checkout
+        run: sudo git config --system init.defaultObjectFormat sha256
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+      - name: Check README G# highlighting
+        run: python3 scripts/highlight_gsharp.py --check
+      - name: Compile and run documentation samples
+        run: python3 website/tests/verify_samples.py
+      - name: Install
+        working-directory: website
+        run: npm ci
+      - name: Check types and widget arithmetic
+        working-directory: website
+        run: npm run typecheck && npm test
+      - name: Build, failing on broken links and anchors
+        working-directory: website
+        run: npm run build
+      - name: Check pages, widgets and accessibility
+        working-directory: website
+        run: npx playwright install --with-deps chromium && npm run test:browser
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: website-browser-results
+          path: website/playwright-report
+          retention-days: 14
+      - uses: actions/upload-pages-artifact@v4
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        with:
+          path: website/build
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - run: sudo git config --system init.defaultObjectFormat sha256
-      - uses: actions/checkout@v5
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: docs/site
       - id: deployment
         uses: actions/deploy-pages@v4

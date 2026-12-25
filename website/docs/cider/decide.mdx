@@ -1,0 +1,189 @@
+---
+title: Decide between known answers
+sidebar_label: Decide
+description: Ask Choice, Score and Noul questions with DecisionClient, reuse the shared prompt, set deadlines and calibrate confidence.
+---
+
+`DecisionClient` asks a model a question whose answers you already know and returns a probability for each one. Use it to route, grade or check text without generating any.
+
+## Choose the kind of question
+
+| Kind | Ask it for | Read |
+| --- | --- | --- |
+| `Choice` | One of up to 255 named options | `SelectedChoice`, `ChoiceProbabilities` |
+| `Score` | A position on an ordered scale of up to 50 levels | `ScoreValue`, the probability-weighted level, starting at 0 |
+| `Noul` | Whether a statement holds | `NoulValue`, the probability of yes |
+
+`DecideChoice`, `DecideScore` and `DecideNoul` ask one question about one text. To ask several, build a `DecisionRequest`.
+
+## Ask several questions about one state
+
+The *state* is the text the questions are about. This request routes a ticket, rates it and checks for a refund request:
+
+<Tabs groupId="language">
+<TabItem value="csharp" label="C#">
+
+```csharp model
+using Cider;
+using Cider.Native;
+
+using var backend = new LlamaCppBackend("qwen3:0.6b");
+var client = new DecisionClient(backend, "qwen3:0.6b");
+var options = new DecisionOptions
+{
+    Policy = PromptPolicy.StateFirstV1,
+    FenceNonce = CanonicalJson.GenerateFenceNonce()
+};
+var ticket = "I was charged twice on invoice #912 and month end is tomorrow. Please refund the duplicate.";
+
+var request = DecisionRequest.Create("qwen3:0.6b", ticket,
+    new NamedQuestion("team", Question.Choice("Which team should handle this ticket?",
+        new ChoiceOption("billing", "Invoices, duplicate charges, and refunds"),
+        new ChoiceOption("technical", "API errors and outages"))),
+    new NamedQuestion("urgency", Question.Score("How urgent is this request?",
+        "Routine", "Time-sensitive", "Critical")),
+    new NamedQuestion("refund", Question.Noul("Is the customer asking for a refund?")));
+request.Options = options;
+
+var response = client.Decide(request);
+Console.WriteLine($"team: {response.GetAnswer("team")!.SelectedChoice}");
+Console.WriteLine($"urgency: {response.GetAnswer("urgency")!.ScoreValue:F2} of 2");
+Console.WriteLine($"refund: {response.GetAnswer("refund")!.NoulValue:F2}");
+Console.WriteLine($"tokens: {response.Usage.InputTokens} in, {response.Usage.CachedTokens} reused");
+```
+
+</TabItem>
+<TabItem value="gsharp" label="G#">
+
+```gsharp model
+import Cider
+import Cider.Native
+
+using let backend = LlamaCppBackend("qwen3:0.6b")
+let client = DecisionClient(backend, "qwen3:0.6b")
+let options = DecisionOptions() {
+    Policy = PromptPolicy.StateFirstV1,
+    FenceNonce = CanonicalJson.GenerateFenceNonce()
+}
+let ticket = "I was charged twice on invoice #912 and month end is tomorrow. Please refund the duplicate."
+
+let request = DecisionRequest.Create("qwen3:0.6b", ticket,
+    NamedQuestion("team", Question.Choice("Which team should handle this ticket?",
+        ChoiceOption("billing", "Invoices, duplicate charges, and refunds"),
+        ChoiceOption("technical", "API errors and outages"))),
+    NamedQuestion("urgency", Question.Score("How urgent is this request?",
+        "Routine", "Time-sensitive", "Critical")),
+    NamedQuestion("refund", Question.Noul("Is the customer asking for a refund?")))
+request.Options = options
+
+let response = client.Decide(request)
+Console.WriteLine("team: ${response.GetAnswer("team")!!.SelectedChoice}")
+Console.WriteLine("urgency: ${response.GetAnswer("urgency")!!.ScoreValue:F2} of 2")
+Console.WriteLine("refund: ${response.GetAnswer("refund")!!.NoulValue:F2}")
+Console.WriteLine("tokens: ${response.Usage.InputTokens} in, ${response.Usage.CachedTokens} reused")
+```
+
+</TabItem>
+</Tabs>
+
+```text title="One run with qwen3:0.6b on an Apple M5 Max"
+team: billing
+urgency: 1.15 of 2
+refund: 0.98
+tokens: 1298 in, 544 reused
+```
+
+Your numbers will vary a little between runs, because the fence name is random. `Decide(request)` uses `request.Options`. `client.DefaultOptions` applies only to the one-question shortcuts.
+
+### Reuse the prompt the questions share
+
+The backend evaluates the shared start of the prompt once, then continues it for each question. `Policy` decides how much is shared:
+
+- `PromptStructureV1`, the default, lists every question before the state. Reuse of the state ends when the questions change, and one question's wording can affect another's answer.
+- `StateFirstV1` puts the state first and each question after it. A later request about the same state reuses it even when the questions differ.
+
+A follow-up on the same ticket shows the second case:
+
+```csharp model continues
+var followUp = DecisionRequest.Create("qwen3:0.6b", ticket,
+    new NamedQuestion("deadline", Question.Noul("Does the customer mention a deadline?")));
+followUp.Options = options;
+
+var second = client.Decide(followUp);
+Console.WriteLine($"follow-up: {second.Usage.InputTokens} in, {second.Usage.CachedTokens} reused");
+```
+
+```text title="One run with qwen3:0.6b on an Apple M5 Max"
+follow-up: 410 in, 272 reused
+```
+
+:::warning[Fence text you do not control]
+`FenceNonce` wraps the state in a tag with a random name, so text inside it cannot close the state and start new instructions. In-process it is off unless you set it. Keep one generated value for as long as you want reuse: `"auto"` draws a new one per request, which ends reuse at the fence. A fence does not stop the model from being persuaded by what the text says.
+:::
+
+## Read confidence before you act on it
+
+For a `Choice` with *n* options and top probability *p*, `Confidence` is `(n * p - 1) / (n - 1)`: 0 when the options are tied, 1 when one has all the probability. `TopProbability` is *p* itself.
+
+Move the scores below. Raise all three answers by the same amount and their probabilities stay put, because only the gaps matter. Then raise the score for "The": the readout ignores it.
+
+<LogitReadout />
+
+Ignored tokens still count in *label mass*, the share of all next-token probability that fell on permitted labels. Below `MinLabelMass` (0.10 by default), `Decide` throws `LowLabelMassException` instead of returning an answer.
+
+Confidence is not accuracy. In one run, qwen3:0.6b sent "Your outage cost us a day. We want a credit on our next invoice." to `technical` instead of `billing` with probability 0.999. In [Cider's 56-item evaluation](https://github.com/DavidObando/Cider/blob/main/docs/BENCHMARKS.md#43-honest-quality-takeaways-for-integrators), the stock Qwen3 0.6B and Llama 3.2 1B models did much better on four-way `Choice` than on yes/no `Noul` checks. Test your own questions before a threshold triggers anything.
+
+Models can also favor an answer because of its position. `Permutations = 2` asks with the options in forward and reversed order and averages the two, which doubles the evaluations per question.
+
+## Stop a slow or oversized decision
+
+`TryDecideAsync` returns a status instead of throwing, which suits a caller with a fallback:
+
+```csharp model continues
+using var stop = new CancellationTokenSource();
+var outcome = await client.TryDecideAsync(request, TimeSpan.FromSeconds(2), stop.Token);
+var route = outcome.IsSuccess ? outcome.Response!.GetAnswer("team")!.SelectedChoice : "manual-review";
+Console.WriteLine($"{outcome.Status}: {route}");
+```
+
+`Status` is `Succeeded`, `Cancelled`, `DeadlineExceeded`, `NoAnswer` (low label mass), `StateTooLarge` or `Failed`. With `LlamaCppBackend`, cancellation and deadlines also interrupt native evaluation. You can set `Timeout` or `Deadline` on the options too; the earliest limit wins.
+
+The prompt must fit the context window, 8,192 tokens by default for `LlamaCppBackend`. `client.CountPromptTokens(request)` measures it first. A state that is too long is rejected unless you choose what to drop:
+
+```csharp model continues
+var limited = options.Clone();
+limited.StateTruncation = StateTruncationPolicy.KeepHeadAndTail;
+limited.MaxContextTokens = 800;
+var longRequest = DecisionRequest.Create("qwen3:0.6b", string.Join("\n", Enumerable.Repeat(ticket, 40)),
+    new NamedQuestion("refund", Question.Noul("Is the customer asking for a refund?")));
+longRequest.Options = limited;
+
+var budget = client.Decide(longRequest).StateBudget;
+Console.WriteLine($"state tokens: {budget.StateTokensUsed} used, {budget.StateTokensDropped} dropped");
+```
+
+```text title="One run with qwen3:0.6b on an Apple M5 Max"
+state tokens: 408 used, 470 dropped
+```
+
+Truncation cuts only the state, never your question. Check `StateBudget.StateTruncated` before trusting an answer that may depend on the missing part.
+
+## Calibrate before you automate
+
+Calibration fits a temperature for each question from labeled examples, so that probabilities follow how often the model is right on data like yours. It also suggests a threshold.
+
+1. Collect labeled states for each question id, and keep some aside for testing.
+2. Fit with `CalibrationWorkflow.Fit(client, examples, fitOptions)`, which returns a `CalibrationProfile`. Set `Policy` and `FenceNonce` on `fitOptions` as you will in production.
+3. Save it with `profile.SaveToFile(path)`.
+4. Load it at startup with `client.LoadCalibration(path)`. A profile fitted for other weights throws `CalibrationMismatchException` on load; one for another prompt layout or policy throws when you ask.
+
+:::note[Compare the suggested threshold with TopProbability]
+`SuggestedConfidenceThreshold` is chosen from `Answer.TopProbability`, not `Answer.Confidence`. It is `null` when no threshold reached the target accuracy, and it describes the examples you fitted on.
+:::
+
+A calibrated request with several questions needs `StateFirstV1`; the default policy is rejected. `cider-server calibrate` runs the same workflow from a JSONL file. [ADR-0018](https://github.com/DavidObando/Cider/blob/main/docs/adr/0018-packaged-calibration-workflow-and-file-format.md) defines the file format and the checks.
+
+## Next
+
+- [Generate text under constraints](./generate.mdx) when the answer is not a known set.
+- [Combine rules, vectors and a model](../together/hybrid-routing.mdx) to call the model only for hard cases.

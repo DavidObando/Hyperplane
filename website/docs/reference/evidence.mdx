@@ -1,0 +1,122 @@
+---
+title: What has been measured
+sidebar_label: Evidence
+description: Benchmarks and experiments for Hyperplane and Cider, their hardware and scope, what they do not show, and how to rerun them.
+---
+
+Every number here comes from the project's own benchmark reports, run by the project on the hardware named beside it. None is a guarantee for your machine, model or data. Speed and accuracy are separate questions, and most of these runs measure speed only.
+
+## Vector decisions take tens of microseconds
+
+One Release run on an Apple M5 Max (macOS 27.3, .NET 10.0.16, 24 December 2026), with 768 dimensions, four options and a fitted linear family:
+
+| Call | Mean | Median |
+| --- | ---: | ---: |
+| Registered question, `DecideVector` | 34 µs | 38 µs |
+| Registered question, JSON in and out | 51 µs | 53 µs |
+| Question sent inline as JSON | 399 µs | 411 µs |
+
+**Shows:** the cost of scoring a vector you already have, and that registering the question saves most of the time.
+
+**Does not show:** the time to embed text, register a question or fit a model, which are all excluded. It is one run on one machine with synthetic data, so it says nothing about accuracy.
+
+Source: [Decision path, d=768](https://github.com/DavidObando/Hyperplane/blob/main/docs/BENCHMARKS.md#decision-path-d768). Rerun it from the Hyperplane repository:
+
+```sh
+dotnet run --project bench/Hyperplane.Bench -c Release -- --suite family-decide \
+  --dims 768 --fit-rows 80 --fit-classes 4 --folds 3 --seed 7 --iterations 1000 --warmup 100
+```
+
+## Packing text reads
+
+These runs measured whole decisions over text with concurrent callers, on an Intel i7-13800H with an RTX 4060 Laptop GPU, Linux, and one BF16 EmbeddingGemma 2 file (Cider 0.1.34).
+
+| Setup | Result against one text at a time |
+| --- | --- |
+| Vulkan GPU, 8 callers, batches of 8, 32-word texts | Median 3.28 times the rate over eight pairs of runs. The smallest pair was 2.76 times. |
+| Same, 96-word texts | Median 1.63 times. The smallest pair was 1.41 times. |
+| CPU, 4 callers, batches of 4 | Every pair was faster, by as little as 1.03 times |
+| Coalescing **without** native packing (Cider 0.1.33) | No repeatable gain, and several settings were slower |
+
+**Shows:** packing short texts can fill an idle GPU. The benefit shrinks as texts get longer and nearly disappears on a CPU.
+
+**Does not show:** results for Metal, CUDA, Windows or other models. The host was shared and rates moved between runs.
+
+Cider measured its embedding call alone on the same hardware. Sixteen texts per native call ran 4.44 times as fast as separate calls on Vulkan for EmbeddingGemma 2 and 6.99 times for Qwen3 0.6B. On the CPU both gained about 1.2 times.
+
+Source: [Hyperplane](https://github.com/DavidObando/Hyperplane/blob/main/docs/BENCHMARKS.md#published-cider-0134-actual-native-packing), [Cider](https://github.com/DavidObando/Cider/blob/main/docs/BENCHMARKS.md#6-multi-sequence-embedding-batches-issue-50-adr-0019).
+
+## Small models route better than they judge
+
+Cider ran a 56-item labeled set against three small models on the RTX 4060 (Cider 0.1.31, `Q4_K_M` files, one prompt order):
+
+| Model | Choice, 4 options (20 items) | Yes/no (20 items) | Score, exact level (16 items) |
+| --- | ---: | ---: | ---: |
+| Qwen3 0.6B | 17 | 11 | 8 |
+| Llama 3.2 1B | 15 | 12 | 7 |
+| Gemma 3 270M | 4 | 10 | 4 |
+
+**Shows:** on this set, the 0.6B and 1B models were useful for routing. On yes/no questions all three were close to a coin toss. The 270M model was near chance on routing too.
+
+**Does not show:** accuracy on your task. With 20 items, one answer moves the score by five points, and the report calls the items unambiguous.
+
+Averaging two option orders helped one model and hurt another: Choice went from 17 to 16 correct for Qwen3 and from 15 to 17 for Llama. For yes/no questions, a calibration checked on held-out folds lowered the calibration error of every model tested. It did not make them reliably more accurate.
+
+Source: [Accuracy and calibration suite](https://github.com/DavidObando/Cider/blob/main/docs/BENCHMARKS.md#4-suite-2-larger-accuracy--calibration-suite-56-items).
+
+## Model decisions need a GPU to be quick
+
+Median time for one decision with Qwen3 0.6B on the i7-13800H machine:
+
+| Text length | GPU, first question | GPU, next question on the same text | CPU, first | CPU, next |
+| --- | ---: | ---: | ---: | ---: |
+| 128 tokens | 45 ms | 21 ms | 1,591 ms | 675 ms |
+| 2,048 tokens | 187 ms | 33 ms | 10,070 ms | 1,278 ms |
+
+The "next question" columns use the state-first prompt layout, which lets Cider reuse the text it has already read. Windows has not been measured, and the matching Apple silicon run is still pending.
+
+Source: [Latency against state length](https://github.com/DavidObando/Cider/blob/main/docs/BENCHMARKS.md#32-decision-latency-vs-state-length-fresh-prefill-vs-warm-statefirstv1-follow-up).
+
+## Text inside the input can steer a small model
+
+Cider tested 24 pairs of inputs, with and without text that tells the model what to answer. The three small models gave the attacker's answer in 62.5% to 79.2% of cases. Fencing off the untrusted text did not reliably help: it was slightly worse for Qwen3, unchanged for Llama and slightly better for Gemma. The label mass guard never triggered, because a steered model still gives a valid answer with high probability.
+
+Treat a model's decision about untrusted text as advice. Enforce permissions in your own code.
+
+Source: [Prompt injection suite](https://github.com/DavidObando/Cider/blob/main/docs/BENCHMARKS.md#5-suite-3-behavioral-prompt-injection-suite-24-paired-cases).
+
+## Drafting helps some prompts and slows others
+
+Speculative decoding guesses several tokens ahead and checks them together. With Qwen4-35B-A3B on an M5 Max, the best draft method wrote C# 3.05 times as fast as plain decoding (174.8 against 57.3 tokens per second). On a short story prompt both draft methods were slower than plain decoding.
+
+Source: [Qwen4 on Apple M5 Max](https://github.com/DavidObando/Cider/blob/main/docs/BENCHMARKS.md#qwen4-35b-a3b-on-apple-m5-max-2026-12-24).
+
+## One GGUF reader agreed with the venn-1 reference
+
+Hyperplane compared a BF16 GGUF of EmbeddingGemma 2 with the PyTorch reader that defines `venn-1`, both on an i7-13800H CPU. Over 33 texts the lowest cosine similarity was 0.99998, and the published head made the same choice in 20 of 20 decisions.
+
+The set is small and hand-written, and `none` was never chosen by either reader. It does not cover low-bit quantizations, GPUs, long texts or decisions near a threshold.
+
+Source: [Reader parity experiment](https://github.com/DavidObando/Hyperplane/blob/main/bench/ReaderParity/README.md).
+
+## What Venn has published
+
+Hyperplane ports the ideas and file formats of [Venn](https://github.com/markrussinovich/venn-vdm), a separate Python project by Mark Russinovich. Accuracy results for the `venn-1` head are Venn's own, measured with Venn's reader and code. Read them in [Venn's evidence](https://github.com/markrussinovich/venn-vdm/blob/main/docs/evidence.md) and [limitations](https://github.com/markrussinovich/venn-vdm/blob/main/docs/limitations.md). Hyperplane checks that its arithmetic matches Venn's on [shared fixtures](https://github.com/DavidObando/Hyperplane/blob/main/docs/DESIGN.md#7-parity) and has not repeated Venn's accuracy studies.
+
+## Known limitations
+
+- **Scores are uncalibrated by default.** A confidence of 0.9 is a ranking signal until you [calibrate](../hyperplane/calibrate.mdx) on your own labels.
+- **`none` is a signal.** Venn's README warns that an off-topic question can still land on a listed option with high confidence, and [this site's own example](../together/text-to-decisions.mdx#route-a-ticket-from-its-text) shows it. Do not use `none` as a content filter.
+- **The numbers move with the build.** Quantization, device, llama.cpp version and batch shape all change results slightly. A borderline answer can flip.
+- **A profile is a claim.** It stops you from mixing vectors that are labeled differently. It cannot prove that a vector came from the reader it names.
+
+## Rerun Cider's suites
+
+From the Cider repository, with a GGUF file of your own:
+
+```sh
+dotnet run --project bench/Cider.Bench -c Release -- --suite evidence --gguf model.gguf
+dotnet run --project bench/Cider.Bench -c Release -- --embedding-batch model.gguf
+```
+
+The full reports are [Hyperplane's BENCHMARKS.md](https://github.com/DavidObando/Hyperplane/blob/main/docs/BENCHMARKS.md) and [Cider's BENCHMARKS.md](https://github.com/DavidObando/Cider/blob/main/docs/BENCHMARKS.md).

@@ -1,0 +1,144 @@
+---
+title: Make your first decision
+sidebar_label: First decision
+description: Route a ticket with Hyperplane using two hand-written coordinates, with no model or native library.
+---
+
+You will write a console program that routes a support ticket to `billing` or `support`, or declines to answer when the evidence is close. It needs the .NET 10 SDK or later and one NuGet package.
+
+## Create the project
+
+```sh
+dotnet new console -n Tickets -f net10.0
+cd Tickets
+dotnet add package Hyperplane.NET
+```
+
+Version 0.1.65 of the package contains every type on this page.
+
+For G#, create a folder with this project file and put the code in `Program.gs` beside it:
+
+```xml title="Tickets.gsproj"
+<Project Sdk="Gsharp.NET.Sdk/0.5.812">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Hyperplane.NET" Version="0.1.65" />
+  </ItemGroup>
+</Project>
+```
+
+## Decide over two numbers
+
+A *vector* is an array of numbers that stands for a piece of content. Usually an embedding model produces it. Here you write it by hand: the first number is evidence for billing, the second is evidence for support.
+
+<Tabs groupId="language">
+<TabItem value="csharp" label="C#">
+
+```csharp run
+using Hyperplane;
+
+var profile = new EmbedderProfile("experimental:tickets", "demo",
+    "0123456789abcdef0123456789abcdef01234567", 2, "none");
+var service = new DecisionService(profile: profile);
+var question = service.RegisterVectorQuestion([1, 1], [
+    new VectorOption("billing", [1, 0]),
+    new VectorOption("support", [0, 1])
+]);
+var decision = service.DecideVector([0.9f, 0.1f], question, 0.8);
+Console.WriteLine(decision.Answer);
+```
+
+</TabItem>
+<TabItem value="gsharp" label="G#">
+
+```gsharp run
+import Hyperplane
+
+let profile = EmbedderProfile("experimental:tickets", "demo",
+    "0123456789abcdef0123456789abcdef01234567", 2, "none")
+let service = DecisionService(profile: profile)
+let question = service.RegisterVectorQuestion([]float32{1, 1}, []VectorOption{
+    VectorOption("billing", []float32{1, 0}),
+    VectorOption("support", []float32{0, 1})
+})
+let decision = service.DecideVector([]float32{0.9F, 0.1F}, question, 0.8)
+Console.WriteLine(decision.Answer)
+```
+
+</TabItem>
+</Tabs>
+
+```text title="Output"
+billing
+```
+
+Run it with `dotnet run`.
+
+## What each argument means
+
+| Argument | Meaning |
+| --- | --- |
+| `"experimental:tickets"` | Name of the vector space. The `experimental:` prefix marks a space you define yourself. |
+| `"demo"` | Name of whatever produces the vectors. |
+| `"0123…4567"` | Revision of that producer. Vectors stored under an `experimental:` name need 40 lowercase hex digits here, such as a Git commit. |
+| `2` | Numbers per vector. Every state, option and instruction must have this length. |
+| `"none"` | Prompt format given to an embedding model. There is no model here. |
+| `[1, 1]` | The question itself, as a vector. The default scorer checks that it is finite and nonzero, and does not use its value. |
+| `VectorOption(label, vector)` | One possible answer, and the vector that describes it. |
+| `[0.9f, 0.1f]` | The *state*: the ticket to decide about. |
+| `0.8` | The threshold, from 0 to 1. |
+
+`RegisterVectorQuestion` returns a string handle. Register a question once and reuse the handle for every ticket.
+
+## Abstain when the answer is close
+
+Each decision gives a probability to every option and to `none`, which means that no option fits well enough. You get `none` in two cases: it has the highest probability, or the best option's probability is below the threshold. Add this to the end of the program to see both:
+
+<Tabs groupId="language">
+<TabItem value="csharp" label="C#">
+
+```csharp run continues
+float[][] tickets = [[0.9f, 0.1f], [0.55f, 0.45f], [0.5f, 0.5f]];
+foreach (var ticket in tickets)
+{
+    var free = service.DecideVector(ticket, question);
+    var strict = service.DecideVector(ticket, question, 0.8);
+    Console.WriteLine($"{free.Answer} at {free.Confidence:F2}, with threshold: {strict.Answer}");
+}
+```
+
+</TabItem>
+<TabItem value="gsharp" label="G#">
+
+```gsharp run continues
+let tickets = [][]float32{[]float32{0.9F, 0.1F}, []float32{0.55F, 0.45F}, []float32{0.5F, 0.5F}}
+for ticket in tickets {
+    let free = service.DecideVector(ticket, question)
+    let strict = service.DecideVector(ticket, question, 0.8)
+    Console.WriteLine("${free.Answer} at ${free.Confidence:F2}, with threshold: ${strict.Answer}")
+}
+```
+
+</TabItem>
+</Tabs>
+
+```text title="Output"
+billing
+billing at 1.00, with threshold: billing
+billing at 0.57, with threshold: none
+none at 0.59, with threshold: none
+```
+
+The first line comes from the original program. The second ticket leans towards billing, so the threshold decides. The third is evenly split, and `none` wins without a threshold.
+
+:::warning[Confidence is not accuracy]
+`decision.Calibrated` is `false` here. A confidence of 0.80 from this scorer does not mean that 80% of such answers are right. Choose a production threshold from your own labeled examples, as shown in [Calibrate](../hyperplane/calibrate.mdx).
+:::
+
+## Next
+
+- [How Hyperplane decides](../hyperplane/concepts.mdx) explains profiles, questions and scorers.
+- [From text to decisions](../together/text-to-decisions.mdx) replaces the hand-written numbers with embeddings of real text.

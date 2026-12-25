@@ -76,7 +76,7 @@ dispose its Cider embedder after all use; `HyperplaneServer` borrows the service
 | Route | Purpose |
 | --- | --- |
 | `POST /api/alpha/decisions` | Decisions API (`choice`, `score`, `noul` plus Venn extensions). Vectors are omitted from metadata unless `X-Hyperplane-Return-Vector: 1`. |
-| `POST /decide-batch` | Outcome-store decisions over historical cases. |
+| `POST /decide-batch` | Outcome-store decisions over historical cases. No route registers a store; the hosting process must. |
 | `PUT` / `DELETE /families/{name}` | Train and register, or remove, a family. |
 | `POST /indexes`, `DELETE /indexes/{handle}` | Register or drop a vector index. |
 | `POST /questions/{name}` | Prepare a question; returns a `question_ref`. |

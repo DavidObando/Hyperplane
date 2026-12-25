@@ -1,0 +1,47 @@
+---
+title: Local decisions for .NET
+sidebar_label: Introduction
+description: What Hyperplane and Cider each do, how to choose between them, and what runs in managed or native code.
+---
+
+Two .NET libraries that make decisions on your own machine. Pick one with the table below, or use both: Hyperplane decides over vectors, and Cider runs the language model that produces vectors, probabilities or text.
+
+**Hyperplane** takes a vector (a list of numbers that represents a ticket, a document or a set of features) and picks one of your options, or abstains. It can also recall what worked in similar past cases, and fit a small model from your labels. It is a .NET port of the ideas in [Venn](https://github.com/markrussinovich/venn-vdm).
+
+**Cider** runs GGUF language models inside your process. It reads the model's probabilities over a fixed set of answers, generates text you can constrain with a grammar, and turns text into vectors.
+
+## Which one you need
+
+| You have | You want | Use | Start at |
+| --- | --- | --- | --- |
+| Vectors or numeric features | One of several options, or an abstention | Hyperplane | [Decide](hyperplane/decide.mdx) |
+| Past cases with outcomes | The action that worked in similar cases | Hyperplane | [Remember](hyperplane/remember.mdx) |
+| Labeled examples | A small model fitted to your task | Hyperplane | [Learn](hyperplane/learn.mdx) |
+| Two sets of vectors | To know whether the incoming data changed | Hyperplane | [Compare](hyperplane/compare.mdx) |
+| Text and a fixed set of answers | A choice, a score or a yes/no probability | Cider | [Decide with a model](cider/decide.mdx) |
+| Text | Written output in a format you control | Cider | [Generate](cider/generate.mdx) |
+| Text | Vectors for search or comparison | Cider | [Embed](cider/embed.mdx) |
+| Text, and many questions about it | One model read, then vector decisions | Both | [From text to decisions](together/text-to-decisions.mdx) |
+| Text, with some unclear cases | Vector decisions, and a model for the unclear ones | Both | [Hybrid routing](together/hybrid-routing.mdx) |
+
+## What runs where
+
+| Package | Code | Needs model weights |
+| --- | --- | --- |
+| `Hyperplane.NET` | Managed only | No. You supply vectors. |
+| `Hyperplane.Cider` | Managed adapter over `Cider.Native` | Yes, for text |
+| `Cider.NET` | Managed only: decision and embedding contracts, calibration, HTTP clients | No, but the backend you connect it to does |
+| `Cider.Native` | Managed code that loads the llama.cpp native libraries | Yes, a GGUF file or a local Ollama tag |
+
+The native libraries come from a separate `Cider.Native.Runtime` package for each platform. [Install](start/install.mdx) lists them. Neither library sends your data to a hosted service unless you configure an HTTP backend yourself.
+
+## Status
+
+Both projects are at version 0.1 and are pre-1.0 ([Hyperplane](https://github.com/DavidObando/Hyperplane/blob/main/version.json), [Cider](https://github.com/DavidObando/Cider/blob/main/version.json)). APIs can change between releases, so pin exact package versions. This site documents Cider 0.1.62, the version Hyperplane builds against.
+
+Confidence values from both libraries are uncalibrated until you calibrate them on your own data. Until then, 0.9 does not mean right nine times in ten. [What has been measured](reference/evidence.mdx) lists the evidence and its limits.
+
+## Next
+
+- [Make your first decision](start/first-decision.mdx) with Hyperplane. No model, download or native library.
+- [Run your first model](start/first-model.mdx) with Cider and a small local model.

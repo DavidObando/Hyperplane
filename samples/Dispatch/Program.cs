@@ -32,7 +32,7 @@ if (builder.Configuration.GetValue("check", false))
 var app = builder.Build();
 app.MapGet("/", () => Results.Stream(Assembly.GetExecutingAssembly()
     .GetManifestResourceStream("Dispatch.index.html")!, "text/html; charset=utf-8"));
-app.MapGet("/api/mode", () => new { live = true, native = session is not null });
+app.MapGet("/api/mode", () => new { native = session is not null });
 // A single session and feedback ledger are shared by this local teaching app.
 using var gate = new SemaphoreSlim(1);
 app.MapPost("/api/dispatch", async (Ticket ticket, CancellationToken token) =>

@@ -16,6 +16,6 @@
     <PackageReference Include="Cider.Native" Version="$(CiderPackageVersion)" ExcludeAssets="build;buildTransitive" />
     <PackageReference Include="Cider.Native.Runtime.$(NETCoreSdkRuntimeIdentifier)" Version="$(CiderPackageVersion)"
                       Condition="'$(DispatchNative)' == 'true'" />
-    <EmbeddedResource Include="../../docs/site/index.html" LogicalName="Dispatch.index.html" />
+    <EmbeddedResource Include="index.html" LogicalName="Dispatch.index.html" />
   </ItemGroup>
 </Project>

@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dispatch | Hyperplane + Cider</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --cp-bg: #fafaf8;
+  --cp-surface: #ffffff;
+  --cp-surface-soft: #f1f3f4;
+  --cp-bg-elevated: #ffffff;
+  --cp-border: #d9dee3;
+  --cp-border-strong: #7b8896;
+  --cp-text: #172333;
+  --cp-text-muted: #4a596a;
+  --cp-accent: #005a9c;
+  --cp-accent-hover: #004d85;
+  --cp-accent-soft: #e3eef7;
+  --cp-accent-fg: #ffffff;
+  --cp-danger: #b3261e;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --cp-bg: #0f1722;
+    --cp-surface: #182330;
+    --cp-surface-soft: #1e2b3a;
+    --cp-bg-elevated: #141e2a;
+    --cp-border: #2d3c4d;
+    --cp-border-strong: #74879a;
+    --cp-text: #eff4f8;
+    --cp-text-muted: #b4c1ce;
+    --cp-accent: #76c7ff;
+    --cp-accent-hover: #9dd6ff;
+    --cp-accent-soft: #17344b;
+    --cp-accent-fg: #0f1722;
+    --cp-danger: #ff9d94;
+  }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--cp-bg);color:var(--cp-text);font:16px/1.55 "Segoe UI",Aptos,Calibri,-apple-system,BlinkMacSystemFont,sans-serif}
+header,main,footer{width:min(1140px,92%);margin:auto}
+header,nav,.flex,footer{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+header,footer{justify-content:space-between;padding:24px 0;border-bottom:1px solid var(--cp-border)}
+a{color:var(--cp-accent);text-underline-offset:4px}
+.brand{color:var(--cp-text);font-weight:600;text-decoration:none}
+.brand{display:inline-flex;gap:10px;align-items:center;letter-spacing:-.04em;font-size:21px}
+.brand svg,.accent,output{color:var(--cp-accent)}
+code,pre,output,.num{font-family:Consolas,"Courier New",Courier,monospace}
+h1,h2,h3,p{margin:0 0 16px}h1,h2{letter-spacing:-.03em;line-height:1.1}
+h1{font-size:clamp(40px,5.6vw,72px);max-width:950px}h2{font-size:32px}h3{font-size:19px}
+.hero{padding:48px 0 28px}.hero p:last-child{max-width:740px;color:var(--cp-text-muted);font-size:19px}
+.lab{display:grid;grid-template-columns:minmax(0,.94fr) minmax(0,1.06fr);gap:20px}
+article,.panel{background:var(--cp-surface);border:1px solid var(--cp-border);border-radius:16px;padding:clamp(20px,3vw,36px);min-width:0}
+label,button{font-size:15px;font-weight:600}
+button,input,textarea{font-family:inherit;accent-color:var(--cp-accent)}
+button,textarea,select{background:var(--cp-surface);border:1px solid var(--cp-border-strong);color:var(--cp-text);padding:9px 14px;border-radius:.625rem}
+button{cursor:pointer}button:hover{background:var(--cp-accent-soft);border-color:var(--cp-accent)}
+button:disabled{opacity:.5;cursor:wait}.primary{background:var(--cp-accent);color:var(--cp-accent-fg);border:none;padding:14px 24px}
+.primary:hover{background:var(--cp-accent-hover)}
+:focus-visible{outline:3px solid var(--cp-accent);outline-offset:3px}
+textarea{resize:vertical;display:block;width:100%;min-height:112px;line-height:1.5;font-size:17px;margin:8px 0 12px;padding:14px}
+input[type=range]{width:100%;margin:8px 0}
+.between{justify-content:space-between}.presets{gap:8px;margin-bottom:24px}
+.presets button{font-size:13px;padding:6px 10px;border-color:var(--cp-border)}
+.muted,small,footer{color:var(--cp-text-muted);font-size:14px}
+.pill{font-size:13px;color:var(--cp-accent);background:var(--cp-accent-soft);padding:4px 12px;border-radius:16px;font-weight:600}
+.steps{list-style:none;padding:0;margin:16px 0 0}
+.steps li{display:grid;grid-template-columns:34px 1fr;gap:12px;position:relative;padding-bottom:18px}
+.steps li:not(:last-child):before{content:"";position:absolute;top:34px;left:16px;bottom:0;border-left:1px dashed var(--cp-border-strong)}
+.num{display:grid;place-items:center;height:34px;border-radius:50%;border:1px solid var(--cp-border);font-size:13px}
+.active .num{background:var(--cp-accent);border-color:var(--cp-accent);color:var(--cp-accent-fg)}
+.steps p,.steps pre{margin:4px 0 0}.steps li>div{min-width:0}.steps li:last-child{padding-bottom:0}
+.bar{display:grid;grid-template-columns:72px 1fr 56px;align-items:center;gap:8px;font-size:14px}
+.bar span:last-child{text-align:right;font-variant-numeric:tabular-nums}
+.track{background:var(--cp-surface-soft);height:8px;border-radius:8px;overflow:hidden}
+.track i{display:block;height:100%;background:var(--cp-accent)}
+.feedback{border-top:1px solid var(--cp-border);padding-top:18px;margin-top:20px;gap:8px}
+.feedback button{font-size:14px;padding:6px 12px}
+.guide{margin:24px 0 0}.guide p{max-width:80ch}
+pre{background:var(--cp-bg-elevated);border:1px solid var(--cp-border);padding:16px;border-radius:.625rem;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.65}
+code{font-size:.93em;overflow-wrap:anywhere}pre code{font-size:inherit}
+footer{border-top:1px solid var(--cp-border);border-bottom:0;margin-top:36px}
+#status{margin:12px 0 0}#status.error{color:var(--cp-danger)}[hidden]{display:none!important}
+@media(max-width:800px){.lab{grid-template-columns:1fr}.hero{padding:32px 0 12px}header{gap:8px}.brand{font-size:19px}article,.panel{padding:20px}.steps li{gap:8px}}
+</style>
+</head>
+<body>
+<header>
+<a class="brand" href="/">Dispatch</a>
+<nav aria-label="Guides"><a href="https://davidobando.github.io/Hyperplane/docs/together/dispatch">How this sample works</a><a href="https://davidobando.github.io/Hyperplane/docs/together/hybrid-routing">Build a hybrid router</a></nav>
+</header>
+<main>
+<section id="dispatch">
+<div class="hero"><h1>Which team gets the ticket?</h1>
+<p>Let Hyperplane handle familiar requests. Ask Cider when the choice is close. Record the outcome and see how the next decision changes.</p></div>
+<div class="lab">
+<form class="panel" id="form">
+<div class="flex between"><h2>Inbox</h2><span id="mode" class="pill">Connecting</span></div>
+<label for="ticket">Ticket T-912</label>
+<textarea id="ticket" required maxlength="512">The payment webhook returns an API error after a duplicate charge.</textarea>
+<div class="flex presets"><button type="button" data-example="0">Duplicate charge</button><button type="button" data-example="1">Mixed signals</button><button type="button" data-example="2">Locked out</button></div>
+<div class="flex between"><label for="threshold">Escalate below</label><output id="value" for="threshold">80%</output></div>
+<input type="range" min="0" max="100" value="80" id="threshold">
+<p class="muted">A threshold is a routing policy, not an accuracy estimate. A winning <code>none</code> always escalates.</p>
+<div class="flex"><button class="primary" type="submit" id="run">Route ticket &rarr;</button></div>
+<p class="muted" id="status" role="status"></p>
+</form>
+<section class="panel" aria-label="Routing trace">
+<div class="flex between"><h2>Decision trace</h2><span id="elapsed" class="muted"></span></div>
+<ol class="steps">
+<li class="active"><span class="num">01</span><div><strong>Hyperplane &middot; shortlist</strong><div id="bars"></div><p class="muted" id="vector"></p></div></li>
+<li id="escalation"><span class="num">02</span><div><strong id="branch">Cider &middot; System One</strong><p class="muted" id="reason"></p></div></li>
+<li><span class="num">03</span><div><strong id="proposal">Proposed call</strong><pre id="arguments"></pre><p class="muted">Preview only. No external tool runs.</p></div></li>
+</ol>
+<div id="feedback" class="feedback flex"><strong>Resolved?</strong><button type="button" id="yes">Yes</button><button type="button" id="no">No</button></div>
+</section>
+</div>
+<article class="guide"><h3>Try both paths</h3><p>Start with <b>Mixed signals</b>. Lower the threshold to 30% and route again. Then record a successful outcome and rerun the ticket. The memory step uses observed results, not the model's confidence. Switch to <b>Locked out</b> to try a different request.</p><p class="muted" id="disclosure"></p></article>
+</section>
+</main>
+<footer><span>Local inference for .NET &middot; MIT</span><div class="flex"><a href="https://github.com/DavidObando/Hyperplane">Hyperplane on GitHub</a><a href="https://github.com/DavidObando/Cider">Cider on GitHub</a></div></footer>
+<script>
+const el = id => document.getElementById(id);
+const presets = [
+  "I was charged twice on invoice #912. Please refund the duplicate charge.",
+  el("ticket").value,
+  "I cannot log in to my account after a password reset."
+];
+const pct = n => `${(100*n).toFixed(1)}%`;
+let mode = {native:false}, last, busy = false;
+function display(t) {
+  el("bars").replaceChildren();
+  for (const [i,label] of [...t.candidates,"none"].entries()) {
+    const score = [...t.probabilities,t.none][i];
+    const bar = document.createElement("div"), track = document.createElement("div");
+    const name = document.createElement("span"), value = document.createElement("span");
+    const fill = document.createElement("i");
+    name.textContent = label;
+    value.textContent = pct(score);
+    bar.className = "bar"; track.className = "track"; fill.style.width = pct(score);
+    track.append(fill); bar.append(name, track, value); el("bars").append(bar);
+  }
+  el("vector").textContent = "Top two routes + abstention · uncalibrated";
+  el("elapsed").textContent = `${t.milliseconds.toFixed(1)} ms total`;
+  el("escalation").classList.toggle("active",t.source!=="vector");
+  el("branch").textContent = {memory:"Hyperplane · recalled outcome",vector:"Hyperplane · direct decision",cider:"Cider · System One"}[t.source];
+  el("reason").textContent = t.source==="memory" ? `${t.evidence} supports ${t.route}. No fallback decision needed.` :
+    t.source==="vector" ? `Confidence ${pct(t.confidence)} clears the threshold. Cider decision skipped.` :
+    `Vector answer abstained. Cider selected ${t.route} (${pct(t.fallback)} confidence).`;
+  el("proposal").textContent = (mode.native?"Constrained call":"Proposed call")+" · "+t.route;
+  el("arguments").textContent = JSON.stringify({tool:"route_"+t.route,...t.arguments},null,2);
+  el("feedback").hidden = false;
+}
+function report(message, error = false) {
+  el("status").textContent = message;
+  el("status").classList.toggle("error",error);
+}
+function setBusy(value) {
+  busy = value;
+  for (const control of document.querySelectorAll("#form button, #form input, textarea, #feedback button")) control.disabled = value;
+}
+async function post(path, data) {
+  const response = await fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
+  if (!response.ok) {
+    const body = await response.json().catch(()=>({}));
+    throw new Error(body.error || `Request failed (${response.status}). Check the local app log.`);
+  }
+  return response;
+}
+async function run() {
+  if (busy) return;
+  const text = el("ticket").value.trim(), threshold = Number(el("threshold").value)/100;
+  if (!text) return report("Enter a ticket first.",true);
+  setBusy(true); report("Routing…"); el("feedback").hidden = true;
+  try {
+    last = await (await post("/api/dispatch",{text,threshold})).json();
+    display(last);
+    report("Ticket routed to "+last.route+".");
+  } catch(e) { report(e.message,true); }
+  finally { setBusy(false); }
+}
+async function record(resolved) {
+  if (!last || busy) return;
+  setBusy(true);
+  try {
+    await post("/api/outcomes",{id:last.id,resolved});
+    el("feedback").hidden = true;
+    report("Outcome recorded. Route the ticket again to check the evidence.");
+    last = null;
+  } catch(e) { report(e.message,true); }
+  finally { setBusy(false); }
+}
+el("yes").onclick = () => record(true);
+el("no").onclick = () => record(false);
+el("form").onsubmit = event => {event.preventDefault();run();};
+el("threshold").oninput = () => { el("value").textContent = el("threshold").value+"%"; report("Route again to apply the new threshold."); };
+el("ticket").oninput = () => {el("feedback").hidden=true;report("Route again to refresh the trace.");};
+for (const b of document.querySelectorAll("[data-example]")) {
+  b.onclick = () => {el("ticket").value = presets[Number(b.dataset.example)]; run();};
+}
+async function initialize() {
+  el("feedback").hidden = true;
+  setBusy(true);
+  try {
+    mode = await (await fetch("/api/mode")).json();
+    el("mode").textContent = mode.native ? "Local GGUF" : "No-download demo";
+    el("disclosure").textContent = mode.native ?
+      "Cider embeds the ticket, decides when Hyperplane abstains and generates the priority under a grammar. No tools are executed." :
+      "Hyperplane scores authored keyword vectors, Cider reads scripted logits and the proposal is a template. Run with --gguf for model inference.";
+  } catch {
+    el("mode").textContent = "Not connected";
+    return report("Start the app with: dotnet run --project samples/Dispatch -c Release",true);
+  }
+  setBusy(false);
+  await run();
+}
+initialize();
+</script>
+</body>
+</html>

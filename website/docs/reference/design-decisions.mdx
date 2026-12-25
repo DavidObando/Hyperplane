@@ -1,0 +1,97 @@
+---
+title: Why it works this way
+sidebar_label: Design decisions
+description: An index of the architecture decision records of Hyperplane and Cider, grouped by the question they answer.
+---
+
+Both projects record lasting design choices as architecture decision records (ADRs). Find your question below, then open the record for the reasoning, the tradeoffs and the alternatives that were rejected.
+
+## Can I trust a vector, a model or a file?
+
+**Hyperplane**
+
+- [Profiles and tags](https://github.com/DavidObando/Hyperplane/blob/main/docs/adr/0003-profiles-tags-and-reader-honesty.md): vectors carry the identity of their reader, and mismatches are rejected.
+- [venn-1 parity and download](https://github.com/DavidObando/Hyperplane/blob/main/docs/adr/0002-venn1-head-parity-download-and-integrity.md): the head matches Venn's arithmetic and is downloaded on request with SHA-256 checks.
+- [Loaded native runtime identity](https://github.com/DavidObando/Hyperplane/blob/main/docs/adr/0015-loaded-native-runtime-identity.md): a reader is identified by the llama.cpp build that was actually loaded.
+- [Fail-closed validation](https://github.com/DavidObando/Hyperplane/blob/main/docs/adr/0008-fail-closed-boundary-validation.md): ambiguous or invalid input is an error, never a guess.
+
+**Cider**
+
+- [Loaded native runtime](https://github.com/DavidObando/Cider/blob/main/docs/adr/0020-loaded-native-runtime-identity.md): reports the build and files in use.
+- [GGUF validation and the managed Qwen3 engine](https://github.com/DavidObando/Cider/blob/main/docs/adr/0024-managed-qwen3-rope-gqa-and-gguf-validation.md): malformed model files are rejected before use.
+- [Explicit configuration and logging](https://github.com/DavidObando/Cider/blob/main/docs/adr/0013-explicit-configuration-and-logging-hook.md): a mode that ignores environment variables and never falls back to the CPU unasked.
+
+## How does a decision work?
+
+**Hyperplane**
+
+- [Vector-native core](https://github.com/DavidObando/Hyperplane/blob/main/docs/adr/0001-vector-native-core-and-reader-seam.md): the core accepts vectors, and text only through a reader you plug in.
+- [Typed decisions, ownership and hybrid routing](https://github.com/DavidObando/Hyperplane/blob/main/docs/adr/0019-typed-decisions-and-ownership.md): `DecideVector`, who owns returned arrays, and why the router asks a model only on abstention.
+- [Multi-field scorers](https://github.com/DavidObando/Hyperplane/blob/main/docs/adr/0009-explicit-field-choice-scorers.md): custom families over several vectors must score every field.
+
+**Cider**
+
+- [Single-pass decisions](https://github.com/DavidObando/Cider/blob/main/docs/adr/0001-single-pass-logit-readout-and-primitives.md): Choice, Score and Noul read next-token probabilities and generate nothing.
+- [Prompt layouts and label checks](https://github.com/DavidObando/Cider/blob/main/docs/adr/0016-non-qwen-prompt-layouts-and-label-validation.md): how the prompt adapts to each model family.
+- [State budgeting](https://github.com/DavidObando/Cider/blob/main/docs/adr/0010-state-token-budgeting-and-truncation.md) and [complete token counts](https://github.com/DavidObando/Cider/blob/main/docs/adr/0026-complete-prompt-token-accounting-in-state-budgeter.md): long input is rejected unless you choose how to truncate it.
+
+## What does a confidence mean, and how do I calibrate it?
+
+- Hyperplane: [centered Platt calibration](https://github.com/DavidObando/Hyperplane/blob/main/docs/adr/0011-centered-platt-calibration.md) keeps fitted parameters accurate when saved and reloaded.
+- Cider: [unscaled defaults, permutations and metrics](https://github.com/DavidObando/Cider/blob/main/docs/adr/0004-calibration-debiasing-and-ranking-metrics.md) explains why no temperature is built in.
+- Cider: [calibration files](https://github.com/DavidObando/Cider/blob/main/docs/adr/0018-packaged-calibration-workflow-and-file-format.md) are bound to the model they were fitted on.
+
+## How does it learn and remember?
+
+All in Hyperplane:
+
+- [Training without PyTorch](https://github.com/DavidObando/Hyperplane/blob/main/docs/adr/0004-training-without-torch.md): hand-written gradients and seeded randomness.
+- [Stable ridge solves](https://github.com/DavidObando/Hyperplane/blob/main/docs/adr/0010-stable-ridge-solves.md): regression that holds up with weak penalties.
+- [Online learning](https://github.com/DavidObando/Hyperplane/blob/main/docs/adr/0018-online-learning.md): updating a model is separate from publishing it.
+- [Outcome storage](https://github.com/DavidObando/Hyperplane/blob/main/docs/adr/0016-outcome-storage.md): exact, file-backed, memory-mapped and approximate stores.
+- [Persistence format](https://github.com/DavidObando/Hyperplane/blob/main/docs/adr/0005-persistence-format.md): what is written to disk and how loads verify it.
+
+## How do I control what a model writes?
+
+All in Cider:
+
+- [Constrained decoding](https://github.com/DavidObando/Cider/blob/main/docs/adr/0005-constrained-and-checked-decoding-layer.md): grammars, token masks, checkpoints and rollback.
+- [Checkpoint release](https://github.com/DavidObando/Cider/blob/main/docs/adr/0022-release-generation-checkpoints.md): free a checkpoint before the run ends.
+- [Partial snapshots](https://github.com/DavidObando/Cider/blob/main/docs/adr/0021-partial-hybrid-sequence-snapshots.md) and [sliding-window capture](https://github.com/DavidObando/Cider/blob/main/docs/adr/0027-normalize-sliding-window-layout-on-capture.md): rollback on model types that need special handling.
+- [Session context options](https://github.com/DavidObando/Cider/blob/main/docs/adr/0028-llama-session-context-options.md): cache types and flash attention.
+- [Speculative decoding](https://github.com/DavidObando/Cider/blob/main/docs/adr/0029-speculative-decoding-in-token-generator.md): drafts that do not change which tokens are accepted.
+
+## How does it handle load, batching and cancellation?
+
+**Hyperplane**
+
+- [Snapshot reads](https://github.com/DavidObando/Hyperplane/blob/main/docs/adr/0013-snapshot-reads-and-request-batching.md): decisions keep running while a family is replaced.
+- [Native packing capacity](https://github.com/DavidObando/Hyperplane/blob/main/docs/adr/0014-native-packing-capacity-and-metadata.md): a larger packed batch never changes the per-text limit.
+- [Cancellation and server lifetime](https://github.com/DavidObando/Hyperplane/blob/main/docs/adr/0012-compositional-cancellation-and-server-lifetime.md): nested work honors both its own token and its caller's.
+
+**Cider**
+
+- [Prefix reuse in one request](https://github.com/DavidObando/Cider/blob/main/docs/adr/0002-single-sequence-prefix-reuse-over-batched-decode.md) and [across requests](https://github.com/DavidObando/Cider/blob/main/docs/adr/0009-cross-request-prefix-reuse-and-state-first-layout.md): read a shared text once for many questions.
+- [Context pool](https://github.com/DavidObando/Cider/blob/main/docs/adr/0011-concurrent-context-pool-on-shared-model.md): concurrent decisions over one copy of the weights.
+- [Embeddings in an isolated context](https://github.com/DavidObando/Cider/blob/main/docs/adr/0017-embeddings-api-and-context-isolation.md) and [multi-text batches](https://github.com/DavidObando/Cider/blob/main/docs/adr/0019-multi-sequence-embedding-batches-and-per-row-tokens.md).
+- [Cancellation and deadlines](https://github.com/DavidObando/Cider/blob/main/docs/adr/0008-decision-cancellation-deadlines-and-native-abort.md), with [deadline checks inside native code](https://github.com/DavidObando/Cider/blob/main/docs/adr/0031-native-deadline-polling.md).
+
+## What do the servers accept?
+
+- Hyperplane: [wire compatibility](https://github.com/DavidObando/Hyperplane/blob/main/docs/adr/0006-server-wire-compatibility.md) with Venn's routes and responses.
+- Hyperplane: [request admission and the Cider reader](https://github.com/DavidObando/Hyperplane/blob/main/docs/adr/0017-server-admission-and-reader.md): bounded queues, and a native reader only when you ask for one.
+- Cider: [local sockets and API keys](https://github.com/DavidObando/Cider/blob/main/docs/adr/0012-cider-server-local-ipc-and-wire-hardening.md) keep secrets out of the command line.
+- Cider: [body and connection limits](https://github.com/DavidObando/Cider/blob/main/docs/adr/0025-http-body-caps-and-accept-boundary-dispatch-bounds.md).
+
+## Where does it run, and what ships in the packages?
+
+- Hyperplane: [NativeAOT](https://github.com/DavidObando/Hyperplane/blob/main/docs/adr/0007-native-aot-compatibility.md).
+- Cider: [NativeAOT](https://github.com/DavidObando/Cider/blob/main/docs/adr/0014-native-aot-compatibility.md).
+- Cider: [one runtime package per platform](https://github.com/DavidObando/Cider/blob/main/docs/adr/0003-per-rid-native-runtime-packages-and-two-stage-publish.md).
+- Cider: [Vulkan included, CUDA supplied by you](https://github.com/DavidObando/Cider/blob/main/docs/adr/0006-bundled-vulkan-supplied-cuda-and-explicit-device-selection.md).
+- Cider: [Alpine packages and explicit CUDA loading](https://github.com/DavidObando/Cider/blob/main/docs/adr/0015-linux-musl-runtimes-and-explicit-cuda-loading.md).
+- Cider: [llama.cpp b13696 and Qwen4](https://github.com/DavidObando/Cider/blob/main/docs/adr/0030-qwen4-runtime-and-drafting.md), the current runtime. It replaces [the b12977 upgrade](https://github.com/DavidObando/Cider/blob/main/docs/adr/0023-llama-cpp-v1-1-1-runtime-upgrade-and-soname-1-abi.md).
+
+## Why two libraries?
+
+Cider's [scope record](https://github.com/DavidObando/Cider/blob/main/docs/adr/0007-stateless-primitives-boundary-embeddings-and-vdm-scope.md) keeps it to stateless model operations: decide, generate and embed. Anything that remembers or trains belongs in a layer above, which is where Hyperplane sits.

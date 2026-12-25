@@ -1,0 +1,156 @@
+---
+title: Turn text into vectors
+sidebar_label: Embed
+description: Embed text with LlamaEmbedder or LlamaCppBackend, check provenance and truncation, and choose pooling and batching.
+---
+
+An *embedding* is a vector that stands for a text, placed so that texts the model treats as similar point in similar directions. Use embeddings to search, group and compare, or to feed [Hyperplane](../together/text-to-decisions.mdx).
+
+## Embed a batch and compare
+
+`LlamaEmbedder` loads a model for embedding. Vectors come back in input order, scaled to length 1 by default:
+
+<Tabs groupId="language">
+<TabItem value="csharp" label="C#">
+
+```csharp model
+using Cider;
+using Cider.Native;
+
+using var embedder = new LlamaEmbedder("qwen3:0.6b");
+var batch = embedder.Embed([
+    "I was charged twice.",
+    "How to dispute a duplicate charge",
+    "The API returns HTTP 500"
+]);
+
+var vectors = batch.Embeddings;
+Console.WriteLine($"duplicate charge: {EmbeddingMath.CosineSimilarity(vectors[0], vectors[1]):F3}");
+Console.WriteLine($"HTTP 500: {EmbeddingMath.CosineSimilarity(vectors[0], vectors[2]):F3}");
+
+var source = batch.Provenance;
+Console.WriteLine($"{source.ModelId}, {source.Pooling} pooling, {source.Dimensions} dimensions");
+```
+
+</TabItem>
+<TabItem value="gsharp" label="G#">
+
+```gsharp model
+import Cider
+import Cider.Native
+
+using let embedder = LlamaEmbedder("qwen3:0.6b")
+let batch = embedder.Embed([]string{
+    "I was charged twice.",
+    "How to dispute a duplicate charge",
+    "The API returns HTTP 500"
+})
+
+let vectors = batch.Embeddings
+Console.WriteLine("duplicate charge: ${EmbeddingMath.CosineSimilarity(vectors[0], vectors[1]):F3}")
+Console.WriteLine("HTTP 500: ${EmbeddingMath.CosineSimilarity(vectors[0], vectors[2]):F3}")
+
+let source = batch.Provenance
+Console.WriteLine("${source.ModelId}, ${source.Pooling} pooling, ${source.Dimensions} dimensions")
+```
+
+</TabItem>
+</Tabs>
+
+```text title="One run with qwen3:0.6b on an Apple M5 Max"
+duplicate charge: 0.769
+HTTP 500: 0.586
+qwen3:0.6b, Mean pooling, 1024 dimensions
+```
+
+Compare similarities only within one model and setup. No fixed cutoff means "similar" for every model.
+
+## Choose a model trained for embedding
+
+`qwen3:0.6b` is a chat model. It produces vectors, but it was not trained to place related texts together. For retrieval or for Hyperplane, use a dedicated embedding GGUF such as Qwen3-Embedding, EmbeddingGemma or Nomic Embed, and compare candidates on your own data.
+
+Many embedding models expect a prefix on each text, often a different one for queries and documents. Cider embeds exactly the text you pass, so add the prefix the model card asks for.
+
+`LlamaEmbedder` supports encoder and decoder models. Encoder-decoder models throw `NotSupportedException`.
+
+## Reuse a decision model that is already loaded
+
+`LlamaCppBackend` can embed too:
+
+```csharp model
+using Cider;
+using Cider.Native;
+
+using var backend = new LlamaCppBackend("qwen3:0.6b");
+var client = new DecisionClient(backend, "qwen3:0.6b");
+var payment = client.DecideNoul("I was charged twice.", "Is this about a payment?");
+var vector = backend.Embed(["I was charged twice."]).Embeddings[0];
+Console.WriteLine($"payment: {payment:F2}, vector: {vector.Length} dimensions");
+```
+
+```text title="One run with qwen3:0.6b on an Apple M5 Max"
+payment: 0.88, vector: 1024 dimensions
+```
+
+| | `LlamaCppBackend.Embed` | `LlamaEmbedder` |
+| --- | --- | --- |
+| Weights | Shared with decisions | Its own copy |
+| Default window per text | 8,192 tokens | 2,048 tokens |
+| Use it when | One model must do both jobs | You want a model trained for embedding |
+
+Embedding through the backend uses a separate context, created on first use, so it does not disturb the prompt cache for decisions.
+
+## Keep the pooling the model was trained with
+
+*Pooling* reduces one hidden vector per token to one per text. `Mean` averages the tokens, `Last` takes the final one, and `Cls` takes the first. `EmbeddingOptions.Pooling` is `Auto` by default: the mode declared in the GGUF, or `Mean` when there is none. Override it only if the model card says so.
+
+:::warning[Do not compare vectors with different provenance]
+Two vectors of the same length can come from different models or pooling modes, and their similarity then means nothing. Store `batch.Provenance` with your vectors, including `ModelHash`, the SHA-256 of the weights, and refuse to mix records that differ.
+:::
+
+## Check whether a text was cut
+
+A text longer than the window throws `StateTooLargeException`. Set `TruncateToContext` to keep its beginning instead, then read `RowTokens` to see what was lost:
+
+```csharp model
+using Cider;
+using Cider.Native;
+
+using var embedder = new LlamaEmbedder("qwen3:0.6b", nCtx: 256);
+var longText = string.Join(" ", Enumerable.Repeat("I was charged twice.", 100));
+var batch = embedder.Embed(["I was charged twice.", longText],
+    new EmbeddingOptions { TruncateToContext = true });
+
+foreach (var row in batch.RowTokens!)
+    Console.WriteLine($"{row.EffectiveTokens} of {row.OriginalTokens} tokens, truncated: {row.Truncated}");
+```
+
+```text title="One run with qwen3:0.6b on an Apple M5 Max"
+5 of 5 tokens, truncated: False
+256 of 500 tokens, truncated: True
+```
+
+`RowTokens` is `null` when a backend does not report counts, which leaves truncation unknown.
+
+## Pack several texts into one evaluation
+
+By default each text is evaluated alone. `MaxSequencesPerBatch`, up to 64, lets short texts share a native call:
+
+```csharp model continues
+var packed = embedder.Embed(["I was charged twice.", "Reset my password", "The API is down"],
+    new EmbeddingOptions { MaxSequencesPerBatch = 8 });
+Console.WriteLine($"{packed.Embeddings.Length} texts, native evaluations: {packed.NativeEvaluations}");
+```
+
+```text title="One run with qwen3:0.6b on an Apple M5 Max"
+3 texts, native evaluations: 1
+```
+
+[Cider's benchmark](https://github.com/DavidObando/Cider/blob/main/docs/BENCHMARKS.md#6-multi-sequence-embedding-batches-issue-50-adr-0019) embedded 32 short texts with two models on one laptop. Packing 16 per call was 4.4 and 7.0 times faster than separate calls on its RTX 4060 GPU, and about 1.2 times on its CPU. Metal and CUDA were not measured.
+
+Packed vectors are close to unpacked ones but not bit-identical. Choose one setting for an index and keep it. Models that cannot pack, such as recurrent ones, evaluate one text per call.
+
+## Next
+
+- [Turn text into Hyperplane decisions](../together/text-to-decisions.mdx)
+- [Choose a model and a device](./models-and-devices.mdx)

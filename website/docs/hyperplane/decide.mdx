@@ -1,0 +1,243 @@
+---
+title: Decide between options
+sidebar_label: Decide
+description: Ask Choice, Score and Noul questions over vectors, abstain below a threshold and read every result field.
+---
+
+Register a question once, then call `DecideVector` for each state. The result holds the answer, a probability for every option and the identity of the scorer that produced them.
+
+## Ask a question and read the result
+
+<Tabs groupId="language">
+<TabItem value="csharp" label="C#">
+
+```csharp run
+using Hyperplane;
+
+var profile = new EmbedderProfile("experimental:tickets", "demo",
+    "0123456789abcdef0123456789abcdef01234567", 2, "none");
+var service = new DecisionService(profile: profile);
+var question = service.RegisterVectorQuestion([1, 1], [
+    new VectorOption("billing", [1, 0]),
+    new VectorOption("support", [0, 1])
+]);
+
+var decision = service.DecideVector([0.6f, 0.5f], question, 0.8);
+Console.WriteLine($"{decision.Answer}, abstained: {decision.Abstained}");
+for (var i = 0; i < decision.Labels.Count; i++)
+{
+    Console.WriteLine($"{decision.Labels[i]}: {decision.Probabilities[i]:F2}");
+}
+Console.WriteLine($"none: {decision.NoneProbability:F2}");
+Console.WriteLine($"{decision.ScorerType}, calibrated: {decision.Calibrated}");
+```
+
+</TabItem>
+<TabItem value="gsharp" label="G#">
+
+```gsharp run
+import Hyperplane
+
+let profile = EmbedderProfile("experimental:tickets", "demo",
+    "0123456789abcdef0123456789abcdef01234567", 2, "none")
+let service = DecisionService(profile: profile)
+let question = service.RegisterVectorQuestion([]float32{1, 1}, []VectorOption{
+    VectorOption("billing", []float32{1, 0}),
+    VectorOption("support", []float32{0, 1})
+})
+
+let decision = service.DecideVector([]float32{0.6F, 0.5F}, question, 0.8)
+Console.WriteLine("${decision.Answer}, abstained: ${decision.Abstained}")
+for i in 0 ... decision.Labels.Count {
+    Console.WriteLine("${decision.Labels[i]}: ${decision.Probabilities[i]:F2}")
+}
+Console.WriteLine("none: ${decision.NoneProbability:F2}")
+Console.WriteLine("${decision.ScorerType}, calibrated: ${decision.Calibrated}")
+```
+
+</TabItem>
+</Tabs>
+
+```text title="Output"
+none, abstained: True
+billing: 0.53
+support: 0.04
+none: 0.43
+generic, calibrated: False
+```
+
+| Field | Meaning |
+| --- | --- |
+| `Answer` | The chosen label, `in_scope` for a Noul question, or `none`. |
+| `Confidence` | The largest probability, including `none`. When the threshold forces an abstention, this is still the best option's probability. |
+| `Labels`, `Probabilities` | Probabilities in label order, with one extra entry at the end for `none`. |
+| `ExpectedScore` | Score questions only: the average score, given that the answer is not `none`. |
+| `ScorerType` | `generic` (a head) or `family` (a fitted model). |
+| `ScorerIdentity`, `FamilyIdentity` | Digests of the scorer that answered and of the family you named. Log them with the decision. |
+| `Calibrated`, `CalibrationMethod` | Whether a [calibration](./calibrate.mdx) passed its checks, and the method if you installed one for this question. |
+| `Threshold` | The threshold used, whether you passed it or a calibration supplied it. |
+
+## Set a threshold
+
+A Choice or Score question answers `none` when `none` has the highest probability, or when the best option's probability is below the threshold. The threshold changes `Answer` and leaves the probabilities alone, so you can log them and try other thresholds later.
+
+Drag the state between the two options below, then raise the threshold and watch the region that answers `none` grow.
+
+<DecisionField />
+
+## Pick a question kind
+
+Pass `kind` to `RegisterVectorQuestion`:
+
+- `Choice` (the default) picks one label.
+- `Score` treats the options as steps on a scale. Pass `scores` to give each step a number, or omit it for 0, 1, 2 and so on.
+- `Noul` asks whether the state belongs to any of the options, and answers `in_scope` or `none`.
+
+In the Score question below, the three options sit on a half circle, and the state lies between medium and high.
+
+<Tabs groupId="language">
+<TabItem value="csharp" label="C#">
+
+```csharp run
+using Hyperplane;
+
+var profile = new EmbedderProfile("experimental:tickets", "demo",
+    "0123456789abcdef0123456789abcdef01234567", 2, "none");
+var service = new DecisionService(profile: profile);
+
+var urgency = service.RegisterVectorQuestion([1, 1], [
+    new VectorOption("low", [1, 0]),
+    new VectorOption("medium", [0, 1]),
+    new VectorOption("high", [-1, 0])
+], VectorQuestionKind.Score, scores: [0, 5, 10]);
+var scored = service.DecideVector([-0.8f, 0.6f], urgency);
+Console.WriteLine($"{scored.Answer}, expected score {scored.ExpectedScore:F1}");
+
+var known = service.RegisterVectorQuestion([1, 1], [
+    new VectorOption("billing", [1, 0]),
+    new VectorOption("support", [0, 1])
+], VectorQuestionKind.Noul);
+Console.WriteLine(service.DecideVector([0.9f, 0.1f], known).Answer);
+Console.WriteLine(service.DecideVector([-1, -1], known).Answer);
+```
+
+</TabItem>
+<TabItem value="gsharp" label="G#">
+
+```gsharp run
+import Hyperplane
+
+let profile = EmbedderProfile("experimental:tickets", "demo",
+    "0123456789abcdef0123456789abcdef01234567", 2, "none")
+let service = DecisionService(profile: profile)
+
+let urgency = service.RegisterVectorQuestion([]float32{1, 1}, []VectorOption{
+    VectorOption("low", []float32{1, 0}),
+    VectorOption("medium", []float32{0, 1}),
+    VectorOption("high", []float32{-1, 0})
+}, VectorQuestionKind.Score, scores: []float64{0, 5, 10})
+let scored = service.DecideVector([]float32{-0.8F, 0.6F}, urgency)
+Console.WriteLine("${scored.Answer}, expected score ${scored.ExpectedScore:F1}")
+
+let known = service.RegisterVectorQuestion([]float32{1, 1}, []VectorOption{
+    VectorOption("billing", []float32{1, 0}),
+    VectorOption("support", []float32{0, 1})
+}, VectorQuestionKind.Noul)
+Console.WriteLine(service.DecideVector([]float32{0.9F, 0.1F}, known).Answer)
+Console.WriteLine(service.DecideVector([]float32{-1, -1}, known).Answer)
+```
+
+</TabItem>
+</Tabs>
+
+```text title="Output"
+medium, expected score 7.0
+in_scope
+none
+```
+
+:::warning[A Noul threshold works the other way]
+For Noul the threshold applies to `none`: the answer is `none` when `NoneProbability` is at or above it, 0.5 by default. Raising it makes `none` less likely.
+:::
+
+## Choose a scorer
+
+| Scorer | Use it when | Can choose `none` without a threshold |
+| --- | --- | --- |
+| Heuristic head | You are starting out, or your vectors do not come from the `venn-1` reader. It is the default. | Yes, with a constant `none` score |
+| `venn-1` head | Your vectors come from the pinned EmbeddingGemma 2 reader: 768 dimensions, `Classification` prompt. Fetch it with `HeadDownloader.DownloadAsync()` and load it with `HeadBundle.Load(directory)`. | Yes, with a learned `none` score |
+| Residual family | You have labels and want to correct a head's scores. | Yes |
+| Linear family | You have labels and a fixed set of options. | No |
+
+Both heads measure options from their common center, so the options you offer affect each other's scores. [Compare](./compare.mdx#see-what-changes-when-you-edit-the-options) shows how to check an edit.
+
+Name a [fitted family](./learn.mdx) with `family: "tickets"`. A name that is not registered falls back to the head without an error. A residual family can also hand two-option questions to the head, if fitting did not show a clear gain over it. Pass `requireFamilyScorer: true` to get an error in both cases:
+
+```csharp run
+using Hyperplane;
+
+var profile = new EmbedderProfile("experimental:tickets", "demo",
+    "0123456789abcdef0123456789abcdef01234567", 2, "none");
+var service = new DecisionService(profile: profile);
+VectorOption[] options = [new("billing", [1, 0]), new("support", [0, 1])];
+
+var lenient = service.RegisterVectorQuestion([1, 1], options, family: "tickets");
+Console.WriteLine(service.DecideVector([0.9f, 0.1f], lenient).ScorerType);
+try
+{
+    service.RegisterVectorQuestion([1, 1], options, family: "tickets", requireFamilyScorer: true);
+}
+catch (ContractError error)
+{
+    Console.WriteLine(error.Code);
+}
+```
+
+```text title="Output"
+generic
+scorer_unavailable
+```
+
+## Reuse the handle
+
+A handle stays valid for the life of the service, and threads can share it. If you replace a family, the handle uses the new version on the next call. Handles are not saved, so register questions again at startup.
+
+In [one benchmark run](https://github.com/DavidObando/Hyperplane/blob/main/docs/BENCHMARKS.md#decision-path-d768) on an Apple M5 Max, with 768 dimensions, four options and a fitted linear family, a registered `DecideVector` call averaged 34 µs. An inline JSON request averaged 399 µs. Neither figure includes embedding.
+
+## Use JSON for everything else
+
+`service.Decide(request)` takes a JSON request with up to 32 named questions. Use it for tagged or multi-row states, text states when the service has a reader, regression, and [geometry questions](./compare.mdx). It accepts the same handles as `question_ref`:
+
+```csharp run
+using System.Text.Json.Nodes;
+using Hyperplane;
+
+var profile = new EmbedderProfile("experimental:tickets", "demo",
+    "0123456789abcdef0123456789abcdef01234567", 2, "none");
+var service = new DecisionService(profile: profile);
+var team = service.RegisterVectorQuestion([1, 1], [
+    new VectorOption("billing", [1, 0]),
+    new VectorOption("support", [0, 1])
+]);
+var request = new JsonObject
+{
+    ["state"] = Js.FromVector([0.9f, 0.1f]),
+    ["questions"] = new JsonObject
+    {
+        ["team"] = new JsonObject { ["question_ref"] = team, ["threshold"] = 0.8 }
+    }
+};
+var answer = service.Decide(request)["answers"]!["team"]!;
+Console.WriteLine($"{answer["answer"]}, {answer["scorer_type"]}, calibrated: {answer["calibrated"]}");
+```
+
+```text title="Output"
+billing, generic, calibrated: false
+```
+
+The [library README](https://github.com/DavidObando/Hyperplane/blob/main/src/Hyperplane/README.md#deciding) documents the full request format.
+
+## Next
+
+- [Remember outcomes](./remember.mdx) when you know how past actions turned out.
+- [Learn from labels](./learn.mdx) when you know the correct answers.

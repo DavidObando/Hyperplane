@@ -439,7 +439,7 @@ and check before/after calls; custom blocking work must cooperate with the suppl
 
 Register an `IOutcomeStore` with `service.Outcomes.RegisterStore(store)`, then call
 `service.DecideBatch(states, questions)` with `nearest_outcome` questions to get per-option means, counts,
-spreads and evidence IDs from the nearest historical cases, with `min_support`, `goal` (`max`/`min`) and
+spreads and evidence IDs from the nearest historical cases, with `min_support`, `goal` (`maximize`/`minimize`) and
 epsilon-greedy propensities. Write outcomes back with `IWritableOutcomeStore.Add`.
 Use `LoggedOutcome.FromAnswer` and `OffPolicy.Estimate` for IPS, SNIPS and effective sample size.
 Use the sampled action and logged propensity, not the greedy recommendation. Only estimate policies

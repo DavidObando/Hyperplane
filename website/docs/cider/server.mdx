@@ -1,0 +1,148 @@
+---
+title: Serve decisions to other processes
+sidebar_label: Server
+description: Run cider-server to offer decisions and embeddings over HTTP, a Unix socket or a Windows named pipe.
+---
+
+`cider-server` puts a local model behind HTTP, so programs in other processes or languages can ask for decisions and embeddings. A .NET program that can load the model itself does not need it.
+
+The server does not generate text. [Generation](./generate.mdx) works in-process only.
+
+## Install and start it
+
+```sh
+dotnet tool install --global Cider.Server --version 0.1.62
+ollama pull qwen3:0.6b
+cider-server --port 8080 --backend llamacpp --gguf qwen3:0.6b --model qwen3:0.6b
+```
+
+The tool includes the native libraries for every platform in the [runtime table](./models-and-devices.mdx#add-the-runtime-package-for-each-platform). Always name the backend: the default is `ollama`, which forwards to a running Ollama instead of loading the weights.
+
+Two lines tell you where the model runs and that the server is ready:
+
+```text title="One run with qwen3:0.6b on an Apple M5 Max"
+llama.cpp placement: metal on MTL0 (Apple M5 Max), gpu layers all, threads 4, threads_batch 4 (context pool: 1, n_ctx: 8192) (layout: chatml)
+Cider System One Server listening on http://127.0.0.1:8080 (model: qwen3:0.6b, backend: llamacpp-metal)
+```
+
+It listens on the loopback address only. `GET /health` reports that it is up.
+
+## Ask for a decision
+
+`POST /v1/systemone` takes one state and one or more named questions. `type` is `choice`, `score` or `noul`, as in [Decide](./decide.mdx#choose-the-kind-of-question):
+
+```sh
+curl -s http://127.0.0.1:8080/v1/systemone \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model": "qwen3:0.6b",
+    "state": "I was charged twice on invoice #912. Please refund the duplicate.",
+    "questions": {
+      "team": {
+        "type": "choice",
+        "instructions": "Which team should handle this ticket?",
+        "criteria": {
+          "billing": "Invoices, duplicate charges, and refunds",
+          "technical": "API errors and outages"
+        }
+      }
+    }
+  }'
+```
+
+This is the response, with line breaks added:
+
+```json title="One run with qwen3:0.6b on an Apple M5 Max"
+{
+  "model": "qwen3:0.6b",
+  "answers": {
+    "team": {
+      "type": "choice",
+      "choice": "billing",
+      "confidence": 0.996275802813528,
+      "entropy_confidence": 0.980428960548444,
+      "top_probability": 0.998137901406764,
+      "label_mass": 0.999446322859874,
+      "probabilities": {
+        "billing": 0.998137901406764,
+        "technical": 0.00186209859323607
+      }
+    }
+  },
+  "usage": { "input_tokens": 456, "output_tokens": 0 }
+}
+```
+
+Zero output tokens is expected: the server read the scores of the two labels and generated nothing. The confidence is uncalibrated.
+
+`POST /v1/classifier` accepts the same body and returns the same result. The [server guide](https://github.com/DavidObando/Cider/blob/main/src/Cider.Server/README.md#ask-three-questions-in-one-request) has a request with all three question types.
+
+## Ask for embeddings
+
+`POST /v1/embeddings` follows the OpenAI request shape and adds provenance:
+
+```sh
+curl -s http://127.0.0.1:8080/v1/embeddings \
+  -H 'Content-Type: application/json' \
+  -d '{"model": "qwen3:0.6b", "input": ["I was charged twice."]}'
+```
+
+This is the response with line breaks added and the vector cut from 1,024 values to 3:
+
+```json title="One run with qwen3:0.6b on an Apple M5 Max"
+{
+  "object": "list",
+  "data": [
+    {
+      "object": "embedding",
+      "index": 0,
+      "embedding": [-0.00337169156, 0.0082188556, -0.0169186871]
+    }
+  ],
+  "model": "qwen3:0.6b",
+  "usage": { "prompt_tokens": 5, "total_tokens": 5 },
+  "provenance": {
+    "model_id": "qwen3:0.6b",
+    "model_hash": "7f4030143c1c477224c5434f8272c662a8b042079a0a584f0a27a1684fe2e1fa",
+    "pooling": "mean",
+    "normalized": true,
+    "dimensions": 1024
+  }
+}
+```
+
+To serve a [dedicated embedding model](./embed.mdx#choose-a-model-trained-for-embedding) next to the decision model, add `--embedding-gguf PATH_OR_TAG`.
+
+## Use a socket instead of a port
+
+`--socket` replaces the TCP port with a Unix domain socket on Linux and macOS, or a named pipe on Windows. Only the user who started the server can connect:
+
+```sh
+cider-server --socket ./cider.sock --backend llamacpp --gguf qwen3:0.6b --model qwen3:0.6b
+```
+
+From another terminal:
+
+```sh
+curl -s --unix-socket ./cider.sock http://localhost/health
+```
+
+On Windows, pass a pipe name such as `--socket cider`.
+
+Any user on the machine can reach the TCP port. To require a bearer token, put it in a file and pass `--api-key-file PATH`. Avoid `--api-key`, which shows the secret in process listings.
+
+## Set the limits
+
+| Limit | Default | Change it with | When exceeded |
+| --- | --- | --- | --- |
+| Requests in flight | 8 | `--max-inflight` | `529` with `Retry-After: 1` |
+| Decisions evaluated at once | 1 | `--context-pool-size` | Requests wait |
+| Request body | 1 MiB | No command-line option | `413` |
+| Context window | 8,192 tokens | `--context-size` | `413`, code `state_too_large` |
+| Time per request | None | `--request-timeout-ms`, or `timeout_ms` in the body | `504` |
+
+Each extra context slot uses more memory, while the weights are shared. A request also fails with `502` when label mass is too low.
+
+Unlike the in-process client, the server [fences the state](./decide.mdx#reuse-the-prompt-the-questions-share) by default, with a random name chosen at startup. The prompt therefore differs slightly after each restart, and scores can shift with it.
+
+Run `cider-server --help` for all options. The [server guide](https://github.com/DavidObando/Cider/blob/main/src/Cider.Server/README.md) documents the wire format, response headers and calibration.
