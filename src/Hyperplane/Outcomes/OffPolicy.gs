@@ -95,8 +95,7 @@ public shared class OffPolicy {
         if peak == Int32.MinValue {
             return 0.0
         }
-        var total = 0.0
-        var correction = 0.0
+        let total = PartialSum()
         for row in rows {
             OperationScope.Check()
             if row.TargetProbability == 0.0 || row.Outcome == 0.0 {
@@ -110,16 +109,9 @@ public shared class OffPolicy {
             if term == 0.0 && mixedSigns {
                 throw ArgumentException("Weighted reward range is too large for signed cancellation")
             }
-            // Neumaier compensation retains small terms when large opposite rewards cancel.
-            let next = total + term
-            correction += if Math.Abs(total) >= Math.Abs(term) {
-                (total - next) + term
-            } else {
-                (term - next) + total
-            }
-            total = next
+            total.Add(term)
         }
-        return total + correction
+        return total.Total()
     }
 
     private func RewardMean(total float64, peak int32, divisor float64, divisorPower int32 = 0) float64 {

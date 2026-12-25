@@ -117,8 +117,30 @@ public shared class FamilyMath {
         }
     }
 
+    private func CheckEceInputs(p[][]float64, targets[]int32) {
+        if p.Length == 0 || p.Length != targets.Length {
+            throw ArgumentException("Calibration needs nonempty probabilities and one target per row")
+        }
+        let width = p[0].Length
+        for i in 0 ... p.Length {
+            OperationScope.Check()
+            if p[i].Length != width || targets[i] < 0 || targets[i] >= width {
+                throw ArgumentException("Calibration rows must have equal width and valid target indices")
+            }
+            for value in p[i] {
+                if !Double.IsFinite(value) || value < 0 || value > 1 {
+                    throw ArgumentException("Calibration probabilities must be finite and in [0,1]")
+                }
+            }
+        }
+    }
+
     // Debiased expected calibration error over `bins` equal-width confidence bins.
     public func DebiasedEce(p[][]float64, targets[]int32, bins int32 = 15) float64 {
+        if bins < 1 {
+            throw ArgumentException("Calibration needs a positive bin count")
+        }
+        CheckEceInputs(p, targets)
         let n = p.Length
         let counts = [bins]int32
         let accs = [bins]float64
@@ -155,6 +177,10 @@ public shared class FamilyMath {
         float64,
         []float64
     ) {
+        if repeats < 1 || (groups != nil && groups.Length != p.Length) {
+            throw ArgumentException("Bootstrap needs positive repeats and one group per row when supplied")
+        }
+        CheckEceInputs(p, targets)
         let bins = 15
         let n = p.Length
         let confidence = [n]float64

@@ -16,13 +16,20 @@ public partial class DecisionService {
         }
         let k = logits.Length - 1
         let opts = logits[.. k]
-        let none = Prob.Sigmoid((logits[k] - Prob.LogSumExp(opts)) / r.Temperature)
+        let (mx, logSum) = Prob.LogNormalizer(opts, k)
+        let gap = logits[k] - mx
+        let logOdds = if Double.IsInfinity(gap) && r.Temperature > 1.0 {
+            Prob.ScaledGap(logits[k], mx, r.Temperature) - logSum / r.Temperature
+        } else {
+            (gap - logSum) / r.Temperature
+        }
+        let mass = Prob.Sigmoid(-logOdds)
         let inScope = Prob.Softmax(opts, GenericTemperature)
         let p = [k + 1]float64
         for i in 0 ... k {
-            p[i] = inScope[i] * (1.0 - none)
+            p[i] = inScope[i] * mass
         }
-        p[k] = none
+        p[k] = Prob.Sigmoid(logOdds)
         return p
     }
 

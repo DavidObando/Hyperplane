@@ -43,6 +43,20 @@ public class VectorDecisionTests {
     }
 
     @Fact
+    public func NoulRetainsOptionMassAtLargeLogitOffsets() {
+        let service = DecisionService(embedder: DeterministicEmbedder(8))
+        let family = TestBadLogitFamily(service.TextTag, []float64{1e16, 1e16, 1e16})
+        service.CommitFamily(family)
+        let x = family.OptionVectors[0]
+        let options = []VectorOption{VectorOption("a", x), VectorOption("b", family.OptionVectors[1])}
+        let handle = service.RegisterVectorQuestion(x, options, VectorQuestionKind.Noul, family.Name)
+        let answer = service.DecideVector(x, handle)
+        Assert.Equal("in_scope", answer.Answer)
+        Assert.Equal(1.0 / 3.0, answer.NoneProbability, 14)
+        Assert.Equal("in_scope", Js.Str(service.Decide(x, handle)["answers"]!!["q"]!!["answer"]))
+    }
+
+    @Fact
     public func TypedPlanRebindsAfterOnlinePublicationAndDeletion() {
         let s = DecisionService(embedder: DeterministicEmbedder(2))
         let x = []float32{1, 0}

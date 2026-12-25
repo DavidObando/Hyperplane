@@ -13,6 +13,10 @@ The December 4–6 refinements cover [boundary validation](adr/0008-fail-closed-
 [native packing capacity](adr/0014-native-packing-capacity-and-metadata.md) and
 [loaded native runtime identity](adr/0015-loaded-native-runtime-identity.md).
 
+For numerical edge cases, see [centered training losses](adr/0004-training-without-torch.md),
+[statistical input validation](adr/0008-fail-closed-boundary-validation.md) and
+[signed outcome accumulation](adr/0018-online-learning.md).
+
 ## 1. Concepts
 
 - **Reader.** A frozen embedding model that maps content (text, for the published profile) to a vector.

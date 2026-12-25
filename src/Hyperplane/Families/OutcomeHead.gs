@@ -584,14 +584,26 @@ public shared class OutcomeHeads {
         goal string = "maximize",
         clip float64 = 20.0
     )([]float64, float64) {
+        if outcomes.Length != baseline.Length || outcomes.Length != split.Length {
+            throw ArgumentException("Provide one baseline and split per outcome")
+        }
+        if (goal != "maximize" && goal != "minimize") || !Double.IsFinite(clip) || clip <= 0.0 {
+            throw ArgumentException("Use maximize or minimize and a finite positive clip")
+        }
         let train = List[float64]()
         for i in 0 ... outcomes.Length {
             if (i & 255) == 0 {
                 OperationScope.Check()
             }
+            if !Double.IsFinite(outcomes[i]) || !Double.IsFinite(baseline[i]) {
+                throw ArgumentException("Outcomes and baselines must be finite")
+            }
             if split[i] == 0 {
                 train.Add(outcomes[i])
             }
+        }
+        if train.Count == 0 {
+            throw ArgumentException("Advantage weights need at least one training outcome")
         }
         var tau = Prob.Std(train.ToArray())
         if !Double.IsFinite(tau) || tau == 0 {
@@ -614,6 +626,9 @@ public shared class OutcomeHeads {
                 delta / tau
             }
             w[i] = float64(float32(Math.Min(Math.Exp(sign * advantage), clip)))
+            if !Double.IsFinite(w[i]) {
+                throw ArgumentException("Clipped advantage weight must fit in float32")
+            }
         }
         return (w, tau)
     }

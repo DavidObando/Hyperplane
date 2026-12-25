@@ -348,37 +348,34 @@ public shared class TemperatureCalibration {
                 let logT = Math.Clamp(raw, -5.0, 5.0)
                 let t = Math.Exp(logT)
                 var loss = 0.0
-                var dLossDInvT = 0.0
+                var dLossDLogT = 0.0
                 for r in 0 ... logits.Length {
                     OperationScope.Check()
                     let row = logits[r]
                     var m = Double.NegativeInfinity
                     for i in 0 ... row.Length {
-                        let s = row[i] / t
-                        if s > m {
-                            m = s
-                        }
+                        m = Math.Max(m, row[i])
                     }
                     var sumExp = 0.0
                     var weighted = 0.0
                     for i in 0 ... row.Length {
-                        let e = Math.Exp(row[i] / t - m)
+                        let gap = Prob.ScaledGap(row[i], m, t)
+                        let e = Math.Exp(gap)
                         sumExp += e
                         if e > 0 {
-                            weighted += e * row[i]
+                            weighted += e * gap
                         }
                     }
-                    let lse = m + Math.Log(sumExp)
-                    loss += lse - row[targets[r]] / t
-                    let expected = weighted / sumExp
-                    dLossDInvT += expected - row[targets[r]]
+                    let target = Prob.ScaledGap(row[targets[r]], m, t)
+                    loss += Math.Log(sumExp) - target
+                    dLossDLogT += target - weighted / sumExp
                 }
                 let n = float64(logits.Length)
-                // d(1/t)/d(logT) = -1/t; the clamp has zero gradient outside [-5, 5].
+                // The clamp has zero gradient outside [-5, 5].
                 g[0] = if raw < -5.0 || raw > 5.0 {
                     0.0
                 } else {
-                    -dLossDInvT / t / n
+                    dLossDLogT / n
                 }
                 return loss / n
             }
