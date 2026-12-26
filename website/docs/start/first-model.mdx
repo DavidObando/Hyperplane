@@ -20,7 +20,7 @@ If you already have a GGUF file, skip the pull and use its path wherever this pa
 
 ## Add the packages
 
-`Cider.Native` holds the .NET API. A runtime package holds the native `llama.cpp` libraries for one platform. Both must have the same version; this site documents 0.1.62.
+`Cider.Native` holds the .NET API. A runtime package holds the native `llama.cpp` libraries for one platform. Both must have the same version; this site documents 0.1.63.
 
 <Tabs groupId="platform">
 <TabItem value="osx-arm64" label="macOS (Apple silicon)">
@@ -28,8 +28,8 @@ If you already have a GGUF file, skip the pull and use its path wherever this pa
 ```sh
 dotnet new console -n FirstModel
 cd FirstModel
-dotnet add package Cider.Native --version 0.1.62
-dotnet add package Cider.Native.Runtime.osx-arm64 --version 0.1.62
+dotnet add package Cider.Native --version 0.1.63
+dotnet add package Cider.Native.Runtime.osx-arm64 --version 0.1.63
 ```
 
 </TabItem>
@@ -38,8 +38,8 @@ dotnet add package Cider.Native.Runtime.osx-arm64 --version 0.1.62
 ```sh
 dotnet new console -n FirstModel
 cd FirstModel
-dotnet add package Cider.Native --version 0.1.62
-dotnet add package Cider.Native.Runtime.linux-x64 --version 0.1.62
+dotnet add package Cider.Native --version 0.1.63
+dotnet add package Cider.Native.Runtime.linux-x64 --version 0.1.63
 ```
 
 </TabItem>
@@ -48,8 +48,8 @@ dotnet add package Cider.Native.Runtime.linux-x64 --version 0.1.62
 ```sh
 dotnet new console -n FirstModel
 cd FirstModel
-dotnet add package Cider.Native --version 0.1.62
-dotnet add package Cider.Native.Runtime.win-x64 --version 0.1.62
+dotnet add package Cider.Native --version 0.1.63
+dotnet add package Cider.Native.Runtime.win-x64 --version 0.1.63
 ```
 
 </TabItem>

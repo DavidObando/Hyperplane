@@ -42,13 +42,13 @@ Each package holds the llama.cpp and ggml libraries for one platform ([README](h
 
 | Hyperplane packages | Cider packages | llama.cpp |
 | --- | --- | --- |
-| 0.1.65 | 0.1.62 | b13696 |
+| 0.1.65 | 0.1.63 (0.1.62 is the minimum) | b13696 |
 
 The two projects number their releases separately. Three rules keep an application consistent:
 
 - Give `Hyperplane.NET` and `Hyperplane.Cider` the same version.
 - Give `Cider.NET`, `Cider.Native` and `Cider.Native.Runtime.*` the same version. The managed code expects the native interface of one llama.cpp build.
-- When you upgrade `Hyperplane.Cider`, read its Cider dependency on NuGet and move the runtime package to that version.
+- When you upgrade `Hyperplane.Cider`, read its Cider dependency on NuGet. Use at least that version for every Cider package, including the runtime.
 
 A new llama.cpp build can change embeddings slightly. The [reader identity](https://github.com/DavidObando/Hyperplane/blob/main/docs/adr/0015-loaded-native-runtime-identity.md) records the loaded build, so an upgrade starts new entries in a disk cache.
 

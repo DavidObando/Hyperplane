@@ -43,7 +43,7 @@ access. Only `download-head` or `--download-head` requests a head download. The 
 or native runtime.
 
 1. Supply a trusted local GGUF file. Use the absolute file path, not an Ollama tag.
-2. Extract the matching `Cider.Native.Runtime.<rid>` **0.1.62** NuGet package for your OS and architecture
+2. Extract the matching `Cider.Native.Runtime.<rid>` **0.1.63** NuGet package for your OS and architecture
    (e.g. `osx-arm64` or `linux-x64`). Keep the whole `runtimes/<rid>/native/` directory together.
    Alternatively extract the matching llama.cpp **b13696** release, keeping the ggml libraries, symlinks and
    backend modules alongside libllama. Do not mix versions.

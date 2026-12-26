@@ -6,17 +6,9 @@ description: Generate tokens with LlamaSession, limit them with a grammar or mas
 
 Generate when the answer is not a known set. You can limit the output with a grammar, inspect every token in a callback, and rewind to an earlier point when your own check fails.
 
-## Add one reference to C# projects
-
-In Cider 0.1.62, `LlamaSession` needs `Gsharp.Runtime.Channels.dll`, which the NuGet package does not bring along. Without it a C# project compiles, then throws `FileNotFoundException` for `Gsharp.Runtime.Channels` when it creates a session. Add this to the `.csproj`, as [Dispatch does](https://github.com/DavidObando/Hyperplane/blob/main/samples/Dispatch/Dispatch.csproj):
-
-```xml
-<PackageReference Include="Gsharp.NET.Sdk" Version="0.5.812" GeneratePathProperty="true"
-                  PrivateAssets="all" ExcludeAssets="all" />
-<Reference Include="Gsharp.Runtime.Channels" HintPath="$(PkgGsharp_NET_Sdk)/tools/channels/Gsharp.Runtime.Channels.dll" />
-```
-
-Both lines go inside an `ItemGroup`. G# projects reference the library already. Programs that only decide or embed do not need it.
+:::note[Use Cider 0.1.63 or later]
+With 0.1.62, creating a `LlamaSession` in a C# project throws `FileNotFoundException` for `Gsharp.Runtime.Channels`.
+:::
 
 ## Limit the output with a grammar
 

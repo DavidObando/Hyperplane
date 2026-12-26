@@ -1,6 +1,6 @@
 <Project>
   <PropertyGroup>
-    <CiderPackageVersion>0.1.62</CiderPackageVersion>
+    <CiderPackageVersion>0.1.63</CiderPackageVersion>
   </PropertyGroup>
 
   <!-- Request the matching runtime on the first restore, before Cider.Native.props is available.

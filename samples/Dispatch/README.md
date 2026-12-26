@@ -32,9 +32,6 @@ path works instead of a tag. When providing your own matching native libraries, 
 set `CIDER_LLAMA_LIB` to the absolute library path. Keep the associated ggml files beside it.
 The app does not start or call the Ollama server.
 
-The C# sample explicitly references `Gsharp.Runtime.Channels` from the G# SDK because Cider
-0.1.62's generation session depends on it. This dependency is implicit in G# projects.
-
 In native mode `CiderEmbedder` reads the descriptions and tickets. Pass `--embedding-gguf /path/to/reader.gguf`
 to use a separate embedding model; otherwise it borrows the decision backend. `LlamaSession` loads a
 second copy of the generative model for grammar-constrained priority generation. Pick a small model first.
