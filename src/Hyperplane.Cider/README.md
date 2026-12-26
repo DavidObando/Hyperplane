@@ -281,12 +281,12 @@ measurement is not evidence that other quantizations, devices, texts or decision
 
 ## Native runtime
 
-The repository pins Cider.NET, Cider.Native and the runtime packs to `0.1.62` (llama.cpp `b13696`)
+The repository pins Cider.NET, Cider.Native and the runtime packs to `0.1.63` (llama.cpp `b13696`)
 in `build/CiderVersion.props`. Keep the managed and native package versions together.
 
 `FromGguf` needs libllama. Explicitly reference `Cider.Native.Runtime.<rid>` at the matching package version
 for each deployed RID (`linux-x64`, `linux-arm64`, `linux-musl-x64`, `linux-musl-arm64`, `win-x64`,
-`win-arm64`, `osx-arm64`; no Intel Mac runtime in 0.1.62). Automatic transitive download can be missed on the first
+`win-arm64`, `osx-arm64`; no Intel Mac runtime in 0.1.63). Automatic transitive download can be missed on the first
 restore, and a warning is not evidence of a matching runtime. This repository's native tests and throughput
 harness explicitly download the matching host runtime. See Cider.Native's README to supply your own build
 (`CiderUseBundledLlamaRuntime=false`); explicit device configuration ignores `CIDER_LLAMA_LIB`, so set

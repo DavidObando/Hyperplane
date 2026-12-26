@@ -207,7 +207,7 @@ from logits and generates constrained text. Hyperplane decides over vectors and 
 `HybridRouter` scores a catalog in Hyperplane and sends only the shortlisted options to Cider on abstention.
 The [Dispatch app](samples/Dispatch) adds outcome recall and generates a proposed call for the host to validate.
 
-Hyperplane uses [Cider 0.1.62](build/CiderVersion.props) with llama.cpp **b13696**. Use the
+Hyperplane uses [Cider 0.1.63](build/CiderVersion.props) with llama.cpp **b13696**. Use the
 [matching native runtime](src/Hyperplane.Cider/README.md#native-runtime) for your platform.
 The bundled macOS runtime requires Apple silicon.
 

@@ -207,7 +207,7 @@ public class PointwiseTests {
             Assert.Equal("bad", Js.Str(rows[2]!!["id"]))
             Assert.True(Js.Num(rows[0]!!["probability"])!!> Js.Num(rows[2]!!["probability"])!!)
             Assert.True(Js.Bool(result["calibrated"])!!)
-            Assert.Equal(1.0, rows.Sum(row -> Js.Num(row["rank_weight"])!!), 10)
+            Assert.Equal(1.0, rows.Sum(row -> Js.Num(row!!["rank_weight"])!!), 10)
             let index = service.RegisterIndex(request["state"], request["questions"]!!["ranking"]!!["ids"])
             let indexRequest = Request()
             indexRequest["state"] = Js.Parse("{\"index_ref\":\"$index\"}")
@@ -436,7 +436,7 @@ public class PointwiseTests {
         let stored = service.Index(handle)
         for i in 0 ... candidates.Length {
             Assert.Equal(VectorMath.Normalize(candidates[i]), stored.Vectors[i])
-            let row = inline.Single(item -> Js.Str(item["id"]) == Js.Str(ids[i]))
+            let row = inline.Single(item -> Js.Str(item!!["id"]) == Js.Str(ids[i]))!!
             Assert.Equal(family.Probability(context, candidates[i]), Js.Num(row["probability"])!!)
         }
         request["state"] = Js.Parse("{\"index_ref\":\"$handle\"}")

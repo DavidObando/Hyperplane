@@ -136,12 +136,6 @@ def generate(samples, models):
     runtime = (
         '<PackageReference Include="Cider.Native.Runtime.$(NETCoreSdkRuntimeIdentifier)" Version="$(CiderPackageVersion)" />' if models else ""
     )
-    # Cider 0.1.62's LlamaSession needs this assembly. Only .gsproj hosts reference it implicitly.
-    sdk = json.loads((ROOT / "global.json").read_text())["msbuild-sdks"]["Gsharp.NET.Sdk"]
-    channels = (
-        f'<PackageReference Include="Gsharp.NET.Sdk" Version="{sdk}" GeneratePathProperty="true" PrivateAssets="all" ExcludeAssets="all" />'
-        '<Reference Include="Gsharp.Runtime.Channels" HintPath="$(PkgGsharp_NET_Sdk)/tools/channels/Gsharp.Runtime.Channels.dll" />'
-    )
     common = "<TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><IsPackable>false</IsPackable><EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>"
     write(
         WORK / "gs" / "Samples.gsproj",
@@ -151,7 +145,7 @@ def generate(samples, models):
     write(
         WORK / "cs" / "Runner.csproj",
         f'<Project Sdk="Microsoft.NET.Sdk">{cider}<PropertyGroup><OutputType>Exe</OutputType>{common}</PropertyGroup>'
-        f'<ItemGroup>{references}<ProjectReference Include="../gs/Samples.gsproj" />{packages}{runtime}{channels}</ItemGroup></Project>\n',
+        f'<ItemGroup>{references}<ProjectReference Include="../gs/Samples.gsproj" />{packages}{runtime}</ItemGroup></Project>\n',
     )
     wanted = set()
     for sample in samples:

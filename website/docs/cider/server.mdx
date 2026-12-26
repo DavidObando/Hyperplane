@@ -11,7 +11,7 @@ The server does not generate text. [Generation](./generate.mdx) works in-process
 ## Install and start it
 
 ```sh
-dotnet tool install --global Cider.Server --version 0.1.62
+dotnet tool install --global Cider.Server --version 0.1.63
 ollama pull qwen3:0.6b
 cider-server --port 8080 --backend llamacpp --gguf qwen3:0.6b --model qwen3:0.6b
 ```
