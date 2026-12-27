@@ -119,6 +119,28 @@ public class CiderEmbedderTests {
         )
     }
 
+    @Fact
+    public func FactoryRejectsNegativeThreadCounts() {
+        Assert.Equal(
+            "threads",
+            Assert.Throws[ArgumentOutOfRangeException](() -> CiderEmbedder.FromGguf("missing.gguf", threads: -1))
+                .ParamName
+        )
+        Assert.Equal(
+            "threadsBatch",
+            Assert.Throws[ArgumentOutOfRangeException](
+                () -> CiderEmbedder.FromGguf(
+                    "missing.gguf",
+                    threads: 1,
+                    threadsBatch: -1,
+                    maxSequencesPerBatch: 8,
+                    nBatch: 4096U
+                )
+            )
+                .ParamName
+        )
+    }
+
     @GgufFact
     public func FactoryDefaultAndExplicitCpuRespectDevicePrecedence() {
         let path = Environment.GetEnvironmentVariable("HYPERPLANE_TEST_GGUF")!!

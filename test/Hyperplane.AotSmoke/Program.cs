@@ -155,6 +155,17 @@ catch (ArgumentException)
     explicitPathRejected = true;
 }
 Check("Cider explicit factory", explicitPathRejected);
+string? positionalParameter = null;
+try
+{
+    // Compiles only while the positional integer binds to the packing overload, not the threads one.
+    using var invalid = Hyperplane.Cider.CiderEmbedder.FromGguf("missing.gguf", 0);
+}
+catch (ArgumentOutOfRangeException e)
+{
+    positionalParameter = e.ParamName;
+}
+Check("Cider positional packing", positionalParameter == "maxSequencesPerBatch");
 
 // 3. Synthetic CosineAbstentionHead and a safetensors round trip.
 var head = new CosineAbstentionHead(0.0625, 0.125, Dims, 8);

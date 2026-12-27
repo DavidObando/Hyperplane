@@ -6,6 +6,7 @@ import Hyperplane
 import System
 import System.Globalization
 import System.IO
+import System.Runtime.CompilerServices
 import System.Text
 import System.Text.RegularExpressions
 import System.Threading
@@ -219,6 +220,46 @@ IDisposable {
             modelsRoot string? = nil,
             truncateToContext bool = true
         ) CiderEmbedder {
+            return FromGguf(
+                modelOrPath,
+                0,
+                0,
+                device,
+                maxSequencesPerBatch,
+                nBatch,
+                assertVenn1,
+                promptPrefix,
+                promptName,
+                profileId,
+                pooling,
+                nGpuLayers,
+                nCtx,
+                modelsRoot,
+                truncateToContext
+            )
+        }
+
+        // Sets the CPU thread counts; pass `threads` by name. 0 uses Cider's default, and `threadsBatch == 0` follows
+        // `threads`. Both effective counts are part of the reader identity.
+        // The lower priority keeps `FromGguf(path, 8)` bound to `maxSequencesPerBatch` in C#.
+        @OverloadResolutionPriority(-1)
+        public func FromGguf(
+            modelOrPath string,
+            threads int32,
+            threadsBatch int32 = 0,
+            device LlamaDeviceOptions? = nil,
+            maxSequencesPerBatch int32 = 1,
+            nBatch uint32 = 0U,
+            assertVenn1 bool = false,
+            promptPrefix string? = nil,
+            promptName string? = nil,
+            profileId string? = nil,
+            pooling EmbeddingPooling = EmbeddingPooling.Auto,
+            nGpuLayers int32 = -1,
+            nCtx uint32 = 2048U,
+            modelsRoot string? = nil,
+            truncateToContext bool = true
+        ) CiderEmbedder {
             let opts = EmbeddingOptions()
             opts.Pooling = pooling
             opts.TruncateToContext = truncateToContext
@@ -253,7 +294,9 @@ IDisposable {
                         nCtx: nCtx,
                         nBatch: nCtx,
                         modelsRoot: modelsRoot,
-                        device: device
+                        device: device,
+                        threads: threads,
+                        threadsBatch: threadsBatch
                     )
                 } else {
                     LlamaEmbedder(
@@ -262,7 +305,9 @@ IDisposable {
                         nCtx: nCtx,
                         nBatch: nCtx,
                         modelsRoot: modelsRoot,
-                        device: device
+                        device: device,
+                        threads: threads,
+                        threadsBatch: threadsBatch
                     )
                 }
                 ownedLlama = llama

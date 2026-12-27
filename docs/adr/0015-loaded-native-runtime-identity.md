@@ -54,8 +54,22 @@ readers with default settings now differ between a host with fewer than 4 CPUs a
 entries are not shared, and `require_reader_match` rejects a family fitted on the other host.
 
 Identities do not change on hosts with 4 or more CPUs. The native runtime files are the same in Cider 0.1.63 and
-0.1.65. Callers that need one identity across host sizes set the same `threads` on a `LlamaEmbedder` themselves.
+0.1.65. Callers that need one identity across host sizes set the same `threads` on both.
 Leaving the thread count out of the identity was rejected: it is an execution setting, as decided above.
+
+### 2026-12-27 refinement: `FromGguf` accepts thread counts
+
+Setting the count used to require constructing a `LlamaEmbedder` and repeating its batch size. A new `FromGguf`
+overload takes `threads` and an optional `threadsBatch`, and combines with every existing option. 0 keeps Cider's
+default and produces the same identity as leaving it out.
+
+`FromGguf(path, 8)` already means `maxSequencesPerBatch: 8`. The new overload has
+`OverloadResolutionPriority(-1)`, so C# still binds that call to the packing overload. Callers pass `threads` by
+name. Existing overloads are unchanged, so compiled applications keep working. A project that sets a C# language
+version below 13 must name `maxSequencesPerBatch`, because its compiler ignores the priority.
+
+Rejected: adding parameters to the existing overloads, which breaks compiled applications; duplicating all six
+overloads; and an options class, which makes the valid call `FromGguf(path, null)` ambiguous.
 
 ## Consequences
 
