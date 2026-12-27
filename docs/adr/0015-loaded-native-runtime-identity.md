@@ -46,6 +46,17 @@ bundled build and [cache reuse](../../test/Hyperplane.Tests/CiderRuntimeIdentity
 Older configuration keys are not reused. Re-embed or refit when a strict match is required rather than
 relabeling persisted data. The matching macOS runtime is now Apple silicon only.
 
+### 2026-12-26 refinement: the default thread count depends on the machine
+
+Since [Cider 0.1.65](https://github.com/DavidObando/Cider/pull/103), the default thread count is capped at the
+CPUs available to the process. It was 4 everywhere before. The identity still records the effective counts, so
+readers with default settings now differ between a host with fewer than 4 CPUs and a larger one: disk cache
+entries are not shared, and `require_reader_match` rejects a family fitted on the other host.
+
+Identities do not change on hosts with 4 or more CPUs. The native runtime files are the same in Cider 0.1.63 and
+0.1.65. Callers that need one identity across host sizes set the same `threads` on a `LlamaEmbedder` themselves.
+Leaving the thread count out of the identity was rejected: it is an execution setting, as decided above.
+
 ## Consequences
 
 Native file/configuration changes separate cache keys and fitted provenance even when model weights match.

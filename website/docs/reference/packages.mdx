@@ -52,4 +52,6 @@ The two projects number their releases separately. Three rules keep an applicati
 
 A new llama.cpp build can change embeddings slightly. The [reader identity](https://github.com/DavidObando/Hyperplane/blob/main/docs/adr/0015-loaded-native-runtime-identity.md) records the loaded build, so an upgrade starts new entries in a disk cache.
 
+The reader identity also records the number of CPU threads. Since Cider 0.1.65, the default is lower on a machine with fewer than 4 CPUs. If you fit a family on a larger machine and use `require_reader_match` on a smaller one, [set the same thread count](https://github.com/DavidObando/Hyperplane/blob/main/src/Hyperplane.Cider/README.md#profiles-honest-by-default) on both.
+
 The Cider version Hyperplane's source uses is in [`build/CiderVersion.props`](https://github.com/DavidObando/Hyperplane/blob/main/build/CiderVersion.props). Commands for adding packages are in [Install](../start/install.mdx).
