@@ -42,6 +42,15 @@ to CPU. Use `LlamaDeviceOptions.ExplicitCpu()` for explicit CPU placement; see C
 other options. If `device` is supplied, its `GpuLayers` takes precedence over `nGpuLayers`. Without `device`,
 the existing `nGpuLayers` and environment-driven selection remain unchanged. The backend and device in
 `ReaderIdentity` describe actual placement, not the requested options.
+To set the CPU thread count, pass `threads:` by name. It combines with every other `FromGguf` option:
+
+```gsharp
+using let reader = CiderEmbedder.FromGguf("/models/Qwen3-Embedding-0.6B-Q8_0.gguf", threads: 2)
+```
+
+`threads: 0` keeps Cider's default. `threadsBatch` sets a separate count for prompt and batch processing, and follows
+`threads` when omitted. Cider uses the counts as given; more threads than CPUs can be many times slower.
+
 The [runnable example](https://github.com/DavidObando/Hyperplane/tree/main/bench/ReaderParity/DeviceExample)
 accepts the GGUF path as its argument.
 
@@ -111,8 +120,7 @@ This separates cache entries and strict reader matches from those made with olde
 
 The default thread count depends on the machine: 4, or the number of available CPUs when there are fewer.
 A family fitted with 4 threads therefore fails `require_reader_match: true` on a 2-CPU host, and its disk cache
-entries are not reused there. To share them, construct `LlamaEmbedder` with the same `threads` on both machines
-and pass it to the nine-argument `CiderEmbedder` constructor described below.
+entries are not reused there. To share them, pass the same `threads` to `FromGguf` on both machines.
 
 `FromGguf` knows its batch size. With an explicitly constructed `LlamaEmbedder`, the nine-argument
 `CiderEmbedder` constructor accepts `nativeBatchSize` as a caller assertion matching the native `nBatch`.

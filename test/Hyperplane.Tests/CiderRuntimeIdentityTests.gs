@@ -99,6 +99,26 @@ public class CiderRuntimeIdentityTests {
     }
 
     @GgufFact
+    public func FactoryThreadCountsReachTheRuntimeAndIdentity() {
+        let path = Environment.GetEnvironmentVariable("HYPERPLANE_TEST_GGUF")!!
+        let device = LlamaDeviceOptions.ExplicitCpu()
+        using let single = CiderEmbedder.FromGguf(path, threads: 1, device: device, nCtx: 128U)
+        Assert.EndsWith("/threads=1/1", single.ReaderIdentity!!.BackendConfiguration!!)
+        using let packed = CiderEmbedder.FromGguf(
+            path,
+            threads: 1,
+            threadsBatch: 2,
+            device: device,
+            maxSequencesPerBatch: 2,
+            nCtx: 128U
+        )
+        Assert.EndsWith("/threads=1/2", packed.ReaderIdentity!!.BackendConfiguration!!)
+        using let standard = CiderEmbedder.FromGguf(path, device: device, nCtx: 128U)
+        using let zero = CiderEmbedder.FromGguf(path, threads: 0, device: device, nCtx: 128U)
+        Assert.Equal(standard.ReaderIdentity, zero.ReaderIdentity)
+    }
+
+    @GgufFact
     public func NativeCpuSmoke() {
         let path = Environment.GetEnvironmentVariable("HYPERPLANE_TEST_GGUF")!!
         let expected = Environment.GetEnvironmentVariable("HYPERPLANE_TEST_CIDER_BUILD")
