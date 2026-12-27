@@ -127,6 +127,12 @@ If the GPU you asked for is unavailable, Cider writes a warning and runs on the 
 
 With default options, the environment variables `CIDER_LLAMA_BACKEND` and `CIDER_LLAMA_DEVICE` make the same choice without a rebuild, for example `CIDER_LLAMA_BACKEND=cpu`.
 
+## Set the number of CPU threads
+
+By default, each context uses up to 4 CPU threads, and never more than its share of the CPUs available to the process. Container CPU limits count.
+
+To choose the number yourself, pass `threads:` to `LlamaCppBackend` or `LlamaEmbedder`, `nThreads:` to `LlamaSession`, or `--threads` to `cider-server`. Cider uses that number as given. More threads than CPUs can make decoding many times slower, because llama.cpp's threads busy-wait for each other.
+
 ## Bring your own CUDA module
 
 CUDA is not bundled because of its size. NVIDIA GPUs work through Vulkan on `linux-x64` and `win-x64` without it. To use CUDA, download the `ggml-cuda` module and matching CUDA runtime from the `llama.cpp` release that Cider bundles, `b13696`, and pass the module's path:

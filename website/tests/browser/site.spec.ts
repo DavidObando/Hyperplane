@@ -1,7 +1,13 @@
 import AxeBuilder from '@axe-core/playwright';
-import {expect, test} from '@playwright/test';
+import {expect, test, type Page} from '@playwright/test';
 
 const PAGES = ['', 'docs/intro', 'docs/hyperplane/decide', 'docs/hyperplane/remember', 'docs/cider/decide', 'docs/cider/generate', 'docs/together/hybrid-routing', 'docs/reference/limits'];
+
+// React ignores input that arrives before it takes over the server-rendered page.
+async function open(page: Page, path: string) {
+  await page.goto(path);
+  await expect(page.locator('html')).toHaveAttribute('data-has-hydrated', 'true', {timeout: 15_000});
+}
 
 for (const path of PAGES) {
   for (const colorScheme of ['light', 'dark'] as const) {
@@ -25,7 +31,7 @@ for (const path of PAGES) {
 }
 
 test('the decision field abstains near the boundary', async ({page}) => {
-  await page.goto('docs/hyperplane/decide');
+  await open(page, 'docs/hyperplane/decide');
   const widget = page.getByRole('region', {name: 'Drag the ticket across the boundary'});
   await expect(widget).toContainText('clears the 80.0% threshold');
   await widget.getByRole('slider', {name: 'Support evidence'}).fill('0.66');
@@ -36,7 +42,7 @@ test('the decision field abstains near the boundary', async ({page}) => {
 });
 
 test('a recorded outcome replaces the model call', async ({page}) => {
-  await page.goto('docs/together/hybrid-routing');
+  await open(page, 'docs/together/hybrid-routing');
   const lab = page.getByRole('region', {name: 'Route a ticket'});
   await expect(lab).toContainText('Cider chooses from the shortlist');
   await lab.getByRole('button', {name: 'Yes'}).click();
@@ -46,7 +52,7 @@ test('a recorded outcome replaces the model call', async ({page}) => {
 });
 
 test('outcomes move the pick', async ({page}) => {
-  await page.goto('docs/hyperplane/remember');
+  await open(page, 'docs/hyperplane/remember');
   const widget = page.getByRole('region', {name: 'Change what happened'});
   await expect(widget.locator('[aria-live]')).toContainText('support');
   await widget.getByRole('checkbox', {name: 'case-097'}).check();
@@ -54,12 +60,8 @@ test('outcomes move the pick', async ({page}) => {
 });
 
 test('search finds a page and follows it', async ({page}) => {
-  await page.goto('');
-  // The shortcut works only after hydration.
-  await expect(async () => {
-    await page.keyboard.press('ControlOrMeta+k');
-    await expect(page.getByRole('searchbox')).toBeVisible({timeout: 500});
-  }).toPass();
+  await open(page, '');
+  await page.keyboard.press('ControlOrMeta+k');
   await page.getByRole('searchbox').fill('rollback');
   await page.getByRole('dialog').getByRole('link').first().click();
   await expect(page).toHaveURL(/\/docs\//);
@@ -67,8 +69,8 @@ test('search finds a page and follows it', async ({page}) => {
 });
 
 test('the language choice follows the reader', async ({page}) => {
-  await page.goto('');
+  await open(page, '');
   await page.getByRole('tab', {name: 'G#'}).click();
-  await page.goto('docs/start/first-decision');
+  await open(page, 'docs/start/first-decision');
   await expect(page.getByRole('tab', {name: 'G#'}).first()).toHaveAttribute('aria-selected', 'true');
 });
