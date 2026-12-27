@@ -133,7 +133,7 @@ By default, each context uses up to 4 CPU threads, and never more than its share
 
 To choose the number yourself, pass `threads:` to `LlamaCppBackend` or `LlamaEmbedder`, `nThreads:` to `LlamaSession`, or `--threads` to `cider-server`. Cider uses that number as given. More threads than CPUs can make decoding many times slower, because llama.cpp's threads busy-wait for each other.
 
-Hyperplane's text reader takes the same option from version 0.1.69: `CiderEmbedder.FromGguf(path, threads: 2)`.
+Hyperplane's text reader takes the same option from version 0.1.70: `CiderEmbedder.FromGguf(path, threads: 2)`.
 
 ## Bring your own CUDA module
 

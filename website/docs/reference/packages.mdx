@@ -42,7 +42,7 @@ Each package holds the llama.cpp and ggml libraries for one platform ([README](h
 
 | Hyperplane packages | Cider packages | llama.cpp |
 | --- | --- | --- |
-| 0.1.68 | 0.1.65 | b13696 |
+| 0.1.70 | 0.1.65 | b13696 |
 
 The two projects number their releases separately. Three rules keep an application consistent:
 
@@ -52,6 +52,6 @@ The two projects number their releases separately. Three rules keep an applicati
 
 A new llama.cpp build can change embeddings slightly. The [reader identity](https://github.com/DavidObando/Hyperplane/blob/main/docs/adr/0015-loaded-native-runtime-identity.md) records the loaded build, so an upgrade starts new entries in a disk cache.
 
-The reader identity also records the number of CPU threads. Since Cider 0.1.65, the default is lower on a machine with fewer than 4 CPUs. If you fit a family on a larger machine and use `require_reader_match` on a smaller one, pass the same `threads:` to `CiderEmbedder.FromGguf` on both. That option needs Hyperplane 0.1.69 or later.
+The reader identity also records the number of CPU threads. Since Cider 0.1.65, the default is lower on a machine with fewer than 4 CPUs. If you fit a family on a larger machine and use `require_reader_match` on a smaller one, pass the same `threads:` to `CiderEmbedder.FromGguf` on both. That option needs Hyperplane 0.1.70 or later.
 
 The Cider version Hyperplane's source uses is in [`build/CiderVersion.props`](https://github.com/DavidObando/Hyperplane/blob/main/build/CiderVersion.props). Commands for adding packages are in [Install](../start/install.mdx).
