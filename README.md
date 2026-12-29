@@ -26,7 +26,7 @@ no native dependencies. The [Cider adapter](src/Hyperplane.Cider/README.md) is o
 
 ## Try Dispatch: Hyperplane + Cider
 
-From a source checkout with the .NET 10 SDK:
+From a source checkout with the .NET 11 SDK and the .NET 10 runtime:
 
 ```sh
 dotnet run --project samples/Dispatch -c Release
@@ -219,7 +219,8 @@ dotnet test test/Hyperplane.Tests
 dotnet run --project src/Hyperplane.Server -- --self-test
 ```
 
-The SDK and G# compiler versions are pinned in `global.json`. Parity fixtures under
+The SDK and G# compiler versions are pinned in `global.json`. The build uses the .NET 11 SDK; projects and
+packages still target `net10.0`, so running tests and samples also needs the .NET 10 runtime. Parity fixtures under
 `test/Hyperplane.Tests/Fixtures` were generated from the Venn reference implementation by
 `scripts/gen_fixtures.py`; set `HYPERPLANE_VENN1_DIR` to a downloaded `venn-1` head to run the real-head tests.
 When unset or empty they are reported as skipped; a configured but invalid head fails the tests.
