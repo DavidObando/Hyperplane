@@ -318,6 +318,86 @@ public class RegressionFamilyTests {
     }
 
     @Fact
+    public func KernelChooseExtendedMatchesDirectKernelFits() {
+        let (x, y) = Synthetic(24, 3, 17)
+        let extra = [x.Length][]float64
+        for i in 0 ... x.Length {
+            extra[i] = []float64{Math.Sin(float64(i)), float64(i % 5) - 2.0}
+        }
+        let scales = []float64{0.5, 2.0}
+        let alphas = []float64{0.1, 1.0}
+        let gammas = []float64{0.25, 1.0}
+        let folds = 3
+        let repeats = 2
+        let (best, keys, table, oof) = RegressionFamily.ChooseExtended(
+            x,
+            extra,
+            y,
+            "kernel_ridge",
+            folds: folds,
+            repeats: repeats,
+            alphas: alphas,
+            gammas: gammas,
+            scales: scales
+        )
+
+        let direct = [keys.Count][][]float64
+        for key in 0 ... keys.Count {
+            direct[key] = [repeats][]float64
+            for repeat in 0 ... repeats {
+                direct[key][repeat] = [y.Length]float64
+            }
+        }
+        for repeat in 0 ... repeats {
+            for fold in RegressionFamily.StratifiedFolds(y, folds, int64(repeat)) {
+                let train = FamilyArrays.SetDiff(FamilyArrays.Range(y.Length), fold)
+                let extraTrain = FamilyArrays.Rows(extra, train)
+                let (mean, sd) = RegressionFamily.ExtraStats(extraTrain)
+                for key in 0 ... keys.Count {
+                    let setting = keys[key]
+                    let scale = setting[0]!!
+                    let gamma = setting[2]!!
+                    let xtr = RegressionFamily.Design(FamilyArrays.Rows(x, train), extraTrain, mean, sd, scale)
+                    let xte = RegressionFamily.Design(
+                        FamilyArrays.Rows(x, fold),
+                        FamilyArrays.Rows(extra, fold),
+                        mean,
+                        sd,
+                        scale
+                    )
+                    let (dual, mu) = RegressionFamily.FitKernel(xtr, FamilyArrays.Pick64(y, train), setting[1]!!, gamma)
+                    let predicted = RegressionFamily.KernelPredict(xtr, dual, mu, gamma, xte)
+                    for i in 0 ... fold.Length {
+                        direct[key][repeat][fold[i]] = predicted[i]
+                    }
+                }
+            }
+        }
+
+        Assert.Equal(scales.Length * alphas.Length * gammas.Length, keys.Count)
+        let scores = [keys.Count]float64
+        var directBest = 0
+        for key in 0 ... keys.Count {
+            for repeat in 0 ... repeats {
+                scores[key] += RegressionFamily.Rmse(y, direct[key][repeat])
+            }
+            scores[key] /= float64(repeats)
+            Assert.Equal(scores[key], table[key], 10)
+            if scores[key] < scores[directBest] {
+                directBest = key
+            }
+        }
+        Assert.Same(keys[directBest], best)
+        let expectedOof = [y.Length]float64
+        for i in 0 ... y.Length {
+            for repeat in 0 ... repeats {
+                expectedOof[i] += direct[directBest][repeat][i] / float64(repeats)
+            }
+        }
+        Fixture.Close(expectedOof, oof, 1e-10)
+    }
+
+    @Fact
     public func TrainingRejectsUnboundedKernelCvAndGrids() {
         let (large, largeY) = Synthetic(513, 2, 1)
         let error = Assert.Throws[ContractError](
