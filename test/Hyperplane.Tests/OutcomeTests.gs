@@ -687,6 +687,27 @@ public class OutcomeTests {
     }
 
     @Fact
+    public func DecideBatchPreservesSpreadForAdjacentLargeOffsetRewards() {
+        let tag = Tag(2)
+        for offset in[]float64{1e16, 1e200, -1e16, -1e200} {
+            let adjacent = if offset > 0.0 {
+                Double.BitDecrement(offset)
+            } else {
+                Double.BitIncrement(offset)
+            }
+            let store = InMemoryOutcomeStore(tag)
+            store.Add("lower", "a", []float32{1, 0}, adjacent)
+            store.Add("upper", "a", []float32{1, 0.1f}, offset)
+            let service = OutcomeService()
+            let answer = service.DecideBatch(State(tag, []float32{1, 0}), Question(service.RegisterStore(store), 2))[
+                "results"
+            ]!![0]!!["answers"]!!["pick"]!!
+            let expected = Math.Abs(offset - adjacent) / 2.0
+            Assert.Equal(1.0, Js.Num(answer["options"]!!["a"]!!["spread"])!!/ expected, 12)
+        }
+    }
+
+    @Fact
     public func MinimizeAndMinSupportChangeTheAnswer() {
         let (store, tag) = Seeded()
         let service = OutcomeService(1)
@@ -973,6 +994,30 @@ public class OutcomeTests {
         Assert.Equal(1e200, tau)
         Assert.Equal(float64(float32(Math.Exp(1.0))), weights[1])
         Assert.True(VectorMath.IsFinite64(weights))
+
+        for offset in[]float64{1e16, 1e200, -1e16, -1e200} {
+            let adjacent = if offset > 0.0 {
+                Double.BitDecrement(offset)
+            } else {
+                Double.BitIncrement(offset)
+            }
+            let outcomes = []float64{adjacent, offset}
+            let expectedTau = Math.Abs(offset - adjacent) / 2.0
+            let (adjacentWeights, adjacentTau) = OutcomeHeads.AdvantageWeights(
+                outcomes,
+                []float64{offset, adjacent},
+                []int32{0, 0}
+            )
+            Assert.Equal(1.0, adjacentTau / expectedTau, 12)
+            for i in 0 ... outcomes.Length {
+                let advantage = if i == 0 {
+                    (adjacent - offset) / expectedTau
+                } else {
+                    (offset - adjacent) / expectedTau
+                }
+                Assert.Equal(float64(float32(Math.Exp(advantage))), adjacentWeights[i], 12)
+            }
+        }
     }
 
     @Fact

@@ -60,5 +60,14 @@ public class OwnershipTests {
         Assert.Equal(0.0, Prob.Mean([]float64{1e308, 1e308, -1e308, -1e308}))
         Assert.Equal(1e200, Prob.Std([]float64{1e200, -1e200}))
         Assert.Equal(1e-200, Prob.Std([]float64{1e-200, -1e-200}))
+        for offset in[]float64{1e16, 1e200, -1e16, -1e200} {
+            let adjacent = if offset > 0.0 {
+                Double.BitDecrement(offset)
+            } else {
+                Double.BitIncrement(offset)
+            }
+            let expected = Math.Abs(offset - adjacent) / 2.0
+            Assert.Equal(1.0, Prob.Std([]float64{adjacent, offset}) / expected, 12)
+        }
     }
 }

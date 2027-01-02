@@ -292,23 +292,50 @@ public shared class Prob {
 
     // Population standard deviation (numpy default ddof=0).
     public func Std(x[]float64) float64 {
-        let m = Mean(x)
-        var s = 0.0
+        if x.Length == 0 {
+            return Double.NaN
+        }
+
+        var origin = x[0]
         for v in x {
-            s += (v - m) * (v - m)
+            origin = Math.Min(origin, v)
         }
-        if (Double.IsInfinity(s) || s == 0.0) && x.Length > 0 {
-            let scale = MaxMagnitude(x)
-            if Double.IsFinite(scale) && scale > 0.0 {
-                var squares = 0.0
-                for v in x {
-                    let delta = v / scale - m / scale
-                    squares += delta * delta
-                }
-                return scale * Math.Min(1.0, Math.Sqrt(squares / float64(x.Length)))
+        var scale = 0.0
+        var finite = true
+        for v in x {
+            let delta = v - origin
+            finite = finite && Double.IsFinite(delta)
+            scale = Math.Max(scale, delta)
+        }
+        if finite {
+            if scale == 0.0 {
+                return 0.0
             }
+            let total = PartialSum()
+            for v in x {
+                total.Add((v - origin) / scale)
+            }
+            let center = total.Total() / float64(x.Length)
+            var squares = 0.0
+            for v in x {
+                let delta = (v - origin) / scale - center
+                squares += delta * delta
+            }
+            return scale * Math.Sqrt(squares / float64(x.Length))
         }
-        return Math.Sqrt(s / float64(x.Length))
+
+        // Opposite-sign extremes can overflow subtraction from an observed minimum.
+        let magnitude = MaxMagnitude(x)
+        if Double.IsFinite(magnitude) && magnitude > 0.0 {
+            let m = Mean(x)
+            var squares = 0.0
+            for v in x {
+                let delta = v / magnitude - m / magnitude
+                squares += delta * delta
+            }
+            return magnitude * Math.Min(1.0, Math.Sqrt(squares / float64(x.Length)))
+        }
+        return Double.NaN
     }
 
     // Quantile with linear interpolation (numpy default method).
